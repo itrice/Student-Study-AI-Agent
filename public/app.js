@@ -145,7 +145,6 @@ const viewLabels = {
   mistakes: "题库",
   feedback: "学习反馈",
   knowledge: "知识点地图",
-  vocab: "字词",
   garden: "字词园地",
   settings: "系统配置"
 };
@@ -2381,6 +2380,11 @@ const settingsSubpageMeta = {
     kicker: "系统配置",
     title: "审计日志",
     description: "只读的教材切换与人工归类记录，可按错题追溯。"
+  },
+  "vocab-library": {
+    kicker: "系统配置",
+    title: "字词库管理",
+    description: "按教材维护生字词，设置每日复习参数。"
   }
 };
 
@@ -2397,6 +2401,8 @@ function showSettingsSubpage(subpage, { updateHash = true } = {}) {
   if (textbooks) textbooks.hidden = normalized !== "textbooks";
   const audit = $("#curriculum-history");
   if (audit) audit.hidden = normalized !== "audit";
+  const vocabLibrary = $("#settings-vocab-library");
+  if (vocabLibrary) vocabLibrary.hidden = normalized !== "vocab-library";
   if (normalized) {
     const meta = settingsSubpageMeta[normalized];
     const kicker = $("#settings-subpage-kicker");
@@ -2419,6 +2425,9 @@ function applySettingsRoute(route) {
     history.replaceState(null, "", "#settings");
   }
   showSettingsSubpage(route.settingsSubpage, { updateHash: false });
+  if (route.settingsSubpage === "vocab-library") {
+    loadVocab().catch((error) => showToast(error.message, true));
+  }
 }
 
 function navigateTo(name) {
@@ -2436,10 +2445,10 @@ function navigateTo(name) {
     }
   } else if (name === "feedback") {
     loadFeedback();
-  } else if (name === "vocab") {
-    loadVocab().catch((error) => showToast(error.message, true));
   } else if (name === "garden") {
-    loadGardenIfNeeded().catch((error) => showToast(error.message, true));
+    loadVocab()
+      .then(() => loadGardenIfNeeded())
+      .catch((error) => showToast(error.message, true));
   } else if (name === "settings") {
     showSettingsSubpage(null, { updateHash: false });
     loadSettings().catch((error) => showToast(error.message, true));
@@ -8184,10 +8193,10 @@ function bindEvents() {
       }
     } else if (route.view === "feedback") {
       loadFeedback().catch((error) => showToast(error.message, true));
-    } else if (route.view === "vocab") {
-      loadVocab().catch((error) => showToast(error.message, true));
     } else if (route.view === "garden") {
-      loadGardenIfNeeded().catch((error) => showToast(error.message, true));
+      loadVocab()
+        .then(() => loadGardenIfNeeded())
+        .catch((error) => showToast(error.message, true));
     } else if (route.view === "settings") {
       loadSettings().catch((error) => showToast(error.message, true));
     } else if (route.view === "scan") {
@@ -8257,8 +8266,6 @@ async function init() {
       }
     } else if (initialRoute.view === "settings") {
       await loadSettings();
-    } else if (initialRoute.view === "vocab") {
-      await loadVocab();
     } else if (initialRoute.view === "garden") {
       await loadGardenIfNeeded();
     } else if (initialRoute.view === "scan" && initialRoute.scanId) {
