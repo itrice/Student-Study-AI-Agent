@@ -6595,6 +6595,8 @@ body.review-focus-mode #view-review .review-attachments img {
 #garden-copy-card[data-subject="chinese"] .garden-card-phonetic {
   color: var(--green-dark);
   font-size: clamp(28px, calc(var(--text-display) * 0.62), 32px);
+  font-family:
+    "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
 }
 
 .garden-card-meaning {
@@ -6607,12 +6609,14 @@ body.review-focus-mode #view-review .review-attachments img {
   font-size: clamp(34px, calc(var(--text-display) * 0.8), 42px);
 }
 
-#garden-dictation-run[data-mode="pinyin_to_hanzi"] .garden-dictation-prompt {
+#vocab-dictation-run[data-mode="pinyin_to_hanzi"] .garden-dictation-prompt {
   color: var(--green-dark);
   font-size: clamp(28px, calc(var(--text-display) * 0.62), 32px);
+  font-family:
+    "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
 }
 
-#garden-dictation-run[data-mode="en_to_zh"] .garden-dictation-prompt {
+#vocab-dictation-run[data-mode="en_to_zh"] .garden-dictation-prompt {
   font-size: clamp(48px, calc(var(--text-display) * 1.06), 56px);
   letter-spacing: -0.01em;
 }
