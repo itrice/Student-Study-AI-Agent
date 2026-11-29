@@ -6603,6 +6603,7 @@ body.review-focus-mode #view-review .review-attachments img {
 
 #garden-dictation-run[data-mode="pinyin_to_hanzi"] .garden-dictation-prompt {
   color: var(--green-dark);
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
   font-size: clamp(28px, calc(var(--text-display) * 0.62), 32px);
 }
 
