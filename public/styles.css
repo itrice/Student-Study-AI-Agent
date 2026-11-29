@@ -4817,6 +4817,17 @@ svg {
   min-width: 0;
 }
 
+#settings-vocab-library {
+  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  #settings-vocab-library {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .settings-back-link {
   display: inline-flex;
   align-items: center;
@@ -6046,21 +6057,11 @@ body.review-focus-mode #view-review .review-attachments img {
 }
 
 /* 字词模块（PR2）：仅使用既有 :root token 与 560/980 断点。 */
-.vocab-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
-}
-
 .vocab-panel {
   display: flex;
   flex-direction: column;
   gap: 16px;
   min-width: 0;
-}
-
-.vocab-library {
-  grid-column: 1 / -1;
 }
 
 .vocab-toolbar {
@@ -6321,12 +6322,6 @@ body.review-focus-mode #view-review .review-attachments img {
   justify-self: start;
 }
 
-@media (max-width: 980px) {
-  .vocab-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 @media (max-width: 560px) {
   .vocab-selectors,
   .vocab-settings-form {
@@ -6461,6 +6456,17 @@ body.review-focus-mode #view-review .review-attachments img {
   flex-direction: column;
   gap: 18px;
   margin: 0 auto;
+}
+
+.garden-today {
+  width: min(100%, 720px);
+  gap: 14px;
+  margin: 22px auto 0;
+  padding: 20px;
+}
+
+.vocab-panel .vocab-toolbar {
+  margin: 0;
 }
 
 .garden-copy,

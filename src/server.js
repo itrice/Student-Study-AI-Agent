@@ -102,7 +102,8 @@ const MIME_TYPES = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
-  ".ico": "image/x-icon"
+  ".ico": "image/x-icon",
+  ".mp3": "audio/mpeg"
 };
 const EDIT_SESSION_TTL_MS = 2 * 60 * 1000;
 const REVIEW_SESSION_TTL_MS = 30 * 60 * 1000;
