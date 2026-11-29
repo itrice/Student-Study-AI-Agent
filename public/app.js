@@ -6559,7 +6559,7 @@ function renderVocabPrompt() {
   $("#vocab-dictation-prompt").textContent = item?.prompt || "";
   const hint = VOCAB_PROMPT_HINTS[vocab.dictation?.mode] || "";
   $("#vocab-dictation-sub").textContent = vocabSpeechReady()
-    ? `${hint} 进入每个词会自动朗读答案，可点「重播朗读」。`
+    ? `${hint} 进入每个词会自动朗读，可点「重播朗读」。`
     : `${hint} 当前没有可用语音，可手动翻页对照答案。`;
   $("#vocab-dictation-prev").disabled = vocab.gradingIndex <= 0;
   $("#vocab-dictation-next").disabled =
