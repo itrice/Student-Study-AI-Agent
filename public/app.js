@@ -31,8 +31,10 @@ import {
   shiftMonthKey
 } from "./feedback-calendar.js";
 import {
+  VOCAB_AUDIO_SUBJECTS,
   buildVocabGradePlan,
   matchVocabVoice,
+  vocabAudioUrl,
   vocabSpeechLang
 } from "./vocab-garden.js";
 
@@ -6033,6 +6035,7 @@ const VOCAB_TYPE_LIST_TYPES = {
   english: { 单词: ["单词"], 短语: ["短语"] }
 };
 
+const VOCAB_AUDIO_MANIFEST_URL = "/vocab-audio/manifest.json";
 const vocabSpeech = {
   supported:
     typeof window !== "undefined" &&
@@ -6040,6 +6043,16 @@ const vocabSpeech = {
     typeof window.SpeechSynthesisUtterance === "function",
   voices: [],
   primed: false
+};
+const vocabAudio = {
+  supported:
+    typeof window !== "undefined" && typeof window.Audio === "function",
+  manifest: null,
+  loading: null,
+  element: null,
+  current: null,
+  failedUrls: new Set(),
+  token: 0
 };
 
 function currentVocabVoice() {
@@ -6050,25 +6063,67 @@ function vocabSpeechReady() {
   return Boolean(vocabSpeech.supported && currentVocabVoice());
 }
 
+function loadVocabAudioManifest() {
+  if (vocabAudio.manifest) return Promise.resolve(vocabAudio.manifest);
+  if (vocabAudio.loading) return vocabAudio.loading;
+  vocabAudio.loading = fetch(VOCAB_AUDIO_MANIFEST_URL)
+    .then((response) => (response.ok ? response.json() : {}))
+    .catch(() => ({}))
+    .then((manifest) => {
+      vocabAudio.manifest =
+        manifest && typeof manifest === "object" ? manifest : {};
+      vocabAudio.loading = null;
+      refreshVocabSpeechAvailability();
+      return vocabAudio.manifest;
+    });
+  return vocabAudio.loading;
+}
+
+function vocabAudioAvailable() {
+  if (!vocabAudio.manifest) return false;
+  const bucket = VOCAB_AUDIO_SUBJECTS[state.vocab.subject];
+  const rows = bucket ? vocabAudio.manifest[bucket] : null;
+  return Boolean(rows && Object.keys(rows).length);
+}
+
+function vocabAudioUrlFor(text) {
+  const url = vocabAudioUrl(vocabAudio.manifest || {}, state.vocab.subject, text);
+  return url && !vocabAudio.failedUrls.has(url) ? url : "";
+}
+
+function vocabSpeakReadyFor(text) {
+  return Boolean(vocabAudioUrlFor(text)) || vocabSpeechReady();
+}
+
+function refreshVocabSpeechAvailability() {
+  renderGardenSpeechState();
+  if (state.vocab.dictationPhase === "run") renderVocabPrompt();
+}
+
 function syncVocabSpeakButtons() {
-  const ready = vocabSpeechReady();
   const copySpeak = $("#garden-copy-speak");
   if (copySpeak) {
-    copySpeak.disabled = !ready || copySpeak.dataset.available !== "true";
+    copySpeak.disabled =
+      copySpeak.dataset.available !== "true" ||
+      !vocabSpeakReadyFor(currentVocabCopyOccurrence()?.word);
   }
   const dictationSpeak = $("#vocab-dictation-speak");
   if (dictationSpeak) {
+    const answer = state.vocab.grading[state.vocab.gradingIndex];
     dictationSpeak.disabled =
-      !ready || dictationSpeak.dataset.available !== "true";
+      dictationSpeak.dataset.available !== "true" ||
+      !vocabSpeakReadyFor(answer?.word);
   }
 }
 
 function renderGardenSpeechState() {
   const hint = $("#garden-tts-hint");
-  const ready = vocabSpeechReady();
+  const ttsReady = vocabSpeechReady();
+  const ready = ttsReady || vocabAudioAvailable();
+  const pending = vocabAudio.manifest === null;
   if (hint) {
-    hint.hidden = ready;
-    if (!ready) {
+    hint.hidden = ready || pending;
+    if (!ready && !pending) {
       const subjectLabel = VOCAB_SUBJECT_LABELS[state.vocab.subject] || "当前学科";
       hint.textContent = vocabSpeech.supported
         ? vocabSpeech.voices.length
@@ -6094,25 +6149,104 @@ function refreshVocabVoices() {
   renderGardenSpeechState();
 }
 
-function speakVocabText(text) {
-  if (!text || !vocabSpeech.supported) return false;
+function getVocabAudioElement() {
+  if (!vocabAudio.supported) return null;
+  if (vocabAudio.element) return vocabAudio.element;
+  const audio = new window.Audio();
+  audio.preload = "auto";
+  audio.addEventListener("error", () => {
+    const current = vocabAudio.current;
+    if (!current) return;
+    vocabAudio.failedUrls.add(current.url);
+    vocabAudio.current = null;
+    syncVocabSpeakButtons();
+    speakVocabTts(current.text);
+  });
+  audio.addEventListener("ended", () => {
+    vocabAudio.current = null;
+  });
+  vocabAudio.element = audio;
+  return audio;
+}
+
+function stopVocabAudio() {
+  vocabAudio.token += 1;
+  vocabAudio.current = null;
+  const audio = vocabAudio.element;
+  if (!audio) return;
+  try {
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+  } catch {
+    return;
+  }
+}
+
+function playVocabAudio(url, text) {
+  const audio = getVocabAudioElement();
+  if (!audio) return false;
+  if (vocabSpeech.supported) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Audio playback is still worth attempting.
+    }
+  }
+  vocabAudio.token += 1;
+  const token = vocabAudio.token;
+  vocabAudio.current = { url, text, token };
+  try {
+    audio.pause();
+    audio.src = url;
+    const playback = audio.play();
+    if (playback?.catch) {
+      playback.catch(() => {
+        if (!vocabAudio.current || vocabAudio.current.token !== token) return;
+        if (audio.error) vocabAudio.failedUrls.add(url);
+        vocabAudio.current = null;
+        speakVocabTts(text);
+      });
+    }
+    return true;
+  } catch {
+    vocabAudio.current = null;
+    return false;
+  }
+}
+
+function speakVocabTts(text) {
+  if (!text || !vocabSpeech.supported) {
+    renderGardenSpeechState();
+    return false;
+  }
   const lang = vocabSpeechLang(state.vocab.subject);
   const voice = currentVocabVoice();
   if (!voice) {
     renderGardenSpeechState();
     return false;
   }
+  stopVocabAudio();
   try {
     window.speechSynthesis.cancel();
     const utterance = new window.SpeechSynthesisUtterance(text);
     utterance.lang = lang;
     utterance.voice = voice;
-    utterance.rate = 1;
+    utterance.rate = 0.8;
     window.speechSynthesis.speak(utterance);
     return true;
   } catch {
     return false;
   }
+}
+
+function speakVocabText(text) {
+  const value = String(text ?? "").trim();
+  if (!value) return false;
+  if (vocabAudio.manifest === null) loadVocabAudioManifest();
+  const url = vocabAudioUrlFor(value);
+  if (url && playVocabAudio(url, value)) return true;
+  return speakVocabTts(value);
 }
 
 function primeVocabSpeech() {
@@ -6131,6 +6265,7 @@ function primeVocabSpeech() {
 }
 
 function cancelVocabSpeech() {
+  stopVocabAudio();
   if (!vocabSpeech.supported) return;
   try {
     window.speechSynthesis.cancel();
@@ -6957,7 +7092,8 @@ function renderVocabPrompt() {
   }
   $("#vocab-dictation-prompt").textContent = item?.prompt || "";
   const hint = VOCAB_PROMPT_HINTS[vocab.dictation?.mode] || "";
-  $("#vocab-dictation-sub").textContent = vocabSpeechReady()
+  const answer = vocab.grading[vocab.gradingIndex];
+  $("#vocab-dictation-sub").textContent = vocabSpeakReadyFor(answer?.word)
     ? `${hint} 进入每个词会自动朗读，可点「重播朗读」。`
     : `${hint} 当前没有可用语音，可手动翻页对照答案。`;
   $("#vocab-dictation-prev").disabled = vocab.gradingIndex <= 0;
@@ -8258,6 +8394,7 @@ async function init() {
     const initialRoute = readRoute();
     if (initialRoute.view === "settings") applySettingsRoute(initialRoute);
     showView(initialRoute.view, { updateHash: false });
+    loadVocabAudioManifest();
     if (initialRoute.view === "review") {
       if (initialRoute.mistakeId) {
         await openReview(initialRoute.mistakeId, { updateHash: false });

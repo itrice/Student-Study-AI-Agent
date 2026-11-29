@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import {
   buildVocabGradePlan,
   matchVocabVoice,
+  vocabAudioKey,
+  vocabAudioUrl,
   vocabSpeechLang
 } from "../public/vocab-garden.js";
 
@@ -52,4 +54,36 @@ test("未入册全对时不入册也不产生复习提交", () => {
   assert.deepEqual(plan.enrollments, []);
   assert.equal(plan.unrecordedCount, 2);
   assert.equal(plan.unmarkedCount, 0);
+});
+
+test("预生成音频按学科规范化词条键", () => {
+  assert.equal(vocabAudioKey("chinese", "  勒 "), "勒");
+  assert.equal(vocabAudioKey("english", "  Gingerbread House "), "gingerbread house");
+  assert.equal(vocabAudioKey("math", "1+1"), "");
+  assert.equal(vocabAudioKey("chinese", "   "), "");
+  assert.equal(vocabAudioKey("english", null), "");
+});
+
+test("预生成音频命中时返回哈希地址，未命中返回空串", () => {
+  const manifest = {
+    version: 1,
+    zh: { 勒: "0123456789ab" },
+    en: { "gingerbread house": "abcdef012345" }
+  };
+  assert.equal(
+    vocabAudioUrl(manifest, "chinese", " 勒 "),
+    "/vocab-audio/zh/0123456789ab.mp3"
+  );
+  assert.equal(
+    vocabAudioUrl(manifest, "english", "Gingerbread House"),
+    "/vocab-audio/en/abcdef012345.mp3"
+  );
+  assert.equal(vocabAudioUrl(manifest, "chinese", "吟"), "");
+  assert.equal(vocabAudioUrl(manifest, "english", "unknown"), "");
+  assert.equal(vocabAudioUrl(manifest, "math", "勒"), "");
+  assert.equal(vocabAudioUrl(null, "chinese", "勒"), "");
+  assert.equal(
+    vocabAudioUrl({ zh: { 勒: "../escape" } }, "chinese", "勒"),
+    ""
+  );
 });
