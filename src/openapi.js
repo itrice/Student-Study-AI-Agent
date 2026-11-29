@@ -2447,6 +2447,10 @@ const vocabOccurrenceSchema = {
       type: "string",
       description: "语文为课本拼音（缺省回退主拼音）；英语为空串。"
     },
+    phonetic: {
+      type: "string",
+      description: "英语为音标（可能为空串）；语文为空串。"
+    },
     meaning: {
       type: "string",
       description: "语文为释义；英语为中文释义。"
