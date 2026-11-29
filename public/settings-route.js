@@ -1,4 +1,8 @@
-export const SETTINGS_SUBPAGES = Object.freeze(["textbooks", "audit"]);
+export const SETTINGS_SUBPAGES = Object.freeze([
+  "textbooks",
+  "audit",
+  "vocab-library"
+]);
 
 export function normalizeSettingsSubpage(value) {
   return SETTINGS_SUBPAGES.includes(value) ? value : null;
