@@ -6048,7 +6048,7 @@ body.review-focus-mode #view-review .review-attachments img {
 /* 字词模块（PR2）：仅使用既有 :root token 与 560/980 断点。 */
 .vocab-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
 }
 
@@ -6284,5 +6284,85 @@ body.review-focus-mode #view-review .review-attachments img {
 
   .vocab-stat {
     flex-basis: 100%;
+  }
+}
+
+/* 字词园地：复用 PR2 的 token、面板与按钮样式。 */
+.garden-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.6fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.garden-workspace {
+  min-height: 360px;
+}
+
+.garden-mode-tabs .filter-chip {
+  min-height: 44px;
+  padding: 9px 18px;
+  border: 1px solid var(--line);
+}
+
+.garden-copy,
+.garden-dictation {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.garden-copy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 240px;
+  padding: 28px 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--green-pale);
+}
+
+.garden-copy-term {
+  margin: 0;
+  color: var(--ink);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: var(--text-display);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.garden-copy-phonetic {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-h4);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.garden-copy-meaning {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-body);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+#view-garden button:focus-visible,
+#view-garden select:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+@media (max-width: 980px) {
+  .garden-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .garden-copy-card {
+    min-height: 200px;
+    padding: 20px 16px;
   }
 }
