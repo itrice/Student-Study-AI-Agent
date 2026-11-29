@@ -72,8 +72,15 @@ const state = {
     occurrences: [],
     itemsById: new Map(),
     today: null,
+    todayBySubject: { chinese: null, english: null },
+    typeBySubject: { chinese: "生字", english: "单词" },
+    typeIndexBySubject: { chinese: null, english: null },
+    typeIndexRequests: { chinese: null, english: null },
     settings: null,
     gardenMode: "copy",
+    gardenDrawerOpen: false,
+    gardenSelectionConfirmed: false,
+    gardenDictationSource: "current",
     copyIndex: 0,
     dictation: null,
     dictationPhase: "idle",
@@ -128,6 +135,8 @@ const state = {
   busy: false,
   diagnosisRequest: 0
 };
+
+let gardenDrawerReturnFocus = null;
 
 const viewLabels = {
   home: "今日学习",
@@ -2321,6 +2330,7 @@ function showView(name, { updateHash = true } = {}) {
     exitReviewFocus({ restoreFocus: false });
   }
   if (!viewLabels[name]) name = "home";
+  if (name !== "garden") closeGardenDrawer({ restoreFocus: false });
   $$("[data-view-panel]").forEach((panel) => {
     panel.classList.toggle("is-active", panel.dataset.viewPanel === name);
   });
@@ -6004,6 +6014,16 @@ const VOCAB_PROMPT_HINTS = {
   en_to_zh: "看英文，写出中文意思。"
 };
 
+const VOCAB_TYPE_OPTIONS = {
+  chinese: ["生字", "词语"],
+  english: ["单词", "短语"]
+};
+
+const VOCAB_TYPE_LIST_TYPES = {
+  chinese: { 生字: ["会认", "会写"], 词语: ["词语"] },
+  english: { 单词: ["单词"], 短语: ["短语"] }
+};
+
 const vocabSpeech = {
   supported:
     typeof window !== "undefined" &&
@@ -6120,6 +6140,7 @@ function renderVocabSubjectTabs() {
   $$("[data-vocab-subject-hint]").forEach((hint) => {
     hint.textContent = VOCAB_SUBJECT_HINTS[subject] || "";
   });
+  renderGardenTypeTabs();
   renderGardenSpeechState();
 }
 
@@ -6138,36 +6159,352 @@ function syncVocabSelection() {
   vocab.selection.lessonId = lesson ? lesson.id : null;
 }
 
+function vocabTypeOptions(subject = state.vocab.subject) {
+  return VOCAB_TYPE_OPTIONS[subject] || [];
+}
+
+function currentVocabType(subject = state.vocab.subject) {
+  const options = vocabTypeOptions(subject);
+  const selected = state.vocab.typeBySubject[subject];
+  return options.includes(selected) ? selected : options[0] || "";
+}
+
+function vocabRowsForType(
+  rows,
+  subject = state.vocab.subject,
+  type = currentVocabType(subject)
+) {
+  const listTypes = VOCAB_TYPE_LIST_TYPES[subject]?.[type] || [];
+  return (Array.isArray(rows) ? rows : []).filter((row) =>
+    listTypes.includes(row?.listType)
+  );
+}
+
+async function ensureVocabTypeIndex(subject) {
+  const vocab = state.vocab;
+  if (vocab.typeIndexBySubject[subject]) return vocab.typeIndexBySubject[subject];
+  if (vocab.typeIndexRequests[subject]) return vocab.typeIndexRequests[subject];
+  const catalog = subject === vocab.subject ? vocab.catalog : null;
+  if (!catalog) return null;
+  const units = (catalog.textbooks || []).flatMap((book) => book.units || []);
+  const request = Promise.all(
+    units.map((unit) =>
+      api(`/api/vocab/occurrences?subject=${subject}&unitId=${unit.id}`)
+    )
+  )
+    .then((responses) => {
+      const byOccurrence = new Map();
+      const byTerm = new Map();
+      const ambiguousTerms = new Set();
+      for (const response of responses) {
+        for (const row of response.items || []) {
+          if (!row.listType) continue;
+          byOccurrence.set(row.occurrenceId, row.listType);
+          const existing = byTerm.get(row.termId);
+          if (existing && existing !== row.listType) ambiguousTerms.add(row.termId);
+          else if (!existing) byTerm.set(row.termId, row.listType);
+        }
+      }
+      for (const termId of ambiguousTerms) byTerm.delete(termId);
+      const index = { byOccurrence, byTerm };
+      vocab.typeIndexBySubject[subject] = index;
+      return index;
+    })
+    .finally(() => {
+      if (vocab.typeIndexRequests[subject] === request) {
+        vocab.typeIndexRequests[subject] = null;
+      }
+    });
+  vocab.typeIndexRequests[subject] = request;
+  return request;
+}
+
+function vocabDictationListType(item, subject, typeIndex) {
+  if (item?.listType) return item.listType;
+  const row = item?.itemId ? state.vocab.itemsById.get(item.itemId) : null;
+  const occurrenceId = item?.occurrenceId ?? row?.sourceOccurrenceId;
+  if (occurrenceId && typeIndex?.byOccurrence.has(occurrenceId)) {
+    return typeIndex.byOccurrence.get(occurrenceId);
+  }
+  const termId = item?.termId ?? row?.termId;
+  if (termId && typeIndex?.byTerm.has(termId)) return typeIndex.byTerm.get(termId);
+  if (subject === "chinese" && row?.kind) {
+    if (row.kind === "char") return "会认";
+    if (row.kind === "word") return "词语";
+  }
+  return "";
+}
+
+function withVocabDictationListTypes(items, subject, typeIndex) {
+  return (Array.isArray(items) ? items : []).map((item) =>
+    item.listType
+      ? item
+      : { ...item, listType: vocabDictationListType(item, subject, typeIndex) }
+  );
+}
+
+function vocabTypeEmptyMessage(subject, type, { today = false } = {}) {
+  const other = vocabTypeOptions(subject).find((entry) => entry !== type) || "";
+  if (today) {
+    return `今日没有到期的${type}，可切换「${other}」再试。`;
+  }
+  return `当前单元/课没有${type}，可切换「${other}」或到字词库录入。`;
+}
+
+function setVocabDictationHint(message) {
+  const hint = $("#vocab-dictation-type-hint");
+  if (!hint) return;
+  hint.textContent = message || "";
+  hint.hidden = !message;
+}
+
+function renderGardenTypeTabs() {
+  const container = $("#garden-type-tabs");
+  if (!container) return;
+  const subject = state.vocab.subject;
+  const current = currentVocabType(subject);
+  container.replaceChildren();
+  for (const type of vocabTypeOptions(subject)) {
+    const button = createElement("button", "filter-chip", type);
+    button.type = "button";
+    button.dataset.vocabType = type;
+    const active = type === current;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+    container.append(button);
+  }
+}
+
+function setGardenType(type) {
+  const vocab = state.vocab;
+  const subject = vocab.subject;
+  if (!vocabTypeOptions(subject).includes(type) || currentVocabType(subject) === type) {
+    return;
+  }
+  vocab.typeBySubject[subject] = type;
+  vocab.copyIndex = 0;
+  if (vocab.dictationPhase !== "idle") resetVocabDictation();
+  setVocabDictationHint("");
+  renderGardenTypeTabs();
+  renderGardenToolbar();
+  renderGardenMode();
+}
+
+function gardenSelectionParts() {
+  const vocab = state.vocab;
+  const books = vocab.catalog?.textbooks || [];
+  const book = books.find((entry) => entry.id === vocab.selection.bookId);
+  const unit = book?.units?.find((entry) => entry.id === vocab.selection.unitId);
+  if (!book || !unit) return null;
+  const lesson = unit.lessons?.find(
+    (entry) => entry.id === vocab.selection.lessonId
+  );
+  return {
+    subject: VOCAB_SUBJECT_LABELS[vocab.subject] || "",
+    type: currentVocabType(vocab.subject),
+    unit: unit.name,
+    lesson: lesson?.name || "整个单元"
+  };
+}
+
+function gardenSelectionContext() {
+  const parts = gardenSelectionParts();
+  if (!parts) return "选择教材与课文";
+  return [parts.subject, parts.type, parts.unit, parts.lesson]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function syncGardenDrawer() {
+  const open = state.vocab.gardenDrawerOpen;
+  const drawer = $("#garden-drawer");
+  const overlay = $("#garden-drawer-overlay");
+  const toggle = $("#garden-select-toggle");
+  if (!drawer || !overlay) return;
+  drawer.classList.toggle("is-open", open);
+  overlay.classList.toggle("is-open", open);
+  drawer.toggleAttribute("inert", !open);
+  drawer.setAttribute("aria-hidden", String(!open));
+  overlay.setAttribute("aria-hidden", String(!open));
+  if (toggle) toggle.setAttribute("aria-expanded", String(open));
+  document.body.classList.toggle("garden-drawer-open", open);
+  const shell = $(".app-shell");
+  if (shell) shell.inert = open;
+}
+
+function renderGardenToolbar() {
+  const context = $("#garden-select-context");
+  const toggle = $("#garden-select-toggle");
+  if (!context || !toggle) return;
+  const label = gardenSelectionContext();
+  const parts = gardenSelectionParts();
+  context.replaceChildren();
+  if (parts) {
+    context.append(
+      createElement(
+        "span",
+        "garden-context-primary",
+        `${parts.subject} · ${parts.type} · ${parts.unit}`
+      ),
+      createElement("span", "garden-context-lesson", parts.lesson)
+    );
+  } else {
+    context.textContent = label;
+  }
+  toggle.title = label;
+  toggle.setAttribute("aria-label", `选课：${label}`);
+  syncGardenDrawer();
+}
+
+function openGardenDrawer() {
+  const vocab = state.vocab;
+  if (vocab.gardenDrawerOpen) {
+    syncGardenDrawer();
+    return;
+  }
+  gardenDrawerReturnFocus =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  vocab.gardenDrawerOpen = true;
+  syncGardenDrawer();
+  requestAnimationFrame(() => {
+    if (state.vocab.gardenDrawerOpen) {
+      $("#garden-drawer-done")?.focus({ preventScroll: true });
+    }
+  });
+}
+
+function closeGardenDrawer({ restoreFocus = true } = {}) {
+  const vocab = state.vocab;
+  if (!vocab.gardenDrawerOpen) return;
+  const drawer = $("#garden-drawer");
+  const wasInside = Boolean(drawer?.contains(document.activeElement));
+  const fallback =
+    gardenDrawerReturnFocus &&
+    gardenDrawerReturnFocus.isConnected &&
+    !gardenDrawerReturnFocus.closest("[inert]")
+      ? gardenDrawerReturnFocus
+      : $("#garden-select-toggle");
+  vocab.gardenDrawerOpen = false;
+  syncGardenDrawer();
+  gardenDrawerReturnFocus = null;
+  if (restoreFocus && wasInside) {
+    fallback?.focus({ preventScroll: true });
+  }
+}
+
+function maybeOpenGardenDrawer() {
+  if (!state.vocab.gardenSelectionConfirmed) openGardenDrawer();
+}
+
+function finishGardenDrawer() {
+  const vocab = state.vocab;
+  vocab.gardenSelectionConfirmed = Boolean(
+    vocab.selection.bookId && vocab.selection.unitId
+  );
+  closeGardenDrawer();
+}
+
 function updateVocabDictationButtons() {
   const vocab = state.vocab;
   const loaded = Boolean(vocab.today);
-  const start = $("#vocab-today-start");
-  if (start) start.disabled = !loaded;
+  $$("[data-vocab-today-start]").forEach((button) => {
+    const subject = button.dataset.vocabTodayStart;
+    const today = vocab.todayBySubject[subject];
+    button.disabled =
+      !today || today.dueCount === 0 || vocab.submitting;
+  });
   const todayButton = $("#vocab-dictation-today");
   if (todayButton) todayButton.disabled = !loaded;
   const currentButton = $("#vocab-dictation-current");
   if (currentButton) currentButton.disabled = !vocab.selection.unitId;
+  const source = vocab.gardenDictationSource;
+  todayButton?.classList.toggle("is-active", source === "today");
+  todayButton?.setAttribute("aria-pressed", String(source === "today"));
+  currentButton?.classList.toggle("is-active", source === "current");
+  currentButton?.setAttribute("aria-pressed", String(source === "current"));
+  const gardenStart = $("#vocab-dictation-start");
+  if (gardenStart) {
+    const ready =
+      source === "today" ? Boolean(vocab.today) : Boolean(vocab.selection.unitId);
+    gardenStart.disabled = !ready || vocab.submitting;
+  }
   syncVocabSpeakButtons();
+}
+
+function renderVocabTodayGroup(subject, today) {
+  const label = subject === "chinese" ? "语文组" : "英语组";
+  const group = createElement("article", "vocab-today-group");
+  group.dataset.todaySubject = subject;
+
+  const head = createElement("div", "vocab-today-group-head");
+  head.append(createElement("strong", "vocab-today-group-title", label));
+  head.append(
+    createElement(
+      "span",
+      "vocab-today-group-count",
+      today ? `${today.dueCount} 条到期` : "加载中…"
+    )
+  );
+  group.append(head);
+
+  if (today && today.reviewedToday > 0) {
+    group.append(
+      createElement(
+        "span",
+        "vocab-today-group-meta",
+        `已复习 ${today.reviewedToday}`
+      )
+    );
+  }
+  if (today && today.dueCount === 0) {
+    group.append(createElement("p", "vocab-today-group-empty", "今日无到期"));
+  }
+
+  const button = createElement("button", "primary-button vocab-today-start", "开始今日听写");
+  button.type = "button";
+  button.dataset.vocabTodayStart = subject;
+  button.id = subject === "chinese" ? "vocab-today-start" : "vocab-today-start-english";
+  button.disabled = !today || today.dueCount === 0 || state.vocab.submitting;
+  group.append(button);
+  return group;
 }
 
 function renderVocabToday() {
   const vocab = state.vocab;
   const today = vocab.today;
-  $("#vocab-today-date").textContent = today?.date || "今天";
-  $("#vocab-today-due").textContent = today?.dueCount ?? 0;
-  $("#vocab-today-deferred").textContent = today?.deferredCount ?? 0;
-  $("#vocab-today-reviewed").textContent = today?.reviewedToday ?? 0;
+  const chinese = vocab.todayBySubject.chinese;
+  const english = vocab.todayBySubject.english;
+  const loaded = Boolean(chinese && english);
+  const totalDue = (chinese?.dueCount ?? 0) + (english?.dueCount ?? 0);
+  const totalDeferred = (chinese?.deferredCount ?? 0) + (english?.deferredCount ?? 0);
+  const totalReviewed = (chinese?.reviewedToday ?? 0) + (english?.reviewedToday ?? 0);
+
+  $("#vocab-today-date").textContent = today?.date || chinese?.date || english?.date || "今天";
+  $("#vocab-today-due").textContent = totalDue;
+  $("#vocab-today-deferred").textContent = totalDeferred;
+  $("#vocab-today-reviewed").textContent = totalReviewed;
+
   const note = $("#vocab-today-note");
-  if (!today) {
+  if (!loaded) {
     note.textContent = "正在加载今日清单…";
-  } else if (!today.items.length && !today.reviewedToday) {
+  } else if (totalDue === 0 && totalReviewed === 0) {
     note.textContent = "今天没有到期字词；可先去字词库选择课文并加入复习。";
-  } else if (!today.items.length) {
+  } else if (totalDue === 0) {
     note.textContent = "今日复习已完成，明天见。";
-  } else if (today.deferredCount > 0) {
-    note.textContent = `今日清单 ${today.items.length} 条；超过每日上限 ${today.dailyLimit} 条的 ${today.deferredCount} 条已顺延。`;
+  } else if (totalDeferred > 0) {
+    note.textContent = `今日共 ${totalDue} 条到期；超过每日上限的 ${totalDeferred} 条已顺延。`;
   } else {
-    note.textContent = `今日清单 ${today.items.length} 条，每日上限 ${today.dailyLimit} 条。`;
+    note.textContent = `今日共 ${totalDue} 条到期，按学科分组开始听写。`;
+  }
+
+  const groups = $("#vocab-today-groups");
+  if (groups) {
+    groups.replaceChildren(
+      renderVocabTodayGroup("chinese", chinese),
+      renderVocabTodayGroup("english", english)
+    );
   }
   updateVocabDictationButtons();
 }
@@ -6182,10 +6519,12 @@ function renderVocabSelectorGroup(prefix, books, selection) {
   for (const book of books) {
     const option = createElement("option", "", book.name);
     option.value = String(book.id);
+    option.title = book.name;
     bookSelect.append(option);
   }
   const book = books.find((entry) => entry.id === selection.bookId);
   bookSelect.disabled = books.length === 0;
+  bookSelect.title = book?.name || "";
   if (book) bookSelect.value = String(book.id);
 
   unitSelect.replaceChildren();
@@ -6193,10 +6532,12 @@ function renderVocabSelectorGroup(prefix, books, selection) {
   for (const unit of units) {
     const option = createElement("option", "", unit.name);
     option.value = String(unit.id);
+    option.title = unit.name;
     unitSelect.append(option);
   }
   const unit = units.find((entry) => entry.id === selection.unitId);
   unitSelect.disabled = units.length === 0;
+  unitSelect.title = unit?.name || "";
   if (unit) unitSelect.value = String(unit.id);
 
   lessonSelect.replaceChildren();
@@ -6208,7 +6549,11 @@ function renderVocabSelectorGroup(prefix, books, selection) {
     option.value = String(lesson.id);
     lessonSelect.append(option);
   }
-  lessonSelect.value = selection.lessonId ? String(selection.lessonId) : "";
+  const lesson = unit?.lessons?.find(
+    (entry) => entry.id === selection.lessonId
+  );
+  lessonSelect.value = lesson ? String(lesson.id) : "";
+  lessonSelect.title = lesson?.name || "整个单元";
   lessonSelect.disabled = !unit;
 }
 
@@ -6217,6 +6562,7 @@ function renderVocabCatalog() {
   const books = vocab.catalog?.textbooks || [];
   renderVocabSelectorGroup("vocab", books, vocab.selection);
   renderVocabSelectorGroup("garden", books, vocab.selection);
+  renderGardenToolbar();
 
   const empty = $("#vocab-empty");
   if (empty) empty.hidden = !vocab.catalog || books.length > 0;
@@ -6224,7 +6570,7 @@ function renderVocabCatalog() {
 }
 
 function currentVocabCopyOccurrence() {
-  const rows = state.vocab.occurrences;
+  const rows = vocabRowsForType(state.vocab.occurrences);
   if (!rows.length) return null;
   const index = Math.min(
     Math.max(state.vocab.copyIndex, 0),
@@ -6236,23 +6582,31 @@ function currentVocabCopyOccurrence() {
 
 function renderGardenCopy() {
   const vocab = state.vocab;
-  const rows = vocab.occurrences;
+  const rows = vocabRowsForType(vocab.occurrences);
   const empty = $("#garden-copy-empty");
   const card = $("#garden-copy-card");
   if (!empty || !card) return;
 
   let message = "";
   if (!vocab.catalog) message = "正在加载教材目录…";
-  else if (!vocab.selection.unitId) message = "请先选择册、单元和课。";
+  else if (!vocab.selection.unitId) message = "先在「选课」中选择教材与课文。";
   else if (!rows.length) {
-    message = "当前单元/课还没有词条，可到字词库批量粘贴录入。";
+    message = vocab.occurrences.length
+      ? vocabTypeEmptyMessage(vocab.subject, currentVocabType(vocab.subject))
+      : "当前单元/课还没有词条，可到字词库录入。";
   }
+  const progressRow = $("#garden-copy-progress-row");
+  const progressBar = $("#garden-copy-progressbar");
   if (message) {
     empty.textContent = message;
     empty.hidden = false;
     card.hidden = true;
-    $("#garden-copy-progress").textContent = "0 / 0";
+    if (progressRow) progressRow.hidden = true;
+    $("#garden-copy-progress").textContent = "第 0 / 0 个";
+    if (progressBar) progressBar.style.width = "0%";
     $("#garden-copy-speak").dataset.available = "false";
+    $("#garden-copy-prev").disabled = true;
+    $("#garden-copy-next").disabled = true;
     syncVocabSpeakButtons();
     return;
   }
@@ -6262,7 +6616,12 @@ function renderGardenCopy() {
   const occurrence = rows[index];
   empty.hidden = true;
   card.hidden = false;
-  $("#garden-copy-progress").textContent = `${index + 1} / ${rows.length}`;
+  if (progressRow) progressRow.hidden = false;
+  $("#garden-copy-progress").textContent = `第 ${index + 1} / ${rows.length} 个`;
+  if (progressBar) {
+    progressBar.style.width = `${((index + 1) / rows.length) * 100}%`;
+  }
+  card.dataset.subject = vocab.subject;
   $("#garden-copy-word").textContent = occurrence.word;
 
   const phonetic =
@@ -6295,10 +6654,7 @@ function renderGardenMode() {
   });
   $("#garden-copy").hidden = mode !== "copy";
   $("#garden-dictation").hidden = mode !== "dictation";
-  $("#garden-mode-hint").textContent =
-    mode === "copy"
-      ? "抄写只展示词卡，不评分、不写入复习记录。"
-      : "听写遵循系统设置中的英语方向；未入册错词提交时自动加入复习。";
+  renderGardenToolbar();
   if (mode === "copy") renderGardenCopy();
   else renderVocabDictationPanel();
   renderGardenSpeechState();
@@ -6310,8 +6666,15 @@ function setGardenMode(mode) {
   renderGardenMode();
 }
 
+function setGardenDictationSource(source) {
+  if (source !== "current" && source !== "today") return;
+  state.vocab.gardenDictationSource = source;
+  setVocabDictationHint("");
+  updateVocabDictationButtons();
+}
+
 function setVocabCopyIndex(delta) {
-  const total = state.vocab.occurrences.length;
+  const total = vocabRowsForType(state.vocab.occurrences).length;
   if (!total) return;
   state.vocab.copyIndex = Math.min(
     total - 1,
@@ -6325,26 +6688,34 @@ function speakVocabCopy() {
   if (occurrence) speakVocabText(occurrence.word);
 }
 
-function loadGardenIfNeeded() {
+async function loadGardenIfNeeded({ openDrawer = true } = {}) {
   if (state.vocab.catalog) {
     renderGardenMode();
-    return Promise.resolve();
+    if (openDrawer) maybeOpenGardenDrawer();
+    return;
   }
-  return loadVocab();
+  await loadVocab();
+  if (openDrawer) maybeOpenGardenDrawer();
 }
 
-async function startVocabTodayDictation() {
+async function startVocabTodayDictation(subject = state.vocab.subject) {
   const vocab = state.vocab;
-  if (!vocab.today?.items?.length) {
+  if (!VOCAB_SUBJECT_LABELS[subject] || vocab.submitting) return;
+  if (subject !== vocab.subject) {
+    const switched = await setVocabSubject(subject);
+    if (!switched || state.vocab.subject !== subject) return;
+  }
+  if (!state.vocab.today?.items?.length) {
     showToast("今天没有到期字词", true);
     return;
   }
-  if (vocab.submitting) return;
   primeVocabSpeech();
   vocab.gardenMode = "dictation";
+  vocab.gardenDictationSource = "today";
   showView("garden");
+  closeGardenDrawer({ restoreFocus: false });
   try {
-    await loadGardenIfNeeded();
+    await loadGardenIfNeeded({ openDrawer: false });
     await startVocabDictation("today");
   } catch (error) {
     showToast(error.message, true);
@@ -6445,14 +6816,16 @@ async function loadVocab() {
   const requestId = ++vocab.request;
   const subject = vocab.subject;
   renderVocabSubjectTabs();
-  const [today, items, settings, catalog] = await Promise.all([
-    api(`/api/vocab/review/today?subject=${subject}`),
+  const [chineseToday, englishToday, items, settings, catalog] = await Promise.all([
+    api("/api/vocab/review/today?subject=chinese"),
+    api("/api/vocab/review/today?subject=english"),
     api(`/api/vocab/items?subject=${subject}`),
     api("/api/vocab/settings"),
     api(`/api/vocab/catalog?subject=${subject}`)
   ]);
   if (requestId !== vocab.request || subject !== vocab.subject) return;
-  vocab.today = today;
+  vocab.todayBySubject = { chinese: chineseToday, english: englishToday };
+  vocab.today = vocab.todayBySubject[subject] || null;
   vocab.itemsById = new Map(items.items.map((item) => [item.id, item]));
   vocab.settings = settings;
   vocab.catalog = catalog;
@@ -6483,24 +6856,33 @@ function renderVocabSettings() {
   }
 }
 
-function setVocabSubject(subject) {
-  if (!VOCAB_SUBJECT_LABELS[subject] || subject === state.vocab.subject) return;
+async function setVocabSubject(subject) {
+  if (!VOCAB_SUBJECT_LABELS[subject]) return false;
+  if (subject === state.vocab.subject) return true;
   if (state.vocab.submitting) {
     showToast("正在提交听写结果，请稍候。", true);
-    return;
+    return false;
   }
   state.vocab.subject = subject;
   state.vocab.catalog = null;
   state.vocab.occurrences = [];
   state.vocab.selection = { bookId: null, unitId: null, lessonId: null };
   state.vocab.copyIndex = 0;
+  state.vocab.gardenSelectionConfirmed = false;
+  state.vocab.gardenDictationSource = "current";
   resetVocabDictation();
   const pasteStatus = $("#vocab-paste-status");
   if (pasteStatus) pasteStatus.textContent = "";
   renderVocabSubjectTabs();
   renderVocabOccurrences();
   renderGardenMode();
-  loadVocab().catch((error) => showToast(error.message, true));
+  try {
+    await loadVocab();
+    return true;
+  } catch (error) {
+    showToast(error.message, true);
+    return false;
+  }
 }
 
 async function enrollVocabTerm(termId, occurrenceId) {
@@ -6556,6 +6938,14 @@ function renderVocabPrompt() {
   $("#vocab-dictation-progress").textContent = items.length
     ? `第 ${vocab.gradingIndex + 1} / ${items.length} 个`
     : "";
+  const run = $("#vocab-dictation-run");
+  if (run) run.dataset.mode = vocab.dictation?.mode || "";
+  const bar = $("#vocab-dictation-progressbar");
+  if (bar) {
+    bar.style.width = items.length
+      ? `${((vocab.gradingIndex + 1) / items.length) * 100}%`
+      : "0%";
+  }
   $("#vocab-dictation-prompt").textContent = item?.prompt || "";
   const hint = VOCAB_PROMPT_HINTS[vocab.dictation?.mode] || "";
   $("#vocab-dictation-sub").textContent = vocabSpeechReady()
@@ -6707,6 +7097,7 @@ function resetVocabDictation() {
   vocab.grading = [];
   vocab.result = null;
   vocab.submitting = false;
+  setVocabDictationHint("");
   renderVocabDictationPanel();
 }
 
@@ -6715,6 +7106,12 @@ async function startVocabDictation(source) {
   if (vocab.submitting) return;
   const subject = vocab.subject;
   const { unitId, lessonId } = vocab.selection;
+  const type = currentVocabType(subject);
+  vocab.gardenDictationSource = source === "today" ? "today" : "current";
+  if (source === "current" && unitId) vocab.gardenSelectionConfirmed = true;
+  closeGardenDrawer({ restoreFocus: false });
+  setVocabDictationHint("");
+  updateVocabDictationButtons();
   const params = new URLSearchParams({ subject });
   if (source === "current") {
     if (!unitId) {
@@ -6727,17 +7124,30 @@ async function startVocabDictation(source) {
       params.set("unitId", String(unitId));
     }
   }
+  const typeIndexPromise =
+    source === "today" && subject === "english"
+      ? ensureVocabTypeIndex(subject).catch(() => null)
+      : Promise.resolve(null);
   const data = await api(`/api/vocab/dictation?${params}`);
+  let typeIndex = await typeIndexPromise;
   if (subject !== state.vocab.subject) return;
-  if (!data.items.length) {
-    showToast(
-      source === "current" ? "当前单元/课还没有词条" : "今天没有到期字词",
-      true
-    );
+  let typedItems = withVocabDictationListTypes(data.items, subject, typeIndex);
+  if (source === "today" && typedItems.some((item) => !item.listType)) {
+    typeIndex = await ensureVocabTypeIndex(subject).catch(() => null);
+    typedItems = withVocabDictationListTypes(typedItems, subject, typeIndex);
+  }
+  const items = vocabRowsForType(typedItems, subject, type);
+  if (!items.length) {
+    const message =
+      source === "today" || typedItems.length
+        ? vocabTypeEmptyMessage(subject, type, { today: source === "today" })
+        : "当前单元/课还没有词条";
+    setVocabDictationHint(message);
+    showToast(message, true);
     return;
   }
-  vocab.dictation = { ...data, source };
-  vocab.grading = data.items.map((item) => {
+  vocab.dictation = { ...data, items, source };
+  vocab.grading = items.map((item) => {
     const answer = vocabAnswerFor(item);
     return {
       itemId: item.itemId ?? null,
@@ -6841,6 +7251,7 @@ function bindVocabSelectorGroup(prefix) {
   const unitSelect = $(`#${prefix}-unit-select`);
   const lessonSelect = $(`#${prefix}-lesson-select`);
   if (!bookSelect || !unitSelect || !lessonSelect) return;
+  const isGarden = prefix === "garden";
 
   const refresh = () => {
     state.vocab.copyIndex = 0;
@@ -6855,18 +7266,22 @@ function bindVocabSelectorGroup(prefix) {
     state.vocab.selection.bookId = Number(event.target.value) || null;
     state.vocab.selection.unitId = null;
     state.vocab.selection.lessonId = null;
+    state.vocab.gardenSelectionConfirmed = !isGarden;
     refresh();
   });
   unitSelect.addEventListener("change", (event) => {
     state.vocab.selection.unitId = Number(event.target.value) || null;
     state.vocab.selection.lessonId = null;
+    state.vocab.gardenSelectionConfirmed = !isGarden;
     refresh();
   });
   lessonSelect.addEventListener("change", (event) => {
     state.vocab.selection.lessonId = event.target.value
       ? Number(event.target.value)
       : null;
+    state.vocab.gardenSelectionConfirmed = true;
     refresh();
+    if (isGarden) closeGardenDrawer();
   });
 }
 
@@ -6886,6 +7301,19 @@ function bindEvents() {
     button.addEventListener("click", () =>
       setGardenMode(button.dataset.gardenMode)
     );
+  });
+  $("#garden-select-toggle").addEventListener("click", () => {
+    openGardenDrawer();
+  });
+  $("#garden-drawer-overlay").addEventListener("click", () => {
+    closeGardenDrawer();
+  });
+  $("#garden-drawer-done").addEventListener("click", () => {
+    finishGardenDrawer();
+  });
+  $("#garden-type-tabs").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-vocab-type]");
+    if (button) setGardenType(button.dataset.vocabType);
   });
   $("#garden-copy-speak").addEventListener("click", () => {
     primeVocabSpeech();
@@ -6971,18 +7399,22 @@ function bindEvents() {
   $("#vocab-today-refresh").addEventListener("click", () => {
     loadVocab().catch((error) => showToast(error.message, true));
   });
-  $("#vocab-today-start").addEventListener("click", () => {
-    startVocabTodayDictation();
-  });
-  $("#vocab-dictation-today").addEventListener("click", () => {
-    primeVocabSpeech();
-    startVocabDictation("today").catch((error) =>
+  $("#vocab-today-groups").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-vocab-today-start]");
+    if (!button) return;
+    startVocabTodayDictation(button.dataset.vocabTodayStart).catch((error) =>
       showToast(error.message, true)
     );
   });
+  $("#vocab-dictation-today").addEventListener("click", () => {
+    setGardenDictationSource("today");
+  });
   $("#vocab-dictation-current").addEventListener("click", () => {
+    setGardenDictationSource("current");
+  });
+  $("#vocab-dictation-start").addEventListener("click", () => {
     primeVocabSpeech();
-    startVocabDictation("current").catch((error) =>
+    startVocabDictation(state.vocab.gardenDictationSource).catch((error) =>
       showToast(error.message, true)
     );
   });
@@ -7778,6 +8210,11 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.vocab.gardenDrawerOpen) {
+      event.preventDefault();
+      closeGardenDrawer();
+      return;
+    }
     if (
       event.key === "Escape" &&
       state.reviewFocusMode &&
