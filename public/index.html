@@ -1004,10 +1004,8 @@
                 </div>
               </div>
               <p class="vocab-note" id="vocab-today-note">加载中…</p>
+              <div id="vocab-today-groups" class="vocab-today-groups"></div>
               <div class="vocab-actions">
-                <button class="primary-button" type="button" id="vocab-today-start" disabled>
-                  开始今日听写
-                </button>
                 <button class="secondary-button" type="button" id="vocab-today-refresh">
                   刷新
                 </button>
@@ -1183,6 +1181,7 @@
                     开始听写
                   </button>
                 </div>
+                <p id="vocab-dictation-type-hint" class="garden-dictation-hint" hidden></p>
               </div>
               <div id="vocab-dictation-run" class="garden-dictation-run" hidden>
                 <div class="garden-progress">
@@ -1447,6 +1446,15 @@
         <p class="data-hint" id="garden-subject-hint" data-vocab-subject-hint>
           生字、词语与课本拼音
         </p>
+        <div class="garden-type-row">
+          <span class="garden-type-label">类型</span>
+          <div
+            class="filter-group garden-type-tabs"
+            id="garden-type-tabs"
+            role="group"
+            aria-label="选择类型"
+          ></div>
+        </div>
         <div class="vocab-selectors garden-drawer-selectors">
           <label class="field garden-book-field">
             <span>册</span>
