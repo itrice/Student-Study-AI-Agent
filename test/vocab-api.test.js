@@ -948,6 +948,7 @@ test("occurrences 按单元或课文返回词条并标记已入册 itemId", asyn
       const [shan, moon] = byUnit.data.items;
       assert.equal(shan.word, "山");
       assert.equal(shan.pinyin, "shān");
+      assert.equal(shan.phonetic, "");
       assert.equal(shan.meaning, "");
       assert.equal(shan.listType, "会写");
       assert.equal(shan.position, 1);
@@ -991,6 +992,7 @@ test("occurrences 按单元或课文返回词条并标记已入册 itemId", asyn
       assert.equal(english.status, 200);
       assert.equal(english.data.items[0].word, "apple");
       assert.equal(english.data.items[0].pinyin, "");
+      assert.equal(english.data.items[0].phonetic, "ˈæpl");
       assert.equal(english.data.items[0].meaning, "苹果");
       assert.equal(english.data.items[0].listType, "单词");
 
