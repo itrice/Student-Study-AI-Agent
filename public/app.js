@@ -46,6 +46,7 @@ const state = {
   student: null,
   knowledgePoints: [],
   dashboard: null,
+  home: null,
   mistakes: [],
   knowledge: [],
   knowledgeBase: null,
@@ -2346,6 +2347,7 @@ function showView(name, { updateHash = true } = {}) {
   });
   $("#page-label").textContent = viewLabels[name];
   closeSidebar({ restoreFocus: document.activeElement?.closest(".sidebar") != null });
+  if (name === "home") loadHomeSummary();
   window.scrollTo({ top: 0, behavior: "smooth" });
   if (updateHash && window.location.hash !== `#${name}`) {
     history.pushState(null, "", `#${name}`);
@@ -2553,6 +2555,190 @@ function renderDashboard() {
 
   renderWeakness();
   renderRecent(recent);
+}
+
+const HOME_WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+function shiftDateValue(dateValue, deltaDays) {
+  const [year, month, day] = String(dateValue).split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + deltaDays))
+    .toISOString()
+    .slice(0, 10);
+}
+
+function weekdayLabelOf(dateValue) {
+  const [year, month, day] = String(dateValue).split("-").map(Number);
+  return HOME_WEEKDAY_LABELS[
+    new Date(Date.UTC(year, month - 1, day)).getUTCDay()
+  ];
+}
+
+function homeGreetingText() {
+  const hour = new Date().getHours();
+  if (hour < 12) return "早上好";
+  if (hour < 18) return "下午好";
+  return "晚上好";
+}
+
+async function loadHomeSummary() {
+  try {
+    state.home = await api("/api/home/summary");
+  } catch (error) {
+    state.home = null;
+    console.error("首页摘要加载失败", error);
+  }
+  renderHomeSummary();
+}
+
+function homeStreakCopy(days) {
+  if (days <= 0) return "今天开始，就是最好的开始";
+  if (days <= 2) return `连续 ${days} 天，保持住`;
+  if (days <= 6) return `连续 ${days} 天，越来越稳`;
+  return `连续 ${days} 天，了不起！`;
+}
+
+function homeTodayEntry(home) {
+  return home?.week?.find((day) => day.date === home.date) || null;
+}
+
+function homeCompletedTaskCount(home) {
+  if (!home) return 0;
+  const { chinese, english, math } = home.tasks;
+  const today = homeTodayEntry(home);
+  let count = 0;
+  if (chinese.reviewedToday > 0 || chinese.due === 0) count += 1;
+  if (english.reviewedToday > 0 || english.due === 0) count += 1;
+  if (math.due === 0 && today?.math) count += 1;
+  return count;
+}
+
+function homeStreakNote(home) {
+  if (!home) return "先完成一个小任务，今天就有收获。";
+  const completed = homeCompletedTaskCount(home);
+  if (completed >= 3) return "三科任务全部完成，今天很扎实！";
+  if (completed > 0) return `已经完成 ${completed} 项，再坚持一下。`;
+  return "先完成一个小任务，今天就有收获。";
+}
+
+function renderHomeWeek(home) {
+  const container = $("#home-week");
+  container.replaceChildren();
+  const todayValue = home?.date || localDateValue();
+  const week =
+    home?.week?.length === 7
+      ? home.week
+      : Array.from({ length: 7 }, (_, index) => ({
+          date: shiftDateValue(todayValue, index - 6),
+          active: false,
+          math: false,
+          vocab: false
+        }));
+  for (const day of week) {
+    const item = createElement("div", "home-week-day");
+    item.setAttribute("role", "listitem");
+    const isToday = day.date === todayValue;
+    item.classList.toggle("is-active", Boolean(day.active));
+    item.classList.toggle("is-today", isToday);
+    if (isToday) item.setAttribute("aria-current", "date");
+    const label = weekdayLabelOf(day.date);
+    const dot = createElement("span", "home-week-dot");
+    dot.setAttribute("aria-hidden", "true");
+    const text = createElement("span", "home-week-label", label);
+    text.setAttribute("aria-hidden", "true");
+    const sr = createElement(
+      "span",
+      "sr-only",
+      `${label}${isToday ? "（今天）" : ""} ${day.active ? "已学习" : "未学习"}`
+    );
+    item.append(dot, text, sr);
+    container.append(item);
+  }
+}
+
+function renderHomeTasks(home) {
+  const tasks = home?.tasks;
+  const meta = (subject, text) => {
+    const element = $(`#home-${subject}-meta`);
+    if (element) element.textContent = text;
+  };
+  const setAction = (subject, label) => {
+    const button = $(`#home-${subject}-action`);
+    if (!button) return;
+    button.textContent = label;
+  };
+  if (tasks) {
+    for (const subject of ["chinese", "english"]) {
+      const task = tasks[subject];
+      meta(
+        subject,
+        `今日到期 ${task.due} 条 · 顺延 ${task.deferred} 条 · 已完成 ${task.reviewedToday} 条`
+      );
+      setAction(subject, task.due > 0 ? "开始听写" : "去字词园地");
+    }
+    const math = tasks.math;
+    meta(
+      "math",
+      `今日到期 ${math.due} 道 · 已掌握 ${math.mastered} / 共 ${math.total} 道`
+    );
+    setAction("math", math.due > 0 ? "开始复习" : "打开题库");
+  } else {
+    for (const subject of ["chinese", "english"]) {
+      meta(subject, "今日到期 -- 条 · 顺延 -- 条 · 已完成 -- 条");
+      setAction(subject, "去字词园地");
+    }
+    meta("math", "今日到期 -- 道 · 已掌握 -- / 共 -- 道");
+    setAction("math", "打开题库");
+  }
+  const clear = $("#home-task-clear");
+  if (clear) {
+    clear.hidden =
+      !tasks ||
+      tasks.chinese.due > 0 ||
+      tasks.english.due > 0 ||
+      tasks.math.due > 0;
+  }
+}
+
+function renderHomeSummary() {
+  const home = state.home;
+  $("#home-greeting").textContent = homeGreetingText();
+  $("#home-quote").textContent =
+    home?.quote || "今天的句子暂时没有取到，先完成一个小任务吧。";
+  $("#home-streak-badge").textContent = `已连续学习 ${
+    home ? home.streak.days : "--"
+  } 天`;
+  renderHomeTasks(home);
+  $("#home-streak-days").textContent = home ? String(home.streak.days) : "--";
+  $("#home-streak-copy").textContent = home
+    ? homeStreakCopy(home.streak.days)
+    : "坚持记录暂时没有取到。";
+  $("#home-streak-note").textContent = homeStreakNote(home);
+  renderHomeWeek(home);
+}
+
+async function openHomeTask(subject) {
+  const due = Number(state.home?.tasks?.[subject]?.due);
+  const hasDue = Number.isFinite(due) && due > 0;
+  if (subject === "math") {
+    navigateTo(hasDue ? "review" : "mistakes");
+    return;
+  }
+  if (subject !== "chinese" && subject !== "english") return;
+  if (hasDue) {
+    if (!state.vocab.today?.items?.length) {
+      try {
+        await loadVocab();
+      } catch (error) {
+        showToast(error.message, true);
+        return;
+      }
+    }
+    await startVocabTodayDictation(subject);
+    return;
+  }
+  const switched = await setVocabSubject(subject);
+  if (!switched) return;
+  navigateTo("garden");
 }
 
 function renderWeakness() {
@@ -7678,9 +7864,13 @@ function bindEvents() {
   $("#top-add-button").addEventListener("click", (event) =>
     openEntryChoice(event.currentTarget)
   );
-  $("#quick-add-button").addEventListener("click", (event) =>
-    openEntryChoice(event.currentTarget)
-  );
+  $("#home-tasks").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-home-task]");
+    if (!button) return;
+    openHomeTask(button.dataset.homeTask).catch((error) =>
+      showToast(error.message, true)
+    );
+  });
   $("#entry-choice-close-button").addEventListener("click", () =>
     closeEntryChoice()
   );
@@ -8079,7 +8269,6 @@ function bindEvents() {
     $("#ocr-candidate").hidden = true;
     $("#ocr-text").value = "";
   });
-  $("#start-review-button").addEventListener("click", () => navigateTo("review"));
   $("#menu-button").addEventListener("click", () => {
     setSidebarState(!$(".sidebar").classList.contains("is-open"), {
       restoreFocus: true

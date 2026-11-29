@@ -3603,6 +3603,18 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/home/summary": {
+    get: {
+      tags: ["运维"],
+      summary: "读取今日学习首页摘要",
+      description:
+        "返回每日一句、连续学习天数、近 7 天打卡与语文/英语/数学今日任务计数。",
+      operationId: "getHomeSummary",
+      responses: {
+        200: jsonResponse("今日学习摘要")
+      }
+    }
+  },
   "/api/eink/queue": {
     get: {
       tags: ["墨水屏"],
