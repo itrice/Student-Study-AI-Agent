@@ -35,6 +35,8 @@ import {
   shanghaiDateKey,
   shanghaiMonthKey
 } from "./feedback-calendar.js";
+import { selectDailyQuote } from "./eink/dashboard.js";
+import { buildHomeSummary, shiftDateKey } from "./home-summary.js";
 import { buildOpenApiDocument } from "./openapi.js";
 import {
   createInternalOcrTextExtractorFromEnvironment,
@@ -1438,6 +1440,36 @@ async function handleApi(request, response, url) {
 
   if (request.method === "GET" && url.pathname === "/api/dashboard") {
     return sendJson(response, 200, repository.getDashboard());
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/home/summary") {
+    const studentId = currentVocabStudentId();
+    const todayKey = shanghaiDateKey();
+    const sinceDateKey = shiftDateKey(todayKey, -399);
+    const vocabTask = (subject) => {
+      const today = vocabStore.reviewToday({ studentId, todayKey, subject });
+      return {
+        due: today.dueCount,
+        deferred: today.deferredCount,
+        reviewedToday: today.reviewedToday
+      };
+    };
+    const stats = repository.getDashboard().stats;
+    return sendJson(
+      response,
+      200,
+      buildHomeSummary({
+        todayKey,
+        quote: selectDailyQuote(todayKey),
+        tasks: {
+          chinese: vocabTask("chinese"),
+          english: vocabTask("english"),
+          math: { due: stats.due, total: stats.total, mastered: stats.mastered }
+        },
+        mathDays: repository.listAttemptDays({ studentId, sinceDateKey }),
+        vocabDays: vocabStore.listReviewDays({ studentId, sinceDateKey })
+      })
+    );
   }
 
   if (request.method === "GET" && url.pathname === "/api/operations/metrics") {

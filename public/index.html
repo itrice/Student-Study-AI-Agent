@@ -142,97 +142,158 @@
         </header>
 
         <section class="view is-active" id="view-home" data-view-panel="home">
-          <div class="hero">
+          <div class="hero home-hero">
             <div class="hero-copy">
-              <span class="eyebrow">六年级数学 · 今日计划</span>
-              <h1>先把不会的，<br /><em>一步一步弄懂。</em></h1>
+              <span class="eyebrow" id="home-greeting">早上好</span>
+              <h1>今天，<br />也把每一步走扎实。</h1>
               <p>
-                从错题中找到真正的薄弱点。先自己重做，再看提示，最后用连续答对证明掌握。
+                语文、英语、数学，完成今天的小任务，就能积累看得见的进步。
               </p>
-              <div class="hero-actions">
-                <button class="primary-button large" id="start-review-button">
-                  开始今日复习
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="m9 5 7 7-7 7" />
-                  </svg>
-                </button>
-                <button class="text-button" id="quick-add-button">
-                  录入一道新错题
-                </button>
-              </div>
             </div>
-            <div class="hero-visual" aria-hidden="true">
-              <div class="orbit orbit-one"></div>
-              <div class="orbit orbit-two"></div>
-              <div class="formula-card card-one">
-                <span>百分数</span>
-                <strong>× (1 + 20%)</strong>
-              </div>
-              <div class="formula-card card-two">
-                <span>圆</span>
-                <strong>S = πr²</strong>
-              </div>
-              <div class="step-note">
-                <b>1</b>
-                <span>先判断<br />知识点</span>
-              </div>
-              <div class="hero-dot dot-one"></div>
-              <div class="hero-dot dot-two"></div>
+            <div class="home-hero-side">
+              <figure class="home-quote">
+                <span class="section-kicker">每日一句</span>
+                <blockquote id="home-quote">正在准备今天的句子…</blockquote>
+              </figure>
+              <span class="home-streak-badge" id="home-streak-badge">已连续学习 -- 天</span>
             </div>
           </div>
 
-          <div class="stats-grid" aria-label="学习概况">
-            <article class="stat-card stat-due">
-              <span class="stat-icon">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="12" cy="12" r="8" />
-                  <path d="M12 7v5l3 2" />
-                </svg>
-              </span>
-              <span>
-                <small>今天要复习</small>
-                <strong id="stat-due">0</strong>
-                <em>道</em>
-              </span>
-            </article>
-            <article class="stat-card">
-              <span class="stat-icon icon-blue">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M6 4h9l3 3v13H6z" />
-                  <path d="M9 10h6M9 14h4" />
-                </svg>
-              </span>
-              <span>
-                <small>题库</small>
-                <strong id="stat-total">0</strong>
-                <em>道</em>
-              </span>
-            </article>
-            <article class="stat-card">
-              <span class="stat-icon icon-gold">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="m12 3 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3Z" />
-                </svg>
-              </span>
-              <span>
-                <small>已经掌握</small>
-                <strong id="stat-mastered">0</strong>
-                <em>道</em>
-              </span>
-            </article>
-            <article class="stat-card">
-              <span class="stat-icon icon-purple">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M5 19V9M12 19V5M19 19v-7" />
-                </svg>
-              </span>
-              <span>
-                <small>掌握率</small>
-                <strong id="stat-rate">--</strong>
-                <em>%</em>
-              </span>
-            </article>
-          </div>
+          <section class="home-tasks" id="home-tasks" aria-labelledby="home-tasks-title">
+            <div class="home-section-head">
+              <div>
+                <span class="section-kicker">三科同行</span>
+                <h2 id="home-tasks-title">今日任务</h2>
+              </div>
+            </div>
+            <div class="home-task-grid">
+              <article class="panel home-task-card">
+                <h3 class="home-task-title">语文</h3>
+                <p class="home-task-meta" id="home-chinese-meta">
+                  今日到期 -- 条 · 顺延 -- 条 · 已完成 -- 条
+                </p>
+                <button
+                  class="primary-button home-task-action"
+                  type="button"
+                  data-home-task="chinese"
+                  id="home-chinese-action"
+                >
+                  去字词园地
+                </button>
+              </article>
+              <article class="panel home-task-card">
+                <h3 class="home-task-title">英语</h3>
+                <p class="home-task-meta" id="home-english-meta">
+                  今日到期 -- 条 · 顺延 -- 条 · 已完成 -- 条
+                </p>
+                <button
+                  class="primary-button home-task-action"
+                  type="button"
+                  data-home-task="english"
+                  id="home-english-action"
+                >
+                  去字词园地
+                </button>
+              </article>
+              <article class="panel home-task-card home-task-card-math">
+                <h3 class="home-task-title">数学</h3>
+                <p class="home-task-meta" id="home-math-meta">
+                  今日到期 -- 道 · 已掌握 -- / 共 -- 道
+                </p>
+                <div class="stats-grid home-stat-grid" aria-label="数学学习概况">
+                  <article class="stat-card stat-due">
+                    <span class="stat-icon">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8" />
+                        <path d="M12 7v5l3 2" />
+                      </svg>
+                    </span>
+                    <span>
+                      <small>今天要复习</small>
+                      <strong id="stat-due">0</strong>
+                      <em>道</em>
+                    </span>
+                  </article>
+                  <article class="stat-card">
+                    <span class="stat-icon icon-blue">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M6 4h9l3 3v13H6z" />
+                        <path d="M9 10h6M9 14h4" />
+                      </svg>
+                    </span>
+                    <span>
+                      <small>题库</small>
+                      <strong id="stat-total">0</strong>
+                      <em>道</em>
+                    </span>
+                  </article>
+                  <article class="stat-card">
+                    <span class="stat-icon icon-gold">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m12 3 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3Z" />
+                      </svg>
+                    </span>
+                    <span>
+                      <small>已经掌握</small>
+                      <strong id="stat-mastered">0</strong>
+                      <em>道</em>
+                    </span>
+                  </article>
+                  <article class="stat-card">
+                    <span class="stat-icon icon-purple">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M5 19V9M12 19V5M19 19v-7" />
+                      </svg>
+                    </span>
+                    <span>
+                      <small>掌握率</small>
+                      <strong id="stat-rate">--</strong>
+                      <em>%</em>
+                    </span>
+                  </article>
+                </div>
+                <button
+                  class="primary-button home-task-action"
+                  type="button"
+                  data-home-task="math"
+                  id="home-math-action"
+                >
+                  打开题库
+                </button>
+              </article>
+            </div>
+            <p class="home-task-clear" id="home-task-clear" hidden>
+              今天的任务已经清空，给自己一点掌声。
+            </p>
+          </section>
+
+          <section
+            class="panel home-streak"
+            id="home-streak"
+            aria-labelledby="home-streak-title"
+          >
+            <div class="home-streak-head">
+              <div>
+                <span class="section-kicker">日拱一卒</span>
+                <h2 id="home-streak-title">坚持的足迹</h2>
+              </div>
+            </div>
+            <p class="home-streak-number">
+              连续 <strong id="home-streak-days">0</strong> 天
+            </p>
+            <p class="home-streak-copy" id="home-streak-copy">
+              今天开始，就是最好的开始
+            </p>
+            <div
+              class="home-week"
+              id="home-week"
+              role="list"
+              aria-label="近 7 天学习打卡"
+            ></div>
+            <p class="home-streak-note" id="home-streak-note">
+              先完成一个小任务，今天就有收获。
+            </p>
+          </section>
 
           <div class="dashboard-grid">
             <section class="panel focus-panel">

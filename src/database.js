@@ -6330,6 +6330,20 @@ export class LearningRepository {
     };
   }
 
+  listAttemptDays({ studentId, sinceDateKey }) {
+    return this.db
+      .prepare(
+        `SELECT DISTINCT date(a.created_at, '+8 hours') AS day
+         FROM attempts a
+         JOIN mistakes m ON m.id = a.mistake_id
+         WHERE m.student_id = ? AND date(a.created_at, '+8 hours') >= ?
+         ORDER BY day`
+      )
+      .all(studentId, sinceDateKey)
+      .map((row) => row.day)
+      .filter(Boolean);
+  }
+
   getDashboard() {
     const timestamp = nowIso();
     const counts = this.db

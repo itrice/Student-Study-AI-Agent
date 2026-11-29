@@ -459,6 +459,20 @@ export function createVocabStore(db) {
       .get(...params).count;
   }
 
+  function listReviewDays({ studentId, sinceDateKey }) {
+    return db
+      .prepare(
+        `SELECT DISTINCT date(e.reviewed_at, '+8 hours') AS day
+         FROM vocab_review_events e
+         JOIN vocab_items i ON i.id = e.item_id
+         WHERE i.student_id = ? AND date(e.reviewed_at, '+8 hours') >= ?
+         ORDER BY day`
+      )
+      .all(studentId, sinceDateKey)
+      .map((row) => row.day)
+      .filter(Boolean);
+  }
+
   function reviewPrompt(item, englishMode) {
     return resolveDictationPrompt({
       subject: item.subject,
@@ -834,6 +848,7 @@ export function createVocabStore(db) {
     updateItem,
     deleteItem,
     reviewToday,
+    listReviewDays,
     submitReviews,
     catalog,
     listOccurrences,
