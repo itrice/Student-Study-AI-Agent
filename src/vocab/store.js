@@ -727,6 +727,7 @@ export function createVocabStore(db) {
           subject === "chinese"
             ? row.pinyin_in_book || row.pinyin_primary
             : "",
+        phonetic: subject === "english" ? row.phonetic || "" : "",
         meaning: subject === "chinese" ? row.meaning : row.meaning_zh,
         listType: row.list_type,
         position: row.position,
