@@ -2447,12 +2447,20 @@ const vocabDictationSchema = {
 
 const vocabTextbookSummarySchema = {
   type: "object",
-  required: ["id", "name", "grade", "semester"],
+  required: ["id", "name", "kind", "grade", "semester"],
   properties: {
     id: { type: "integer", minimum: 1 },
     name: { type: "string" },
-    grade: { type: "integer" },
-    semester: { type: "string", enum: ["full", "upper", "lower"] }
+    kind: {
+      type: "string",
+      enum: ["textbook", "wordbook"],
+      description: "textbook 为教材；wordbook 为不绑定教材的独立词书。"
+    },
+    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
+    semester: anyOfNullable({
+      type: "string",
+      enum: ["full", "upper", "lower"]
+    })
   },
   additionalProperties: false
 };
@@ -2610,11 +2618,14 @@ const vocabOccurrencesSchema = {
 
 const vocabWordbookInputSchema = {
   type: "object",
-  required: ["name", "grade", "semester"],
+  required: ["name"],
   properties: {
     name: { type: "string", minLength: 1, maxLength: 80 },
-    grade: { type: "integer", minimum: 1, maximum: 12 },
-    semester: { type: "string", enum: ["full", "upper", "lower"] },
+    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
+    semester: anyOfNullable({
+      type: "string",
+      enum: ["full", "upper", "lower"]
+    }),
     subject: {
       type: "string",
       enum: ["english"],
@@ -2629,6 +2640,7 @@ const vocabWordbookCreatedSchema = {
   required: [
     "id",
     "name",
+    "kind",
     "subject",
     "grade",
     "semester",
@@ -2638,9 +2650,13 @@ const vocabWordbookCreatedSchema = {
   properties: {
     id: { type: "integer", minimum: 1 },
     name: { type: "string" },
+    kind: { type: "string", enum: ["wordbook"] },
     subject: { type: "string", enum: ["english"] },
-    grade: { type: "integer", minimum: 1, maximum: 12 },
-    semester: { type: "string", enum: ["full", "upper", "lower"] },
+    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
+    semester: anyOfNullable({
+      type: "string",
+      enum: ["full", "upper", "lower"]
+    }),
     unitId: { type: "integer", minimum: 1 },
     unitName: { type: "string" }
   },
@@ -2660,7 +2676,7 @@ const vocabWordbookImportInputSchema = {
     unitId: {
       type: "integer",
       minimum: 1,
-      description: "放入单元；缺省使用该词书第一个单元（新词书为「全书」）。"
+      description: "放入教材单元；独立词书无需选择，缺省使用内部「全书」容器。"
     },
     listType: {
       type: "string",
@@ -4869,9 +4885,9 @@ Object.assign(paths, {
   "/api/vocab/textbooks": {
     get: {
       tags: ["字词"],
-      summary: "读取学科教材列表与当前选择",
+      summary: "读取学科教材与独立词书列表及当前选择",
       description:
-        "返回该学科有词教材列表、生效教材编号及是否为回退默认值；无任何教材时 currentTextbookId 为 null。",
+        "返回该学科教材与独立词书列表、当前学习源编号及是否为回退默认值；kind 区分 textbook/wordbook，无任何学习源时 currentTextbookId 为 null。",
       operationId: "listVocabTextbooks",
       parameters: [
         {
@@ -4883,7 +4899,7 @@ Object.assign(paths, {
         }
       ],
       responses: {
-        200: jsonResponse("教材列表", ref("VocabTextbooks"), {
+        200: jsonResponse("教材与词书列表", ref("VocabTextbooks"), {
           currentTextbookId: null,
           isDefault: true,
           textbooks: []
@@ -4895,26 +4911,25 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "新建英语词书",
       description:
-        "新建当前学生可用的英语词书，自动创建「全书」单元；空词书也会出现在教材管理中。本期只支持英语。",
+        "新建不绑定教材的英语词书，自动创建内部「全书」容器；年级与学期可选，空词书也会出现在英语单词页。本期只支持英语。",
       operationId: "createVocabWordbook",
       requestBody: requestBody(ref("VocabWordbookInput"), {
         example: {
-          name: "六年级英语词书",
-          grade: 6,
-          semester: "upper"
+          name: "PET 词汇"
         }
       }),
       responses: {
         201: jsonResponse("新建的词书与默认单元", ref("VocabWordbookCreated"), {
           id: 1,
-          name: "六年级英语词书",
+          name: "PET 词汇",
+          kind: "wordbook",
           subject: "english",
-          grade: 6,
-          semester: "upper",
+          grade: null,
+          semester: null,
           unitId: 1,
           unitName: "全书"
         }),
-        400: errorResponse("词书名称、年级、学期或学科无效")
+        400: errorResponse("词书名称或学科无效；年级、学期可选")
       }
     }
   },

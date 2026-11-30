@@ -498,12 +498,22 @@ function parseVocabGrade(value) {
   return grade;
 }
 
+function parseVocabOptionalGrade(value) {
+  if (value === undefined || value === null || value === "") return null;
+  return parseVocabGrade(value);
+}
+
 function parseVocabSemester(value) {
   const semester = String(value ?? "").trim();
   if (!["full", "upper", "lower"].includes(semester)) {
     throw new HttpError(400, "学期只能是 full、upper 或 lower");
   }
   return semester;
+}
+
+function parseVocabOptionalSemester(value) {
+  if (value === undefined || value === null || value === "") return null;
+  return parseVocabSemester(value);
 }
 
 function parseVocabPastedText(subject, text) {
@@ -2336,8 +2346,8 @@ async function handleApi(request, response, url) {
     }
     const wordbook = vocabStore.createEnglishWordbook({
       name: requireText(body.name, "词书名称", 80),
-      grade: parseVocabGrade(body.grade),
-      semester: parseVocabSemester(body.semester)
+      grade: parseVocabOptionalGrade(body.grade),
+      semester: parseVocabOptionalSemester(body.semester)
     });
     return sendJson(response, 201, wordbook);
   }

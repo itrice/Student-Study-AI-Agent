@@ -6538,6 +6538,10 @@ body.review-focus-mode #view-review .review-attachments img {
   gap: 12px;
 }
 
+.vocab-paste-target.is-wordbook {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .settings-vocab-review {
   margin-top: 18px;
 }

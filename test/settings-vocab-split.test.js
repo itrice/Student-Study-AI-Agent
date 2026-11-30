@@ -74,7 +74,32 @@ test("字词库按科目加载教材、文案与本地存储键", () => {
   assert.match(library, /`\$\{VOCAB_LIBRARY_BOOK_KEY\}:\$\{subject\}`/);
   assert.match(library, /localStorage\.getItem\(VOCAB_LIBRARY_BOOK_KEY\)/);
   assert.match(library, /book\.subject === lib\.subject/);
-  assert.equal(library.includes("optgroup"), false);
+  assert.match(library, /document\.createElement\("optgroup"\)/);
+  assert.match(library, /label: "教材"/);
+  assert.match(library, /label: "独立词书"/);
+  assert.match(library, /kind === "wordbook"/);
+});
+
+test("独立词书不展示教材单元且表格导入不指定单元", () => {
+  const units = appSection(
+    "function renderVocabLibraryPasteUnits",
+    "function renderVocabLibraryPagination"
+  );
+  assert.match(units, /vocabLibraryIsWordbook\(\)/);
+  assert.match(units, /field\.hidden = isWordbook/);
+  assert.match(units, /classList\.toggle\("is-wordbook", isWordbook\)/);
+
+  const bindings = appSection("function bindEvents");
+  assert.match(bindings, /!vocabLibraryIsWordbook\(\) && lib\.pasteUnitId/);
+  const wordbookForm = appSection('const wordbookForm = $("#vocab-wordbook-form")');
+  assert.ok(
+    wordbookForm.includes('grade: $("#vocab-wordbook-grade").value'),
+    "词书创建提交可选年级"
+  );
+  assert.ok(
+    wordbookForm.includes('semester: $("#vocab-wordbook-semester").value || null'),
+    "词书创建提交可选学期"
+  );
 });
 
 test("进入子页只请求并展示当前科目的教材", () => {
