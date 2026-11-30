@@ -2512,6 +2512,10 @@ const vocabOccurrenceSchema = {
     "meaning",
     "listType",
     "position",
+    "unitId",
+    "unitName",
+    "lessonId",
+    "lessonName",
     "itemId"
   ],
   properties: {
@@ -2532,6 +2536,10 @@ const vocabOccurrenceSchema = {
     },
     listType: { type: "string", enum: ["会认", "会写", "词语", "单词", "短语"] },
     position: { type: "integer", minimum: 0 },
+    unitId: { type: "integer", minimum: 1 },
+    unitName: anyOfNullable({ type: "string" }),
+    lessonId: anyOfNullable({ type: "integer", minimum: 1 }),
+    lessonName: anyOfNullable({ type: "string" }),
     itemId: anyOfNullable({ type: "integer", minimum: 1 })
   },
   additionalProperties: false
@@ -2541,6 +2549,8 @@ const vocabOccurrencesSchema = {
   type: "object",
   required: ["items"],
   properties: {
+    subject: { type: "string", enum: ["chinese", "english"] },
+    textbookId: { type: "integer", minimum: 1 },
     items: { type: "array", items: ref("VocabOccurrence") }
   },
   additionalProperties: false
@@ -4719,16 +4729,23 @@ Object.assign(paths, {
   "/api/vocab/occurrences": {
     get: {
       tags: ["字词"],
-      summary: "读取单元或课文的词条列表",
+      summary: "读取教材词条列表",
       description:
-        "按单元或课文返回该学科的词条出现位置，含当前学生是否已入册（itemId 为 null 表示未入册）。语文返回字/词、课本拼音与释义；英语返回单词与中文释义。",
+        "按教材返回全书词条（textbookId），或按单元/课文返回该学科词条（subject + unitId/lessonId）；含单元与课文名及当前学生是否已入册（itemId 为 null 表示未入册）。语文返回字/词、课本拼音与释义；英语返回单词与中文释义。",
       operationId: "listVocabOccurrences",
       parameters: [
         {
+          name: "textbookId",
+          in: "query",
+          required: false,
+          description: "教材编号；提供时返回该书全部词条并忽略 subject/unitId/lessonId",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
           name: "subject",
           in: "query",
-          required: true,
-          description: "学科",
+          required: false,
+          description: "学科；按教材查询时可省略",
           schema: { type: "string", enum: ["chinese", "english"] }
         },
         {
@@ -4751,7 +4768,7 @@ Object.assign(paths, {
           items: []
         }),
         400: errorResponse("参数无效或缺少 unitId/lessonId"),
-        404: errorResponse("没有找到对应学科的教材单元或课文")
+        404: errorResponse("教材不是语文/英语，或没有找到对应学科的教材单元或课文")
       }
     }
   },

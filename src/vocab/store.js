@@ -867,7 +867,7 @@ export function createVocabStore(db) {
     } else if (unitId) {
       filters.push("o.unit_id = ?");
       params.push(unitId);
-    } else {
+    } else if (!textbookId) {
       return [];
     }
     if (textbookId) {
@@ -877,11 +877,16 @@ export function createVocabStore(db) {
     return db
       .prepare(
         `SELECT o.id AS occurrence_id, o.term_id, o.unit_id, o.lesson_id,
-                o.list_type, o.position, ${pinyinColumn}, ${termColumns}
+                o.list_type, o.position, ${pinyinColumn}, ${termColumns},
+                u.title AS unit_name, u.position AS unit_position,
+                l.title AS lesson_name, l.position AS lesson_position
          FROM ${table} o
          JOIN ${terms} ${chinese ? "z" : "e"} ON ${joinKey}
+         LEFT JOIN textbook_units u ON u.id = o.unit_id
+         LEFT JOIN textbook_lessons l ON l.id = o.lesson_id
          WHERE ${filters.join(" AND ")}
-         ORDER BY o.lesson_id, o.position, o.id`
+         ORDER BY u.position, o.unit_id, l.position, o.lesson_id,
+                  o.position, o.id`
       )
       .all(...params);
   }
@@ -976,6 +981,10 @@ export function createVocabStore(db) {
       meaning: subject === "chinese" ? row.meaning : row.meaning_zh,
       listType: row.list_type,
       position: row.position,
+      unitId: row.unit_id,
+      unitName: row.unit_name ?? null,
+      lessonId: row.lesson_id,
+      lessonName: row.lesson_name ?? null,
       itemId: itemIdForTerm({
         studentId,
         subject,
@@ -995,6 +1004,25 @@ export function createVocabStore(db) {
     });
     return {
       items: rows.map((row) => mapOccurrence(row, studentId, subject))
+    };
+  }
+
+  function listTextbookOccurrences({ studentId, textbookId }) {
+    const book = db
+      .prepare("SELECT id, subject FROM textbooks WHERE id = ?")
+      .get(textbookId);
+    if (!book || (book.subject !== "chinese" && book.subject !== "english")) {
+      throw new VocabStoreError(
+        404,
+        "VOCAB_TEXTBOOK_NOT_FOUND",
+        "没有找到这本字词教材"
+      );
+    }
+    const rows = occurrenceRows({ subject: book.subject, textbookId });
+    return {
+      subject: book.subject,
+      textbookId: book.id,
+      items: rows.map((row) => mapOccurrence(row, studentId, book.subject))
     };
   }
 
@@ -1317,6 +1345,7 @@ export function createVocabStore(db) {
     submitReviews,
     catalog,
     listOccurrences,
+    listTextbookOccurrences,
     getOccurrence,
     updateOccurrence,
     deleteOccurrence,
