@@ -6464,15 +6464,12 @@ body.review-focus-mode #view-review .review-attachments img {
   flex: 1 1 240px;
 }
 
-.vocab-wordbook-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 8px;
+.vocab-wordbook-dialog {
+  width: min(560px, calc(100vw - 32px));
 }
 
-.vocab-wordbook-form .field {
-  min-width: 110px;
+.vocab-wordbook-dialog-body .form-row {
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
 }
 
 .vocab-library-search {

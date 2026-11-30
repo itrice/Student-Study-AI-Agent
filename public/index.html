@@ -1428,32 +1428,14 @@
                       <span id="vocab-library-book-label">教材</span>
                       <select id="vocab-library-textbook-select"></select>
                     </label>
-                    <form id="vocab-wordbook-form" class="vocab-wordbook-form" hidden>
-                      <label class="field">
-                        <span>词书名称 <small>不绑定教材</small></span>
-                        <input id="vocab-wordbook-name" maxlength="80" required />
-                      </label>
-                      <label class="field">
-                        <span>年级 <small>可选</small></span>
-                        <input
-                          id="vocab-wordbook-grade"
-                          type="number"
-                          min="1"
-                          max="12"
-                          placeholder="可选"
-                        />
-                      </label>
-                      <label class="field">
-                        <span>学期</span>
-                        <select id="vocab-wordbook-semester">
-                          <option value="">不限</option>
-                          <option value="upper">上册</option>
-                          <option value="lower">下册</option>
-                          <option value="full">全册</option>
-                        </select>
-                      </label>
-                      <button class="secondary-button" type="submit">新建词书</button>
-                    </form>
+                    <button
+                      class="secondary-button"
+                      id="vocab-wordbook-create"
+                      type="button"
+                      hidden
+                    >
+                      新建词书
+                    </button>
                   </div>
                   <form id="vocab-library-search" class="vocab-library-search" role="search">
                     <label class="sr-only" for="vocab-library-search-input">搜索词条</label>
@@ -1985,6 +1967,76 @@
               取消
             </button>
             <button class="primary-button" type="submit">保存修改</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog
+      id="vocab-wordbook-dialog"
+      class="add-dialog vocab-wordbook-dialog"
+      aria-labelledby="vocab-wordbook-dialog-title"
+    >
+      <form id="vocab-wordbook-form">
+        <div class="dialog-header">
+          <div>
+            <span class="section-kicker">英语单词</span>
+            <h2 id="vocab-wordbook-dialog-title" tabindex="-1">新建词书</h2>
+          </div>
+          <button
+            class="icon-button"
+            id="vocab-wordbook-close"
+            type="button"
+            aria-label="关闭新建词书"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <div class="dialog-body vocab-wordbook-dialog-body">
+          <p class="vocab-note">词书可独立使用，不绑定现有教材。</p>
+          <label class="field">
+            <span>词书名称</span>
+            <input
+              id="vocab-wordbook-name"
+              maxlength="80"
+              autocomplete="off"
+              required
+            />
+          </label>
+          <div class="form-row">
+            <label class="field">
+              <span>年级 <small>可选</small></span>
+              <input
+                id="vocab-wordbook-grade"
+                type="number"
+                min="1"
+                max="12"
+                placeholder="可选"
+              />
+            </label>
+            <label class="field">
+              <span>学期</span>
+              <select id="vocab-wordbook-semester">
+                <option value="">不限</option>
+                <option value="upper">上册</option>
+                <option value="lower">下册</option>
+                <option value="full">全册</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <div class="vocab-edit-actions">
+            <button
+              class="secondary-button"
+              id="vocab-wordbook-cancel"
+              type="button"
+            >
+              取消
+            </button>
+            <button class="primary-button" type="submit">创建词书</button>
           </div>
         </div>
       </form>

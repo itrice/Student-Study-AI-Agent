@@ -7158,8 +7158,8 @@ function renderVocabLibraryHeading(subject) {
   const english = subject === "english";
   const bookLabel = $("#vocab-library-book-label");
   if (bookLabel) bookLabel.textContent = english ? "教材 / 词书" : "教材";
-  const wordbookForm = $("#vocab-wordbook-form");
-  if (wordbookForm) wordbookForm.hidden = !english;
+  const wordbookCreate = $("#vocab-wordbook-create");
+  if (wordbookCreate) wordbookCreate.hidden = !english;
   const fileField = $("#vocab-import-file")?.closest(".vocab-import-file");
   if (fileField) fileField.hidden = !english;
   const submit = $("#vocab-paste-submit");
@@ -8134,6 +8134,34 @@ function bindVocabLibraryControls() {
     });
   }
   const wordbookForm = $("#vocab-wordbook-form");
+  const wordbookDialog = $("#vocab-wordbook-dialog");
+  const wordbookCreate = $("#vocab-wordbook-create");
+  const resetWordbookDialog = () => {
+    $("#vocab-wordbook-name").value = "";
+    $("#vocab-wordbook-grade").value = "";
+    $("#vocab-wordbook-semester").value = "";
+  };
+  const closeWordbookDialog = () => {
+    if (wordbookDialog?.open) wordbookDialog.close();
+    resetWordbookDialog();
+    wordbookCreate?.focus({ preventScroll: true });
+  };
+  if (wordbookCreate && wordbookDialog) {
+    wordbookCreate.addEventListener("click", () => {
+      resetWordbookDialog();
+      if (!wordbookDialog.open) wordbookDialog.showModal();
+      window.requestAnimationFrame(() => {
+        $("#vocab-wordbook-dialog-title").focus();
+        $("#vocab-wordbook-name").focus();
+      });
+    });
+    $("#vocab-wordbook-close").addEventListener("click", closeWordbookDialog);
+    $("#vocab-wordbook-cancel").addEventListener("click", closeWordbookDialog);
+    wordbookDialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      closeWordbookDialog();
+    });
+  }
   if (wordbookForm) {
     wordbookForm.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -8142,6 +8170,8 @@ function bindVocabLibraryControls() {
         showToast("请填写词书名称", true);
         return;
       }
+      const submit = wordbookForm.querySelector('button[type="submit"]');
+      setBusy(submit, true, "正在创建…");
       try {
         const wordbook = await api("/api/vocab/textbooks", {
           method: "POST",
@@ -8156,10 +8186,12 @@ function bindVocabLibraryControls() {
         writeVocabLibraryBook("english", wordbook.id);
         await loadVocabLibrary();
         await loadVocabTextbookOptions();
-        $("#vocab-wordbook-name").value = "";
+        closeWordbookDialog();
         showToast("已新建词书");
       } catch (error) {
         showToast(error.message, true);
+      } finally {
+        setBusy(submit, false);
       }
     });
   }

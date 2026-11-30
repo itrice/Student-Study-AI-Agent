@@ -100,6 +100,31 @@ test("独立词书不展示教材单元且表格导入不指定单元", () => {
     wordbookForm.includes('semester: $("#vocab-wordbook-semester").value || null'),
     "词书创建提交可选学期"
   );
+  assert.match(
+    wordbookForm,
+    /wordbookDialog\.showModal\(\)/
+  );
+  assert.match(
+    wordbookForm,
+    /#vocab-wordbook-cancel"\)\.addEventListener/
+  );
+
+  const toolbar = html.slice(
+    html.indexOf('class="vocab-library-toolbar"'),
+    html.indexOf('id="vocab-library-search"')
+  );
+  assert.match(toolbar, /id="vocab-wordbook-create"/);
+  assert.doesNotMatch(toolbar, /id="vocab-wordbook-name"/);
+  assert.doesNotMatch(toolbar, /id="vocab-wordbook-grade"/);
+  assert.doesNotMatch(toolbar, /id="vocab-wordbook-semester"/);
+
+  const dialog = html.slice(
+    html.indexOf('id="vocab-wordbook-dialog"'),
+    html.indexOf('id="vocab-edit-dialog"')
+  );
+  assert.match(dialog, /id="vocab-wordbook-name"/);
+  assert.match(dialog, /id="vocab-wordbook-grade"/);
+  assert.match(dialog, /id="vocab-wordbook-semester"/);
 });
 
 test("进入子页只请求并展示当前科目的教材", () => {
