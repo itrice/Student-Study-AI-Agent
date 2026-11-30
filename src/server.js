@@ -2293,6 +2293,57 @@ async function handleApi(request, response, url) {
     );
   }
 
+  const vocabOccurrenceMatch = url.pathname.match(
+    /^\/api\/vocab\/occurrences\/(\d+)$/
+  );
+  if (vocabOccurrenceMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    const studentId = currentVocabStudentId();
+    const subject = parseVocabSubject(body.subject);
+    const patch = {
+      studentId,
+      subject,
+      occurrenceId: parseVocabItemId(vocabOccurrenceMatch[1], "词条编号")
+    };
+    let hasField = false;
+    if (Object.hasOwn(body, "word")) {
+      patch.word = requireText(body.word, "词条", 50);
+      hasField = true;
+    }
+    if (Object.hasOwn(body, "pinyin")) {
+      patch.pinyin = optionalText(body.pinyin, 100);
+      hasField = true;
+    }
+    if (Object.hasOwn(body, "phonetic")) {
+      patch.phonetic = optionalText(body.phonetic, 100);
+      hasField = true;
+    }
+    if (Object.hasOwn(body, "meaning")) {
+      patch.meaning = optionalText(body.meaning, 200);
+      hasField = true;
+    }
+    if (Object.hasOwn(body, "listType")) {
+      patch.listType = parseVocabListType(subject, body.listType);
+      hasField = true;
+    }
+    if (!hasField) {
+      throw new HttpError(400, "请提供要修改的字段");
+    }
+    return sendJson(response, 200, vocabStore.updateOccurrence(patch));
+  }
+
+  if (vocabOccurrenceMatch && request.method === "DELETE") {
+    const subject = parseVocabSubject(url.searchParams.get("subject"));
+    return sendJson(
+      response,
+      200,
+      vocabStore.deleteOccurrence({
+        subject,
+        occurrenceId: parseVocabItemId(vocabOccurrenceMatch[1], "词条编号")
+      })
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/vocab/review/today") {
     const studentId = currentVocabStudentId();
     const dateParam = url.searchParams.get("date");

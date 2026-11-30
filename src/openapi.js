@@ -2244,6 +2244,26 @@ const vocabItemPatchSchema = {
   additionalProperties: false
 };
 
+const vocabOccurrencePatchSchema = {
+  type: "object",
+  required: ["subject"],
+  properties: {
+    subject: { type: "string", enum: ["chinese", "english"] },
+    word: { type: "string", minLength: 1, maxLength: 50 },
+    pinyin: {
+      type: "string",
+      description: "语文为拼音；英语可传音标（与 phonetic 等价）。"
+    },
+    phonetic: { type: "string", description: "英语音标。" },
+    meaning: { type: "string" },
+    listType: {
+      type: "string",
+      enum: ["会认", "会写", "词语", "单词", "短语"]
+    }
+  },
+  additionalProperties: false
+};
+
 const vocabReviewTodayItemSchema = {
   type: "object",
   required: ["itemId", "subject", "prompt", "intervalIndex", "dueAt"],
@@ -2632,7 +2652,8 @@ const components = {
     VocabCatalogTextbook: vocabCatalogTextbookSchema,
     VocabCatalog: vocabCatalogSchema,
     VocabOccurrence: vocabOccurrenceSchema,
-    VocabOccurrences: vocabOccurrencesSchema
+    VocabOccurrences: vocabOccurrencesSchema,
+    VocabOccurrencePatch: vocabOccurrencePatchSchema
   }
 };
 
@@ -4731,6 +4752,58 @@ Object.assign(paths, {
         }),
         400: errorResponse("参数无效或缺少 unitId/lessonId"),
         404: errorResponse("没有找到对应学科的教材单元或课文")
+      }
+    }
+  },
+  "/api/vocab/occurrences/{id}": {
+    patch: {
+      tags: ["字词"],
+      summary: "修改教材词条",
+      description:
+        "修改该出现位置的词条文字、拼音/音标、释义或类别；语文拼音同时更新词条主拼音。",
+      operationId: "updateVocabOccurrence",
+      requestBody: requestBody(ref("VocabOccurrencePatch"), {
+        example: { subject: "chinese", pinyin: "báo" }
+      }),
+      parameters: [idParameter("词条出现位置编号")],
+      responses: {
+        200: jsonResponse("更新后的词条", ref("VocabOccurrence")),
+        400: errorResponse("参数无效或词条重复"),
+        404: errorResponse("没有找到对应学科的词条")
+      }
+    },
+    delete: {
+      tags: ["字词"],
+      summary: "删除教材词条",
+      description:
+        "删除该出现位置；词条在其他位置无挂载时一并删除主词条及其复习条目。",
+      operationId: "deleteVocabOccurrence",
+      parameters: [
+        idParameter("词条出现位置编号"),
+        {
+          name: "subject",
+          in: "query",
+          required: true,
+          description: "学科",
+          schema: { type: "string", enum: ["chinese", "english"] }
+        }
+      ],
+      responses: {
+        200: jsonResponse("删除成功", {
+          type: "object",
+          required: ["deleted", "removedItems"],
+          properties: {
+            deleted: { type: "boolean", const: true },
+            removedItems: {
+              type: "integer",
+              minimum: 0,
+              description: "一并删除的复习条目数"
+            }
+          },
+          additionalProperties: false
+        }),
+        400: errorResponse("参数无效"),
+        404: errorResponse("没有找到对应学科的词条")
       }
     }
   },

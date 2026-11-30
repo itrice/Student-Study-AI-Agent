@@ -6456,6 +6456,14 @@ body.review-focus-mode #view-review .review-attachments img {
   gap: 10px;
 }
 
+.vocab-edit-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.vocab-edit-dialog .dialog-footer {
+  justify-content: flex-end;
+}
+
 .vocab-word,
 .vocab-grade-row {
   display: flex;

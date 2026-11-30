@@ -7108,8 +7108,8 @@ function renderVocabOccurrences() {
     const message = !vocab.catalog
       ? "正在加载教材目录…"
       : vocab.catalog.textbooks?.length
-        ? "这个单元/课还没有词条，可在下方批量粘贴录入。"
-        : "尚未导入教材，可先批量粘贴录入。";
+        ? "还没有词条，可在下方录入。"
+        : "尚未导入教材。";
     list.append(createElement("p", "vocab-note", message));
     return;
   }
@@ -7144,17 +7144,14 @@ function renderVocabOccurrences() {
         archive.dataset.vocabArchive = String(item.id);
         actions.append(archive);
       }
-      const remove = createElement("button", "small-action", "删除");
-      remove.type = "button";
-      remove.dataset.vocabDelete = String(item.id);
-      actions.append(remove);
-    } else {
-      const enroll = createElement("button", "small-action", "加入复习");
-      enroll.type = "button";
-      enroll.dataset.vocabEnroll = String(occurrence.termId);
-      enroll.dataset.occurrenceId = String(occurrence.occurrenceId);
-      actions.append(enroll);
     }
+    const edit = createElement("button", "small-action", "修改");
+    edit.type = "button";
+    edit.dataset.vocabEdit = String(occurrence.occurrenceId);
+    const remove = createElement("button", "small-action", "删除");
+    remove.type = "button";
+    remove.dataset.vocabOccurrenceDelete = String(occurrence.occurrenceId);
+    actions.append(edit, remove);
     row.append(main, actions);
     list.append(row);
   }
@@ -7307,15 +7304,63 @@ async function setVocabSubject(subject) {
   }
 }
 
-async function enrollVocabTerm(termId, occurrenceId) {
-  const body = { subject: state.vocab.subject, termId };
-  if (occurrenceId) body.sourceOccurrenceId = occurrenceId;
-  const data = await api("/api/vocab/items", {
-    method: "POST",
-    body: JSON.stringify(body)
-  });
-  showToast(data.created ? "已加入复习" : "该词已在复习中");
-  await loadVocab();
+const vocabEditConfig = {
+  chinese: { pinyinLabel: "拼音", listTypes: ["会认", "会写", "词语"] },
+  english: { pinyinLabel: "音标", listTypes: ["单词", "短语"] }
+};
+
+function openVocabEditDialog(occurrence) {
+  const config = vocabEditConfig[state.vocab.subject];
+  const dialog = $("#vocab-edit-dialog");
+  if (!config || !dialog) return;
+  state.vocab.editOccurrenceId = occurrence.occurrenceId;
+  $("#vocab-edit-word").value = occurrence.word || "";
+  $("#vocab-edit-pinyin-label").textContent = config.pinyinLabel;
+  $("#vocab-edit-pinyin").value =
+    (state.vocab.subject === "chinese"
+      ? occurrence.pinyin
+      : occurrence.phonetic) || "";
+  $("#vocab-edit-meaning").value = occurrence.meaning || "";
+  const select = $("#vocab-edit-list-type");
+  select.replaceChildren(
+    ...config.listTypes.map((type) => {
+      const option = document.createElement("option");
+      option.value = type;
+      option.textContent = type;
+      return option;
+    })
+  );
+  select.value = config.listTypes.includes(occurrence.listType)
+    ? occurrence.listType
+    : config.listTypes[0];
+  if (!dialog.open) dialog.showModal();
+}
+
+async function submitVocabEdit() {
+  const occurrenceId = state.vocab.editOccurrenceId;
+  if (!occurrenceId) return;
+  if (!window.confirm("确认保存修改？")) return;
+  const subject = state.vocab.subject;
+  const body = {
+    subject,
+    word: $("#vocab-edit-word").value.trim(),
+    meaning: $("#vocab-edit-meaning").value.trim(),
+    listType: $("#vocab-edit-list-type").value
+  };
+  const pinyin = $("#vocab-edit-pinyin").value.trim();
+  if (subject === "chinese") body.pinyin = pinyin;
+  else body.phonetic = pinyin;
+  try {
+    await api(`/api/vocab/occurrences/${occurrenceId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body)
+    });
+    $("#vocab-edit-dialog").close();
+    showToast("已保存修改");
+    await loadVocab();
+  } catch (error) {
+    showToast(error.message, true);
+  }
 }
 
 function vocabAnswerFor(item) {
@@ -7925,13 +7970,12 @@ function bindEvents() {
     }
   });
   $("#vocab-word-list").addEventListener("click", (event) => {
-    const enroll = event.target.closest("[data-vocab-enroll]");
-    if (enroll) {
-      const occurrenceRaw = enroll.dataset.occurrenceId;
-      enrollVocabTerm(
-        Number(enroll.dataset.vocabEnroll),
-        occurrenceRaw ? Number(occurrenceRaw) : null
-      ).catch((error) => showToast(error.message, true));
+    const edit = event.target.closest("[data-vocab-edit]");
+    if (edit) {
+      const occurrence = state.vocab.occurrences.find(
+        (row) => String(row.occurrenceId) === edit.dataset.vocabEdit
+      );
+      if (occurrence) openVocabEditDialog(occurrence);
       return;
     }
     const archive = event.target.closest("[data-vocab-archive]");
@@ -7947,14 +7991,18 @@ function bindEvents() {
         .catch((error) => showToast(error.message, true));
       return;
     }
-    const remove = event.target.closest("[data-vocab-delete]");
+    const remove = event.target.closest("[data-vocab-occurrence-delete]");
     if (remove) {
-      if (!window.confirm("删除后该词条退出复习并清除复习记录，确定删除？")) {
-        return;
-      }
-      api(`/api/vocab/items/${Number(remove.dataset.vocabDelete)}`, {
-        method: "DELETE"
-      })
+      const occurrence = state.vocab.occurrences.find(
+        (row) =>
+          String(row.occurrenceId) === remove.dataset.vocabOccurrenceDelete
+      );
+      if (!occurrence) return;
+      if (!window.confirm(`删除「${occurrence.word}」？`)) return;
+      api(
+        `/api/vocab/occurrences/${Number(remove.dataset.vocabOccurrenceDelete)}?subject=${state.vocab.subject}`,
+        { method: "DELETE" }
+      )
         .then(() => {
           showToast("已删除");
           return loadVocab();
@@ -7962,6 +8010,15 @@ function bindEvents() {
         .catch((error) => showToast(error.message, true));
     }
   });
+  $("#vocab-edit-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    submitVocabEdit().catch((error) => showToast(error.message, true));
+  });
+  for (const id of ["vocab-edit-close", "vocab-edit-cancel"]) {
+    $(`#${id}`).addEventListener("click", () => {
+      $("#vocab-edit-dialog").close();
+    });
+  }
   $("#vocab-settings-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
