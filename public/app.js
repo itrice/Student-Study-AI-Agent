@@ -2420,12 +2420,12 @@ const settingsSubpageMeta = {
   "vocab-chinese": {
     kicker: "系统配置",
     title: "语文字词",
-    description: "按教材维护生字、词语与拼音。"
+    description: "查看和管理字词"
   },
   "vocab-english": {
     kicker: "系统配置",
     title: "英语单词",
-    description: "按教材维护单词、短语与音标。"
+    description: "查看和管理单词"
   }
 };
 

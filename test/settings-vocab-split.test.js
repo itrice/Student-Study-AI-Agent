@@ -143,6 +143,11 @@ test("英语词书使用三态选择并按计划天数实时估算每日新词",
     html.indexOf('id="vocab-edit-dialog"')
   );
   assert.match(trainingDialog, /计划天数/);
+  assert.match(trainingDialog, /class="vocab-training-days-row"/);
+  assert.match(
+    trainingDialog,
+    /<output[\s\S]*id="vocab-training-plan-recommendation"[\s\S]*for="vocab-training-days"/
+  );
   assert.doesNotMatch(trainingDialog, /vocab-training-plan-note/);
   assert.match(html, /id="vocab-paste-label">导入内容/);
   assert.match(html, /<h2 id="vocab-review-settings-title">听写设置<\/h2>/);

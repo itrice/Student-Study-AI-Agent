@@ -1930,15 +1930,21 @@
         <div class="dialog-header">
           <div>
             <span class="section-kicker">单词训练营</span>
-            <h2 id="vocab-training-plan-title">设置词书完成计划</h2>
+            <h2 id="vocab-training-plan-title">设置计划</h2>
           </div>
         </div>
         <div class="dialog-body">
-          <label class="field">
-            <span>计划天数</span>
-            <input id="vocab-training-days" type="number" min="1" max="3650" step="1" required />
-          </label>
-          <p class="vocab-note" id="vocab-training-plan-recommendation"></p>
+          <div class="vocab-training-days-row">
+            <label class="field">
+              <span>计划天数</span>
+              <input id="vocab-training-days" type="number" min="1" max="3650" step="1" required />
+            </label>
+            <output
+              class="vocab-training-daily"
+              id="vocab-training-plan-recommendation"
+              for="vocab-training-days"
+            ></output>
+          </div>
         </div>
         <div class="dialog-footer">
           <div class="vocab-edit-actions">
