@@ -145,3 +145,37 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 4. 复习听写的提交上限沿用 200 条/请求，前端分批。
 5. 原独立「抄写」模式不再保留（学习新字词即卡片浏览+朗读）；如后续需要再单列需求。
 6. 英语模块与语文同构（学习新字词：单词/短语；复习已学：未掌握/已掌握）。
+
+## 9. 英语词书自建与表格导入（migration 19，2026-11-30）
+
+### 9.1 数据契约
+
+- `en_terms` 增加主词条级 `example_en`、`example_zh`。
+- `en_occurrences` 增加本册字段：`meaning_zh`、`phonetic_in_book`、`pos_in_book`、`example_en_in_book`、`example_zh_in_book`。
+- 展示优先级：英语教材内 `occurrence` 字段优先，空值回退主词条；不覆盖主释义，除非显式“设为主释义”。
+- 自建词书写入 `textbooks` 时 `subject='english'`、`source_key` 以 `vocab-wordbook:` 开头，并默认创建 `unit_no=1`、标题“全书”的单元。教材列表会包含尚无单词的自建词书。
+
+### 9.2 接口
+
+- `POST /api/vocab/textbooks`
+  - body：`{ name, grade, semester, subject? }`；本期 `subject` 只允许 `english`。
+  - 返回：`{ id, name, subject, grade, semester, unitId, unitName }`。
+- `POST /api/vocab/textbooks/{id}/import`
+  - body：`{ text, unitId?, listType? }`。
+  - 支持 Markdown / TSV / CSV；表头：`单词`、`音标`、`中文含义`、`英文例句`、`例句中文`、`词性`。额外列忽略；`词性` 原文保存不拆分。
+  - 按行部分成功：返回 `{ imported, skipped, failed, total, rows:[{ line, status, word, reason? }] }`，`line` 为原文件行号。
+  - 同一词书重复单词不重复挂载；同一次导入中重复单词计入 `skipped`。
+  - 新词首次导入写入主释义；已有词再次导入只写本册 occurrence 释义。导入成功后同时为当前学生建立/复用复习条目。
+- `GET /api/vocab/occurrences?textbookId=&page=&pageSize=&query=`
+  - 默认 `page=1`、`pageSize=20`，上限 100；`query` 同时匹配单词与中文含义（英语优先本册释义）。
+  - 返回在原有字段上增加 `page/pageSize/total/units`；`units` 为该教材全部单元，包含尚无单词的“全书”。
+- `PATCH /api/vocab/occurrences/{id}`
+  - 英语 `meaning/phonetic/pos/exampleEn/exampleZh` 默认只改本册 occurrence。
+  - `promoteMainMeaning: true` 时才把本册释义写回主词条；不传或 false 不触碰主释义。
+
+### 9.3 兼容与限制
+
+- 语文字词、旧 `POST /api/vocab/items`、复习、掌握度、e-ink 接口行为不变。
+- 响应对旧调用方为增补字段；`textbookId` 查询改为默认 20 条/页。
+- 本期只做英语词书自建与单表导入；不做多学生切换、云端同步、自动音标/例句生成。
+- 失败行通过 SQLite savepoint 回滚，不会留下半行词条或空壳 occurrence。

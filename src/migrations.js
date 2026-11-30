@@ -2053,6 +2053,53 @@ const VOCAB_TEXTBOOK_SETTINGS_CHECKSUM_SOURCE = JSON.stringify({
   schema: VOCAB_TEXTBOOK_SETTINGS_SCHEMA_SQL
 });
 
+const VOCAB_WORDBOOK_IMPORT_SCHEMA_SQL = `
+  ALTER TABLE en_terms ADD COLUMN example_en TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_terms ADD COLUMN example_zh TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE en_occurrences ADD COLUMN meaning_zh TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_occurrences ADD COLUMN phonetic_in_book TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_occurrences ADD COLUMN pos_in_book TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_occurrences ADD COLUMN example_en_in_book TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_occurrences ADD COLUMN example_zh_in_book TEXT NOT NULL DEFAULT '';
+`;
+
+const VOCAB_WORDBOOK_IMPORT_REQUIRED_COLUMNS = {
+  en_terms: [
+    "id",
+    "term",
+    "phonetic",
+    "pos",
+    "meaning_zh",
+    "example_en",
+    "example_zh",
+    "created_at",
+    "updated_at"
+  ],
+  en_occurrences: [
+    "id",
+    "term_id",
+    "textbook_id",
+    "unit_id",
+    "lesson_id",
+    "list_type",
+    "position",
+    "meaning_zh",
+    "phonetic_in_book",
+    "pos_in_book",
+    "example_en_in_book",
+    "example_zh_in_book",
+    "review_status",
+    "source_key",
+    "created_at",
+    "updated_at"
+  ]
+};
+
+const VOCAB_WORDBOOK_IMPORT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_WORDBOOK_IMPORT_SCHEMA_SQL
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -2285,6 +2332,19 @@ export const SCHEMA_MIGRATIONS = [
       db.exec(VOCAB_TEXTBOOK_SETTINGS_SCHEMA_SQL);
       for (const [table, columns] of Object.entries(
         VOCAB_TEXTBOOK_SETTINGS_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 19,
+    name: "vocab_wordbook_import",
+    checksumSource: VOCAB_WORDBOOK_IMPORT_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_WORDBOOK_IMPORT_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        VOCAB_WORDBOOK_IMPORT_REQUIRED_COLUMNS
       )) {
         assertRequiredColumns(db, table, columns);
       }
