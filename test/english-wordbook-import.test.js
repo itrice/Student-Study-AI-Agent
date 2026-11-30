@@ -312,6 +312,28 @@ dog,kɒɡ,狗,"A dog, small",一只小狗,n.`;
   });
 });
 
+test("大体积 CSV 可一次导入 3099 个单词", async () => {
+  await withVocabServer(async (server) => {
+    const book = await createBook(server);
+    const rows = ["单词,音标,中文含义"];
+    for (let index = 1; index <= 3099; index += 1) {
+      rows.push(`word${index},/w${index}/,meaning ${index} ${"x".repeat(40)}`);
+    }
+    const text = rows.join("\n");
+    assert.ok(text.length > 100000);
+
+    const result = await api(
+      server,
+      `/api/vocab/textbooks/${book.id}/import`,
+      { method: "POST", body: { text } }
+    );
+    assert.equal(result.status, 200);
+    assert.equal(result.data.total, 3099);
+    assert.equal(result.data.imported, 3099);
+    assert.equal(result.data.failed, 0);
+  });
+});
+
 test("英语词书默认 20 条分页并支持单词与中文含义搜索", async () => {
   await withVocabServer(async (server) => {
     const book = await createBook(server);

@@ -183,12 +183,12 @@ function sendRedirect(response, location) {
   response.end(`Redirecting to ${location}\n`);
 }
 
-async function readJson(request) {
+async function readJson(request, maxBytes = 1_000_000) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 1_000_000) {
+    if (size > maxBytes) {
       throw new HttpError(413, "请求内容过大");
     }
     chunks.push(chunk);
@@ -2356,13 +2356,13 @@ async function handleApi(request, response, url) {
     /^\/api\/vocab\/textbooks\/(\d+)\/import$/
   );
   if (vocabTextbookImportMatch && request.method === "POST") {
-    const body = await readJson(request);
+    const body = await readJson(request, 10_000_000);
     const textbookId = parseVocabItemId(
       vocabTextbookImportMatch[1],
       "词书编号"
     );
     const book = vocabStore.requireTextbook("english", textbookId);
-    const text = requireText(body.text, "导入表格", 100000);
+    const text = requireText(body.text, "导入表格", 8_000_000);
     let rows;
     try {
       rows = parseVocabTable(text);
@@ -2372,8 +2372,8 @@ async function handleApi(request, response, url) {
     if (!rows.length) {
       throw new HttpError(400, "表格没有可导入的数据行");
     }
-    if (rows.length > 2000) {
-      throw new HttpError(400, "单次最多导入 2000 行");
+    if (rows.length > 10000) {
+      throw new HttpError(400, "单次最多导入 10000 行");
     }
     let unit;
     if (body.unitId !== undefined && body.unitId !== null && body.unitId !== "") {

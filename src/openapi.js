@@ -2669,7 +2669,7 @@ const vocabWordbookImportInputSchema = {
   properties: {
     text: {
       type: "string",
-      maxLength: 100000,
+      maxLength: 8000000,
       description:
         "Markdown/TSV/CSV 表格；表头：单词、音标、中文含义、英文例句、例句中文、词性。"
     },
@@ -4938,7 +4938,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "导入英语词书表格",
       description:
-        "支持 Markdown、TSV、CSV 表格，表头含单词、音标、中文含义、英文例句、例句中文、词性；额外列忽略，词性原文保留。按行部分成功：失败行返回行号和原因；同一词书重复单词不重复挂载。新词首次导入写入主释义，已有词只写本册 occurrence 释义，不覆盖主释义。",
+        "支持最多 10000 行、800 万字符的 Markdown、TSV、CSV 表格，表头含单词、音标、中文含义、英文例句、例句中文、词性；额外列忽略，词性原文保留。按行部分成功：失败行返回行号和原因；同一词书重复单词不重复挂载。新词首次导入写入主释义，已有词只写本册 occurrence 释义，不覆盖主释义。",
       operationId: "importVocabWordbook",
       parameters: [idParameter("英语词书编号")],
       requestBody: requestBody(ref("VocabWordbookImportInput"), {
@@ -4960,6 +4960,7 @@ Object.assign(paths, {
           rows: [{ line: 3, status: "imported", word: "apple" }]
         }),
         400: errorResponse("表格格式无效、缺少单词表头或单元格过长"),
+        413: errorResponse("导入表格请求内容超过 10 MB"),
         404: errorResponse("词书不存在或不是英语词书")
       }
     }
