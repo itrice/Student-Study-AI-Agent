@@ -36,7 +36,7 @@ import {
   shanghaiMonthKey
 } from "./feedback-calendar.js";
 import { selectDailyQuote } from "./eink/dashboard.js";
-import { buildHomeSummary, shiftDateKey } from "./home-summary.js";
+import { buildHomeSummary } from "./home-summary.js";
 import { buildOpenApiDocument } from "./openapi.js";
 import {
   createInternalOcrTextExtractorFromEnvironment,
@@ -1467,7 +1467,8 @@ async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/home/summary") {
     const studentId = currentVocabStudentId();
     const todayKey = shanghaiDateKey();
-    const sinceDateKey = shiftDateKey(todayKey, -399);
+    // 累计学习天数需要全部历史，用最小日期作为查询下界。
+    const sinceDateKey = "1970-01-01";
     const vocabTask = (subject) => {
       const today = vocabStore.reviewToday({ studentId, todayKey, subject });
       return {
