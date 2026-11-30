@@ -92,7 +92,6 @@ const state = {
     settings: null,
     moduleTab: "learn",
     learnRows: [],
-    learnLessons: [],
     learnKey: "",
     learnBannerTimer: null,
     reviewStatus: "active",
@@ -6488,11 +6487,6 @@ function learnKeyFor(unitId, lessonId) {
   return `${unitId || ""}:${lessonId || ""}`;
 }
 
-function currentVocabUnit() {
-  const { units } = vocabCatalogUnits();
-  return units.find((unit) => unit.id === state.vocab.selection.unitId) || null;
-}
-
 function applyVocabSelection(selection) {
   const vocab = state.vocab;
   const { units } = vocabCatalogUnits();
@@ -6558,26 +6552,6 @@ function renderVocabLearnSelectors(units, unit, lesson) {
   }
   lessonSelect.value = lesson ? String(lesson.id) : "";
   lessonSelect.disabled = !unit;
-}
-
-function renderVocabLearnLessons() {
-  const box = $("#vocab-learn-lessons");
-  if (!box) return;
-  box.replaceChildren();
-  const lessons = state.vocab.learnLessons;
-  for (const lesson of lessons) {
-    const button = createElement("button", "vocab-learn-lesson");
-    button.type = "button";
-    button.dataset.learnLesson = String(lesson.id);
-    button.append(
-      createElement("span", "vocab-learn-lesson-title", vocabLessonLabel(lesson)),
-      createElement("span", "vocab-learn-lesson-meta", `${lesson.count} 词`)
-    );
-    box.append(button);
-  }
-  if (!lessons.length) {
-    box.append(createElement("p", "vocab-note", "这个单元还没有课次。"));
-  }
 }
 
 function vocabWordSpeakButton(word) {
@@ -6669,13 +6643,11 @@ function renderVocabLearn() {
   if (nextUnitButton) nextUnitButton.disabled = !nextUnit;
 
   const empty = $("#vocab-learn-empty");
-  const lessonsBox = $("#vocab-learn-lessons");
   const cards = $("#vocab-learn-cards");
-  if (!empty || !lessonsBox || !cards) return;
+  if (!empty || !cards) return;
   if (!vocab.catalog) {
     empty.textContent = "正在加载教材目录…";
     empty.hidden = false;
-    lessonsBox.hidden = true;
     cards.replaceChildren();
     return;
   }
@@ -6683,36 +6655,24 @@ function renderVocabLearn() {
   if (!units.length) {
     empty.textContent = `尚未导入${label}教材或所选教材没有字词。`;
     empty.hidden = false;
-    lessonsBox.hidden = true;
     cards.replaceChildren();
     return;
   }
   if (!unit) {
     empty.textContent = "请先选择单元。";
     empty.hidden = false;
-    lessonsBox.hidden = true;
     cards.replaceChildren();
     return;
   }
-  if (!lessonMode) {
-    cards.replaceChildren();
-    lessonsBox.hidden = false;
-    const loaded = vocab.learnKey === learnKeyFor(unit.id, null);
-    empty.hidden = loaded;
-    empty.textContent = loaded ? "" : "正在加载课次…";
-    renderVocabLearnLessons();
-    return;
-  }
-  lessonsBox.hidden = true;
-  if (vocab.learnKey !== learnKeyFor(unit.id, lesson.id)) {
-    empty.textContent = "正在加载本课字词…";
+  if (vocab.learnKey !== learnKeyFor(unit.id, vocab.selection.lessonId)) {
+    empty.textContent = lessonMode ? "正在加载本课字词…" : "正在加载本单元字词…";
     empty.hidden = false;
     cards.replaceChildren();
     return;
   }
   const sections = buildVocabLearnSections(vocab.learnRows, vocab.subject);
   if (!sections.length) {
-    empty.textContent = "这一课还没有字词。";
+    empty.textContent = lessonMode ? "这一课还没有字词。" : "这个单元还没有字词。";
     empty.hidden = false;
     cards.replaceChildren();
     return;
@@ -6727,7 +6687,6 @@ async function loadVocabLearnData() {
   const { unitId, lessonId } = vocab.selection;
   if (!unitId) {
     vocab.learnRows = [];
-    vocab.learnLessons = [];
     vocab.learnKey = "";
     renderVocabLearn();
     return;
@@ -6737,41 +6696,21 @@ async function loadVocabLearnData() {
     renderVocabLearn();
     return;
   }
-  const unit = currentVocabUnit();
+  const scope = lessonId ? `lessonId=${lessonId}` : `unitId=${unitId}`;
   vocab.learnRows = [];
-  vocab.learnLessons = [];
   vocab.learnKey = "";
   renderVocabLearn();
   try {
-    if (lessonId) {
-      const data = await api(
-        `/api/vocab/occurrences?subject=${subject}&lessonId=${lessonId}`
-      );
-      if (
-        subject !== state.vocab.subject ||
-        key !== learnKeyFor(state.vocab.selection.unitId, state.vocab.selection.lessonId)
-      ) {
-        return;
-      }
-      vocab.learnRows = data.items;
-    } else {
-      const lessons = unit?.lessons || [];
-      const responses = await Promise.all(
-        lessons.map((lesson) =>
-          api(`/api/vocab/occurrences?subject=${subject}&lessonId=${lesson.id}`)
-        )
-      );
-      if (
-        subject !== state.vocab.subject ||
-        key !== learnKeyFor(state.vocab.selection.unitId, state.vocab.selection.lessonId)
-      ) {
-        return;
-      }
-      vocab.learnLessons = lessons.map((lesson, index) => ({
-        ...lesson,
-        count: responses[index].items.length
-      }));
+    const data = await api(
+      `/api/vocab/occurrences?subject=${subject}&${scope}`
+    );
+    if (
+      subject !== state.vocab.subject ||
+      key !== learnKeyFor(state.vocab.selection.unitId, state.vocab.selection.lessonId)
+    ) {
+      return;
     }
+    vocab.learnRows = data.items;
     vocab.learnKey = key;
     renderVocabLearn();
   } catch (error) {
@@ -7283,7 +7222,6 @@ async function setVocabSubject(subject) {
   vocab.itemsById = new Map();
   vocab.today = null;
   vocab.learnRows = [];
-  vocab.learnLessons = [];
   vocab.learnKey = "";
   vocab.moduleTab = "learn";
   vocab.reviewStatus = "active";
@@ -7813,15 +7751,6 @@ function bindVocabModuleEvents() {
   $("#vocab-learn-next-unit").addEventListener("click", () =>
     moveVocabLearnUnit("next")
   );
-  $("#vocab-learn-lessons").addEventListener("click", (event) => {
-    const button = event.target.closest("[data-learn-lesson]");
-    if (!button) return;
-    applyVocabSelection({
-      unitId: state.vocab.selection.unitId,
-      lessonId: Number(button.dataset.learnLesson)
-    });
-    vocabSelectionChanged();
-  });
   $("#vocab-learn-panel").addEventListener("click", (event) => {
     const speak = event.target.closest("[data-speak-word]");
     if (!speak) return;

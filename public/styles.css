@@ -7350,49 +7350,6 @@ body.garden-drawer-open {
   line-height: 1.5;
 }
 
-.vocab-learn-lessons {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.vocab-learn-lesson {
-  display: flex;
-  width: 100%;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
-  min-height: 44px;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  color: var(--ink);
-  background: var(--panel);
-  cursor: pointer;
-  text-align: left;
-  transition:
-    border 160ms ease,
-    background 160ms ease;
-}
-
-.vocab-learn-lesson:hover {
-  border-color: #a9c5b8;
-  background: var(--green-pale);
-}
-
-.vocab-learn-lesson-title {
-  min-width: 0;
-  font-size: var(--text-body);
-  overflow-wrap: anywhere;
-}
-
-.vocab-learn-lesson-meta {
-  flex: none;
-  color: var(--ink-soft);
-  font-size: var(--text-meta);
-}
-
 .vocab-learn-cards {
   display: flex;
   flex-direction: column;
