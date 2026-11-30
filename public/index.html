@@ -1188,7 +1188,7 @@
               </div>
               <div class="settings-entry-body">
                 <p class="settings-entry-desc">
-                  选择学生当前使用的教材，切换前会预演影响。
+                  选择各学科使用的教材。
                 </p>
                 <p class="settings-entry-current">
                   当前：<span id="settings-index-textbook" class="settings-entry-textbook-name">加载中…</span>
@@ -1213,7 +1213,7 @@
               </div>
               <div class="settings-entry-body">
                 <p class="settings-entry-desc">
-                  只读的教材切换与人工归类记录，可按错题追溯。共 <strong id="settings-index-audit-count">0</strong> 条记录
+                  只读记录，共 <strong id="settings-index-audit-count">0</strong> 条。
                 </p>
               </div>
             </section>
@@ -1234,7 +1234,7 @@
               </div>
               <div class="settings-entry-body">
                 <p class="settings-entry-desc">
-                  按教材维护生字词，设置每日复习参数。
+                  按教材维护生字词与复习参数。
                 </p>
                 <p class="settings-entry-current">
                   当前：<span class="tag" id="settings-vocab-status">加载中…</span>
@@ -1255,7 +1255,7 @@
               </div>
               <div class="settings-entry-body">
                 <p class="settings-entry-desc">
-                  当前运行版本；构建指纹会随每次发布变化。
+                  当前运行版本与构建指纹。
                 </p>
                 <p class="settings-entry-current">
                   构建：<span id="settings-build-id">__BUILD_ID__</span>
@@ -1274,37 +1274,60 @@
             <div class="settings-subpage-heading">
               <span class="section-kicker" id="settings-subpage-kicker">系统配置</span>
               <h2 id="settings-subpage-title" tabindex="-1">教材管理</h2>
-              <p id="settings-subpage-description">选择学生当前使用的教材，切换前会预演影响。</p>
+              <p id="settings-subpage-description">选择各学科使用的教材。</p>
             </div>
 
             <div class="settings-sections">
               <section class="panel settings-section" id="settings-textbooks" hidden>
+                <div
+                  class="garden-mode-switch settings-subject-tabs"
+                  id="settings-subject-tabs"
+                  role="tablist"
+                  aria-label="选择学科"
+                >
+                  <button
+                    class="filter-chip is-active"
+                    type="button"
+                    role="tab"
+                    aria-selected="true"
+                    data-settings-subject="math"
+                  >
+                    数学
+                  </button>
+                  <button
+                    class="filter-chip"
+                    type="button"
+                    role="tab"
+                    aria-selected="false"
+                    data-settings-subject="chinese"
+                  >
+                    语文
+                  </button>
+                  <button
+                    class="filter-chip"
+                    type="button"
+                    role="tab"
+                    aria-selected="false"
+                    data-settings-subject="english"
+                  >
+                    英语
+                  </button>
+                </div>
                 <div class="settings-section-meta">
                   <span id="settings-current-textbook" class="tag">加载中…</span>
+                  <button
+                    class="text-button"
+                    type="button"
+                    id="settings-vocab-auto-button"
+                    hidden
+                  >
+                    恢复自动
+                  </button>
                 </div>
-                <p class="curriculum-note">
-                  切换教材会影响当前错题的教材与知识点映射，但会保留题目、答案、附件、作答历史、掌握证据和复习到期时间。切换前必须先预演并确认影响。
+                <p class="curriculum-note" id="settings-textbook-note">
+                  切换会重新映射错题。
                 </p>
                 <div id="settings-textbook-list" class="settings-textbook-list"></div>
-
-                <div class="vocab-textbook-settings" id="settings-vocab-textbooks">
-                  <h3 class="vocab-textbook-title">语文 / 英语教材</h3>
-                  <p class="curriculum-note">
-                    语文与英语的字词目录、复习队列与墨水屏字词帧都只使用这里选择的教材。未选择时自动使用该学科第一本有字词的教材。
-                  </p>
-                  <form class="vocab-settings-form" id="vocab-textbook-form">
-                    <label class="field">
-                      <span>语文教材</span>
-                      <select id="settings-chinese-textbook"></select>
-                    </label>
-                    <label class="field">
-                      <span>英语教材</span>
-                      <select id="settings-english-textbook"></select>
-                    </label>
-                    <button class="primary-button" type="submit">保存字词教材</button>
-                  </form>
-                  <p class="vocab-note" id="settings-vocab-textbooks-status">加载中…</p>
-                </div>
               </section>
 
               <section class="panel curriculum-history settings-section" id="curriculum-history" hidden>
@@ -1326,7 +1349,7 @@
                   </button>
                 </form>
                 <p class="curriculum-note">
-                  审计记录写入后不可编辑，可按题查看切换前后的教材、知识点与映射结果。
+                  记录不可编辑，可按题追溯。
                 </p>
                 <div id="curriculum-history-list" class="curriculum-history-list"></div>
               </section>
@@ -1354,20 +1377,20 @@
                     </label>
                   </div>
                   <div id="vocab-empty" class="vocab-empty" hidden>
-                    尚未导入教材，可先批量粘贴录入。
+                    尚未导入教材。
                   </div>
                   <div id="vocab-word-list" class="vocab-word-list"></div>
                   <form id="vocab-paste-form" class="vocab-paste">
                     <label class="field">
                       <span>
                         批量粘贴录入
-                        <small>每行「词 [拼音] [释义]」，英语每行「word 中文释义」</small>
+                        <small>每行：词 拼音 释义</small>
                       </span>
                       <textarea
                         id="vocab-paste-text"
                         rows="4"
                         maxlength="20000"
-                        placeholder="春风 chūn fēng 春天的风&#10;月亮 yuè liang"
+                        placeholder="春风 chūn fēng 春天的风&#10;apple 苹果"
                       ></textarea>
                     </label>
                     <div class="vocab-actions">
@@ -1811,6 +1834,65 @@
           这一天还没有作答记录
         </p>
       </div>
+    </dialog>
+
+    <dialog
+      id="vocab-edit-dialog"
+      class="add-dialog vocab-edit-dialog"
+      aria-labelledby="vocab-edit-title"
+    >
+      <form id="vocab-edit-form">
+        <div class="dialog-header">
+          <div>
+            <span class="section-kicker">字词库</span>
+            <h2 id="vocab-edit-title">修改词条</h2>
+          </div>
+          <button
+            class="icon-button"
+            type="button"
+            id="vocab-edit-close"
+            aria-label="关闭"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <div class="dialog-body vocab-edit-body">
+          <div class="form-row">
+            <label class="field">
+              <span>词条</span>
+              <input id="vocab-edit-word" maxlength="50" required />
+            </label>
+            <label class="field">
+              <span>类别</span>
+              <select id="vocab-edit-list-type"></select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="field">
+              <span id="vocab-edit-pinyin-label">拼音</span>
+              <input id="vocab-edit-pinyin" maxlength="100" />
+            </label>
+            <label class="field">
+              <span>释义</span>
+              <input id="vocab-edit-meaning" maxlength="200" />
+            </label>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <div class="vocab-edit-actions">
+            <button
+              class="secondary-button"
+              type="button"
+              id="vocab-edit-cancel"
+            >
+              取消
+            </button>
+            <button class="primary-button" type="submit">保存修改</button>
+          </div>
+        </div>
+      </form>
     </dialog>
 
     <div id="toast-region" class="toast-region" aria-live="polite"></div>

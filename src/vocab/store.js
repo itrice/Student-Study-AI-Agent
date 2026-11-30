@@ -839,7 +839,13 @@ export function createVocabStore(db) {
     };
   }
 
-  function occurrenceRows({ subject, unitId, lessonId, textbookId = null }) {
+  function occurrenceRows({
+    subject,
+    unitId = null,
+    lessonId = null,
+    textbookId = null,
+    occurrenceId = null
+  }) {
     const chinese = subject === "chinese";
     const table = chinese ? "zh_occurrences" : "en_occurrences";
     const terms = chinese ? "zh_terms" : "en_terms";
@@ -852,7 +858,10 @@ export function createVocabStore(db) {
     const joinKey = chinese ? "z.id = o.term_id" : "e.id = o.term_id";
     const filters = [];
     const params = [];
-    if (lessonId) {
+    if (occurrenceId) {
+      filters.push("o.id = ?");
+      params.push(occurrenceId);
+    } else if (lessonId) {
       filters.push("o.lesson_id = ?");
       params.push(lessonId);
     } else if (unitId) {
@@ -954,6 +963,28 @@ export function createVocabStore(db) {
     };
   }
 
+  function mapOccurrence(row, studentId, subject) {
+    return {
+      occurrenceId: row.occurrence_id,
+      termId: row.term_id,
+      word: row.word,
+      pinyin:
+        subject === "chinese"
+          ? row.pinyin_in_book || row.pinyin_primary
+          : "",
+      phonetic: subject === "english" ? row.phonetic || "" : "",
+      meaning: subject === "chinese" ? row.meaning : row.meaning_zh,
+      listType: row.list_type,
+      position: row.position,
+      itemId: itemIdForTerm({
+        studentId,
+        subject,
+        termId: row.term_id,
+        occurrenceId: row.occurrence_id
+      })
+    };
+  }
+
   function listOccurrences({ studentId, subject, unitId = null, lessonId = null }) {
     const resolved = resolveTextbook(studentId, subject);
     const rows = occurrenceRows({
@@ -963,26 +994,182 @@ export function createVocabStore(db) {
       textbookId: resolved.textbookId
     });
     return {
-      items: rows.map((row) => ({
-        occurrenceId: row.occurrence_id,
-        termId: row.term_id,
-        word: row.word,
-        pinyin:
-          subject === "chinese"
-            ? row.pinyin_in_book || row.pinyin_primary
-            : "",
-        phonetic: subject === "english" ? row.phonetic || "" : "",
-        meaning: subject === "chinese" ? row.meaning : row.meaning_zh,
-        listType: row.list_type,
-        position: row.position,
-        itemId: itemIdForTerm({
-          studentId,
-          subject,
-          termId: row.term_id,
-          occurrenceId: row.occurrence_id
-        })
-      }))
+      items: rows.map((row) => mapOccurrence(row, studentId, subject))
     };
+  }
+
+  function requireOccurrenceRow(subject, occurrenceId) {
+    const row = db
+      .prepare(
+        `SELECT id, term_id, textbook_id, unit_id, lesson_id, list_type
+         FROM ${occurrenceTable(subject)} WHERE id = ?`
+      )
+      .get(occurrenceId);
+    if (!row) {
+      throw new VocabStoreError(
+        404,
+        "VOCAB_OCCURRENCE_NOT_FOUND",
+        "没有找到对应学科的词条"
+      );
+    }
+    return row;
+  }
+
+  function getOccurrence({ studentId, subject, occurrenceId }) {
+    const rows = occurrenceRows({ subject, occurrenceId });
+    const [row] = rows;
+    if (!row) {
+      throw new VocabStoreError(
+        404,
+        "VOCAB_OCCURRENCE_NOT_FOUND",
+        "没有找到对应学科的词条"
+      );
+    }
+    return mapOccurrence(row, studentId, subject);
+  }
+
+  function updateOccurrence({
+    studentId,
+    subject,
+    occurrenceId,
+    word,
+    pinyin,
+    phonetic,
+    meaning,
+    listType
+  }) {
+    const chinese = subject === "chinese";
+    const occurrence = requireOccurrenceRow(subject, occurrenceId);
+    const termTable = chinese ? "zh_terms" : "en_terms";
+    const wordColumn = chinese ? "word" : "term";
+    const termUpdates = [];
+    const termParams = [];
+    if (word !== undefined) {
+      const clash = db
+        .prepare(
+          `SELECT id FROM ${termTable} WHERE ${wordColumn} = ? AND id != ?`
+        )
+        .get(word, occurrence.term_id);
+      if (clash) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_TERM_DUPLICATE",
+          "该词条已存在"
+        );
+      }
+      termUpdates.push(`${wordColumn} = ?`);
+      termParams.push(word);
+      if (chinese) {
+        termUpdates.push("kind = ?");
+        termParams.push([...word].length === 1 ? "char" : "word");
+      }
+    }
+    if (chinese) {
+      if (pinyin !== undefined) {
+        termUpdates.push("pinyin_primary = ?");
+        termParams.push(pinyin);
+      }
+      if (meaning !== undefined) {
+        termUpdates.push("meaning = ?");
+        termParams.push(meaning);
+      }
+    } else {
+      if (phonetic !== undefined || pinyin !== undefined) {
+        termUpdates.push("phonetic = ?");
+        termParams.push(phonetic ?? pinyin);
+      }
+      if (meaning !== undefined) {
+        termUpdates.push("meaning_zh = ?");
+        termParams.push(meaning);
+      }
+    }
+    const occurrenceUpdates = [];
+    const occurrenceParams = [];
+    if (chinese && pinyin !== undefined) {
+      occurrenceUpdates.push("pinyin_in_book = ?");
+      occurrenceParams.push(pinyin);
+    }
+    if (listType !== undefined && listType !== occurrence.list_type) {
+      const clash = db
+        .prepare(
+          `SELECT id FROM ${occurrenceTable(subject)}
+           WHERE term_id = ? AND textbook_id = ? AND unit_id = ?
+             AND lesson_id IS ? AND list_type = ? AND id != ?`
+        )
+        .get(
+          occurrence.term_id,
+          occurrence.textbook_id,
+          occurrence.unit_id,
+          occurrence.lesson_id,
+          listType,
+          occurrenceId
+        );
+      if (clash) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_OCCURRENCE_DUPLICATE",
+          "该类别下已有这个词条"
+        );
+      }
+      occurrenceUpdates.push("list_type = ?");
+      occurrenceParams.push(listType);
+    }
+    const timestamp = nowIso();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (termUpdates.length) {
+        db.prepare(
+          `UPDATE ${termTable} SET ${termUpdates.join(", ")}, updated_at = ?
+           WHERE id = ?`
+        ).run(...termParams, timestamp, occurrence.term_id);
+      }
+      if (occurrenceUpdates.length) {
+        db.prepare(
+          `UPDATE ${occurrenceTable(subject)}
+           SET ${occurrenceUpdates.join(", ")}, updated_at = ? WHERE id = ?`
+        ).run(...occurrenceParams, timestamp, occurrenceId);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    return getOccurrence({ studentId, subject, occurrenceId });
+  }
+
+  function deleteOccurrence({ subject, occurrenceId }) {
+    const occurrence = requireOccurrenceRow(subject, occurrenceId);
+    const termTable = subject === "chinese" ? "zh_terms" : "en_terms";
+    let removedItems = 0;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare(
+        `DELETE FROM ${occurrenceTable(subject)} WHERE id = ?`
+      ).run(occurrenceId);
+      const remaining = db
+        .prepare(
+          `SELECT COUNT(*) AS total FROM ${occurrenceTable(subject)}
+           WHERE term_id = ?`
+        )
+        .get(occurrence.term_id).total;
+      if (Number(remaining) === 0) {
+        removedItems = Number(
+          db
+            .prepare(
+              "DELETE FROM vocab_items WHERE subject = ? AND term_id = ?"
+            )
+            .run(subject, occurrence.term_id).changes
+        );
+        db.prepare(`DELETE FROM ${termTable} WHERE id = ?`).run(
+          occurrence.term_id
+        );
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    return { deleted: true, removedItems };
   }
 
   function dictation({
@@ -1130,6 +1317,9 @@ export function createVocabStore(db) {
     submitReviews,
     catalog,
     listOccurrences,
+    getOccurrence,
+    updateOccurrence,
+    deleteOccurrence,
     dictation
   };
 }

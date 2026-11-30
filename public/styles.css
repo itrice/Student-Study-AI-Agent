@@ -4938,26 +4938,12 @@ svg {
   color: var(--ink-soft);
 }
 
-.settings-textbook-meta {
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: var(--text-label);
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
 .settings-textbook-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   min-width: 0;
   gap: 10px;
-}
-
-.settings-current-note {
-  color: var(--green-dark);
-  font-size: var(--text-label);
-  font-weight: 600;
 }
 
 .settings-retired-note {
@@ -5140,8 +5126,16 @@ svg {
 
 .settings-section-meta {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
   margin-bottom: 10px;
+}
+
+.settings-subject-tabs {
+  justify-self: start;
+  margin-bottom: 2px;
 }
 
 @media (max-width: 980px) {
@@ -5190,6 +5184,17 @@ svg {
 
   .settings-textbook-actions .secondary-button {
     width: 100%;
+  }
+
+  .settings-subject-tabs {
+    display: flex;
+    width: 100%;
+  }
+
+  .settings-subject-tabs .filter-chip {
+    flex: 1;
+    min-width: 0;
+    padding: 0 10px;
   }
 
   .curriculum-dialog {
@@ -6451,6 +6456,14 @@ body.review-focus-mode #view-review .review-attachments img {
   gap: 10px;
 }
 
+.vocab-edit-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.vocab-edit-dialog .dialog-footer {
+  justify-content: flex-end;
+}
+
 .vocab-word,
 .vocab-grade-row {
   display: flex;
@@ -7497,21 +7510,6 @@ body.garden-drawer-open {
   color: var(--green-dark);
   font-size: var(--text-label);
   font-weight: 600;
-}
-
-.vocab-textbook-settings {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-top: 6px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-
-.vocab-textbook-title {
-  margin: 0;
-  color: var(--ink);
-  font-size: var(--text-h3);
 }
 
 #view-vocab-module button:focus-visible,
