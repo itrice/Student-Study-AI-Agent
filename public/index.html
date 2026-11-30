@@ -1423,10 +1423,60 @@
                     </div>
                     <span class="tag" id="vocab-library-count">0 条</span>
                   </div>
-                  <label class="field vocab-library-book">
-                    <span>教材</span>
-                    <select id="vocab-library-textbook-select"></select>
-                  </label>
+                  <div class="vocab-library-toolbar">
+                    <label class="field vocab-library-book">
+                      <span>教材</span>
+                      <select id="vocab-library-textbook-select"></select>
+                    </label>
+                    <form id="vocab-wordbook-form" class="vocab-wordbook-form" hidden>
+                      <label class="field">
+                        <span>词书名称</span>
+                        <input id="vocab-wordbook-name" maxlength="80" required />
+                      </label>
+                      <label class="field">
+                        <span>年级</span>
+                        <input
+                          id="vocab-wordbook-grade"
+                          type="number"
+                          min="1"
+                          max="12"
+                          value="6"
+                          required
+                        />
+                      </label>
+                      <label class="field">
+                        <span>学期</span>
+                        <select id="vocab-wordbook-semester">
+                          <option value="upper">上册</option>
+                          <option value="lower">下册</option>
+                          <option value="full">全册</option>
+                        </select>
+                      </label>
+                      <button class="secondary-button" type="submit">新建词书</button>
+                    </form>
+                  </div>
+                  <form id="vocab-library-search" class="vocab-library-search" role="search">
+                    <label class="sr-only" for="vocab-library-search-input">搜索词条</label>
+                    <input
+                      id="vocab-library-search-input"
+                      type="search"
+                      maxlength="100"
+                      placeholder="搜索单词或中文含义"
+                    />
+                    <button class="secondary-button" type="submit">搜索</button>
+                    <button class="secondary-button" type="button" id="vocab-library-search-reset">
+                      重置
+                    </button>
+                  </form>
+                  <div class="vocab-library-pagination">
+                    <button class="secondary-button compact" type="button" id="vocab-page-prev">
+                      上一页
+                    </button>
+                    <span class="vocab-note" id="vocab-page-status">第 1 / 1 页</span>
+                    <button class="secondary-button compact" type="button" id="vocab-page-next">
+                      下一页
+                    </button>
+                  </div>
                   <div id="vocab-empty" class="vocab-empty" hidden>
                     尚未导入教材。
                   </div>
@@ -1434,15 +1484,23 @@
                   <form id="vocab-paste-form" class="vocab-paste">
                     <label class="field">
                       <span>
-                        批量粘贴录入
+                        批量导入表格
                         <small id="vocab-paste-hint">每行：词 拼音 释义</small>
                       </span>
                       <textarea
                         id="vocab-paste-text"
-                        rows="4"
-                        maxlength="20000"
+                        rows="5"
+                        maxlength="100000"
                         placeholder="春风 chūn fēng 春天的风&#10;apple 苹果"
                       ></textarea>
+                    </label>
+                    <label class="field vocab-import-file">
+                      <span>从文件读取表格</span>
+                      <input
+                        id="vocab-import-file"
+                        type="file"
+                        accept=".md,.markdown,.tsv,.csv,text/plain,text/csv"
+                      />
                     </label>
                     <div class="vocab-paste-target">
                       <label class="field">
@@ -1450,7 +1508,9 @@
                         <select id="vocab-paste-unit"></select>
                       </label>
                       <div class="vocab-actions">
-                        <button class="primary-button" type="submit">导入词条</button>
+                        <button class="primary-button" type="submit" id="vocab-paste-submit">
+                          导入词条
+                        </button>
                         <span class="vocab-note" id="vocab-paste-status"></span>
                       </div>
                     </div>
@@ -1904,6 +1964,15 @@
             <label class="field">
               <span>释义</span>
               <input id="vocab-edit-meaning" maxlength="200" />
+            </label>
+          </div>
+          <div class="vocab-edit-promote" id="vocab-edit-promote-wrap" hidden>
+            <p class="vocab-note">
+              主释义：<span id="vocab-edit-main-meaning"></span>
+            </p>
+            <label class="vocab-promote-toggle">
+              <input id="vocab-edit-promote" type="checkbox" />
+              保存后把本册释义设为主释义
             </label>
           </div>
         </div>

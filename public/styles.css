@@ -6453,6 +6453,84 @@ body.review-focus-mode #view-review .review-attachments img {
   max-width: 360px;
 }
 
+.vocab-library-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.vocab-library-toolbar .vocab-library-book {
+  flex: 1 1 240px;
+}
+
+.vocab-wordbook-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+
+.vocab-wordbook-form .field {
+  min-width: 110px;
+}
+
+.vocab-library-search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 8px;
+}
+
+.vocab-library-search input {
+  flex: 1 1 240px;
+  min-height: 44px;
+}
+
+.vocab-library-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.vocab-import-file {
+  max-width: 460px;
+  margin-top: 8px;
+}
+
+.vocab-import-file input[type="file"] {
+  min-height: 44px;
+  padding: 10px 12px;
+}
+
+#vocab-paste-status {
+  white-space: pre-line;
+}
+
+.vocab-word-example {
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+  line-height: 1.5;
+}
+
+.vocab-edit-promote {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.vocab-promote-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .vocab-paste-target {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
