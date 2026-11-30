@@ -7428,6 +7428,9 @@ body.garden-drawer-open {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 22px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--panel);
 }
 
 .vocab-learn-item {
