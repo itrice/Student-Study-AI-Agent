@@ -3603,6 +3603,18 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/home/summary": {
+    get: {
+      tags: ["运维"],
+      summary: "读取今日学习首页摘要",
+      description:
+        "返回每日一句、连续学习天数、近 7 天打卡与语文/英语/数学今日任务计数。",
+      operationId: "getHomeSummary",
+      responses: {
+        200: jsonResponse("今日学习摘要")
+      }
+    }
+  },
   "/api/eink/queue": {
     get: {
       tags: ["墨水屏"],
@@ -3717,6 +3729,164 @@ Object.assign(paths, {
           }
         },
         304: { description: "看板内容未变化，无响应体" }
+      }
+    }
+  },
+  "/api/eink/bundle": {
+    get: {
+      tags: ["墨水屏"],
+      summary: "读取今日学习包清单",
+      description:
+        "返回终端本地播放所需的今日学习包清单（数学/语文/英语），包含逐张帧的下载地址、总数与生成时间，不内嵌 48000 字节帧。数学取排除不适配后的可见到期队列，mathLimit 限制条目数；语文/英语取今日到期字词队列并遵守每日上限，英语模式取字词设置。响应为 JSON、不得压缩，支持强 ETag 与 If-None-Match 304；数据读取失败返回 503，不伪造 0。",
+      operationId: "getEinkBundle",
+      parameters: [
+        {
+          name: "mathLimit",
+          in: "query",
+          required: false,
+          description: "数学播放列表最多条目数，缺省 20",
+          schema: {
+            type: "integer",
+            minimum: 1,
+            maximum: 20,
+            default: 20
+          }
+        },
+        {
+          name: "If-None-Match",
+          in: "header",
+          required: false,
+          description: "上一次学习包响应的强 ETag",
+          schema: { type: "string" }
+        }
+      ],
+      responses: {
+        200: jsonResponse(
+          "今日学习包清单",
+          {
+            type: "object",
+            required: [
+              "version",
+              "date",
+              "generatedAt",
+              "dashboardUrl",
+              "playlist"
+            ],
+            properties: {
+              version: { type: "integer", enum: [1] },
+              date: { type: "string", format: "date" },
+              generatedAt: { type: "string", format: "date-time" },
+              dashboardUrl: {
+                type: "string",
+                enum: ["/api/eink/dashboard"]
+              },
+              playlist: {
+                type: "array",
+                minItems: 3,
+                maxItems: 3,
+                items: {
+                  type: "object",
+                  required: ["subject", "label", "total", "items"],
+                  properties: {
+                    subject: {
+                      type: "string",
+                      enum: ["math", "chinese", "english"]
+                    },
+                    label: { type: "string" },
+                    mode: {
+                      type: "string",
+                      enum: [
+                        "pinyin_to_hanzi",
+                        "zh_to_en",
+                        "en_to_zh"
+                      ]
+                    },
+                    total: { type: "integer", minimum: 0 },
+                    items: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        required: ["index", "questionUrl", "answerUrl"],
+                        properties: {
+                          index: { type: "integer", minimum: 1 },
+                          id: { type: "integer", minimum: 1 },
+                          hasPhoto: { type: "boolean" },
+                          questionUrl: { type: "string" },
+                          answerUrl: { type: "string" }
+                        },
+                        additionalProperties: false
+                      }
+                    }
+                  },
+                  additionalProperties: false
+                }
+              }
+            },
+            additionalProperties: false
+          },
+          {
+            version: 1,
+            date: "2026-11-30",
+            generatedAt: "2026-11-30T01:00:00.000Z",
+            dashboardUrl: "/api/eink/dashboard",
+            playlist: [
+              {
+                subject: "math",
+                label: "数学",
+                total: 1,
+                items: [
+                  {
+                    index: 1,
+                    id: 12,
+                    hasPhoto: false,
+                    questionUrl: "/api/eink/page?id=12&mode=question",
+                    answerUrl: "/api/eink/page?id=12&mode=answer"
+                  }
+                ]
+              },
+              {
+                subject: "chinese",
+                label: "语文",
+                mode: "pinyin_to_hanzi",
+                total: 1,
+                items: [
+                  {
+                    index: 1,
+                    questionUrl:
+                      "/api/eink/vocab/page?subject=chinese" +
+                      "&index=1&view=question",
+                    answerUrl:
+                      "/api/eink/vocab/page?subject=chinese" +
+                      "&index=1&view=answer"
+                  }
+                ]
+              },
+              {
+                subject: "english",
+                label: "英语",
+                mode: "zh_to_en",
+                total: 1,
+                items: [
+                  {
+                    index: 1,
+                    questionUrl:
+                      "/api/eink/vocab/page?subject=english" +
+                      "&index=1&mode=zh_to_en&view=question",
+                    answerUrl:
+                      "/api/eink/vocab/page?subject=english" +
+                      "&index=1&mode=zh_to_en&view=answer"
+                  }
+                ]
+              }
+            ]
+          }
+        ),
+        304: { description: "学习包未变化，无响应体" },
+        400: errorResponse("mathLimit 不是 1～20 的整数"),
+        503: errorResponse("学习数据读取失败，未返回伪造数据", {
+          error: "学习包数据暂不可用，请稍后重试",
+          code: "EINK_BUNDLE_UNAVAILABLE"
+        })
       }
     }
   },
@@ -3846,9 +4016,9 @@ Object.assign(paths, {
   "/api/eink/vocab/page": {
     get: {
       tags: ["墨水屏"],
-      summary: "读取字词听写提示帧",
+      summary: "读取字词听写提示帧或答案帧",
       description:
-        "按今日到期字词队列返回 800×480、48000 字节 1bpp 提示帧，一次一题。语文提示为课本拼音，英语按模式提示中文释义或英文单词；不返回、不渲染任何答案。空队列返回“今天没有到期字词”提示帧。带 If-None-Match 命中时返回 304。",
+        "按今日到期字词队列返回 800×480、48000 字节 1bpp 帧，一次一题。view=question（缺省）为提示帧：语文提示为课本拼音，英语按模式提示中文释义或英文单词，不渲染答案。view=answer 为答案帧：语文大字显示汉字词条与拼音，英语显示英文单词、音标（如有）与中文释义。空队列返回“今天没有到期字词”提示帧。view 参与 ETag，带 If-None-Match 命中时返回 304。",
       operationId: "getEinkVocabPage",
       parameters: [
         {
@@ -3875,6 +4045,18 @@ Object.assign(paths, {
           schema: { type: "string", enum: ["zh_to_en", "en_to_zh"] }
         },
         {
+          name: "view",
+          in: "query",
+          required: false,
+          description:
+            "帧视图：question 提示帧（缺省）或 answer 答案帧；其他值返回 400",
+          schema: {
+            type: "string",
+            enum: ["question", "answer"],
+            default: "question"
+          }
+        },
+        {
           name: "If-None-Match",
           in: "header",
           required: false,
@@ -3884,7 +4066,7 @@ Object.assign(paths, {
       ],
       responses: {
         200: {
-          description: "48000 字节无压缩字词提示帧",
+          description: "48000 字节无压缩字词帧",
           headers: {
             "Content-Length": {
               description: "固定为 48000",
@@ -3908,8 +4090,8 @@ Object.assign(paths, {
             }
           }
         },
-        304: { description: "提示帧内容未变化，无响应体" },
-        400: errorResponse("subject、index 或 mode 非法", {
+        304: { description: "字词帧内容未变化，无响应体" },
+        400: errorResponse("subject、index、mode 或 view 非法", {
           error: "index 超出今日到期字词数量（共 1 条）",
           code: "EINK_VOCAB_INDEX_OUT_OF_RANGE"
         })
@@ -3919,9 +4101,9 @@ Object.assign(paths, {
   "/api/eink/vocab/preview": {
     get: {
       tags: ["墨水屏"],
-      summary: "读取字词提示帧的 PNG 预览",
+      summary: "读取字词帧的 PNG 预览",
       description:
-        "返回 800×480 PNG，与同参数 vocab/page 帧逐像素一致；仅供人工查看和验收。参数与错误行为同 vocab/page。",
+        "返回 800×480 PNG，与同参数 vocab/page 帧逐像素一致；仅供人工查看和验收。参数（含 view）与错误行为同 vocab/page。",
       operationId: "getEinkVocabPreview",
       parameters: [
         {
@@ -3946,6 +4128,18 @@ Object.assign(paths, {
           description:
             "英语听写模式；缺省跟随字词设置 englishMode。语文不接受该参数",
           schema: { type: "string", enum: ["zh_to_en", "en_to_zh"] }
+        },
+        {
+          name: "view",
+          in: "query",
+          required: false,
+          description:
+            "帧视图：question 提示帧（缺省）或 answer 答案帧；其他值返回 400",
+          schema: {
+            type: "string",
+            enum: ["question", "answer"],
+            default: "question"
+          }
         }
       ],
       responses: {
@@ -3953,7 +4147,7 @@ Object.assign(paths, {
           "与设备帧逐像素一致的 800×480 PNG 预览",
           "image/png"
         ),
-        400: errorResponse("subject、index 或 mode 非法", {
+        400: errorResponse("subject、index、mode 或 view 非法", {
           error: "index 超出今日到期字词数量（共 1 条）",
           code: "EINK_VOCAB_INDEX_OUT_OF_RANGE"
         })
@@ -4609,7 +4803,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.23.0"
+  version = "0.24.0"
 } = {}) {
   return {
     openapi: "3.1.0",

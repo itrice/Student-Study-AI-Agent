@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-11-17T10:59:20.198Z",
+  "generatedAt": "2026-11-30T03:09:35.915Z",
   "emptyQueue": {
     "count": 0,
     "items": [],
-    "updatedAt": "2026-11-17T10:59:20.197Z"
+    "updatedAt": "2026-11-30T03:09:35.914Z"
   },
   "evidence": [
     {
@@ -12,12 +12,12 @@
       "mode": "question",
       "filename": "text-question.png",
       "frameBytes": 48000,
-      "pngBytes": 5445,
-      "etag": "\"5ebc266a02b82ace521357bc790b5f93dba831299ddddae3dd11494518e31e00\"",
-      "layoutVersion": "eink-layout-v1",
+      "pngBytes": 5609,
+      "etag": "\"2d4a4e5ea778233dca6967e3dcd28b9156e1f8a0bc717bbd3dfb362f0124b0d6\"",
+      "layoutVersion": "eink-layout-v3",
       "warning": null,
-      "coldMs": 34.4,
-      "hotMs": 0.7,
+      "coldMs": 36.2,
+      "hotMs": 0.6,
       "hotCacheHit": true
     },
     {
@@ -26,12 +26,12 @@
       "mode": "answer",
       "filename": "text-answer.png",
       "frameBytes": 48000,
-      "pngBytes": 8602,
-      "etag": "\"48ee4a1fa8764e87bfbd27f890c8b5ed8e392e0bb99ae6c1b111ac5338852525\"",
-      "layoutVersion": "eink-layout-v1",
+      "pngBytes": 9027,
+      "etag": "\"b2ae29e8d24662893e9641724ca94a26aea1817be7569c1b9ed68f44c74fd68c\"",
+      "layoutVersion": "eink-layout-v3",
       "warning": null,
-      "coldMs": 27.6,
-      "hotMs": 0.7,
+      "coldMs": 29.7,
+      "hotMs": 0.5,
       "hotCacheHit": true
     },
     {
@@ -40,12 +40,12 @@
       "mode": "question",
       "filename": "long-text-question.png",
       "frameBytes": 48000,
-      "pngBytes": 15277,
-      "etag": "\"d5dd6795e8ac2029c6b38e81a2f0bc73dc7327dfdf66b52cf1bd0645b6a518f2\"",
-      "layoutVersion": "eink-layout-v1",
+      "pngBytes": 16850,
+      "etag": "\"f28f285b9cd560e37a50af7b0a24d6c6e1ebe7e7e2514175cc9e943b877a9452\"",
+      "layoutVersion": "eink-layout-v3",
       "warning": null,
-      "coldMs": 37.5,
-      "hotMs": 0.7,
+      "coldMs": 42.3,
+      "hotMs": 0.6,
       "hotCacheHit": true
     },
     {
@@ -54,12 +54,12 @@
       "mode": "question",
       "filename": "multipart-question.png",
       "frameBytes": 48000,
-      "pngBytes": 8924,
-      "etag": "\"ba51129438a26a005cff1ff2c34c51b5b0bfb9ced2bc4478ffed8a1899e0080e\"",
-      "layoutVersion": "eink-layout-v1",
+      "pngBytes": 10022,
+      "etag": "\"5d59ee411041525cdf18d7cc5f3b7b1fe717b2335d29cb23cc14cb20100e8824\"",
+      "layoutVersion": "eink-layout-v3",
       "warning": null,
-      "coldMs": 39.6,
-      "hotMs": 1.1,
+      "coldMs": 32.8,
+      "hotMs": 0.5,
       "hotCacheHit": true
     },
     {
@@ -68,12 +68,12 @@
       "mode": "answer",
       "filename": "multipart-answer.png",
       "frameBytes": 48000,
-      "pngBytes": 10165,
-      "etag": "\"65c3040635b422fb87a8d236f3bf1a3ffed4816d54fc80355fd564f0e77abd0b\"",
-      "layoutVersion": "eink-layout-v1",
+      "pngBytes": 9778,
+      "etag": "\"0b0d6385b991bd7c064d9aeca171d90a0a774e1b17a3fa89c6f7a3a17eb9901f\"",
+      "layoutVersion": "eink-layout-v3",
       "warning": null,
-      "coldMs": 58.1,
-      "hotMs": 0.8,
+      "coldMs": 26.6,
+      "hotMs": 0.6,
       "hotCacheHit": true
     },
     {
@@ -82,12 +82,12 @@
       "mode": "question",
       "filename": "photo-question.png",
       "frameBytes": 48000,
-      "pngBytes": 7796,
-      "etag": "\"374de014bc16990e397dbd82b3a14fd00315e5ce68702d25cb689f55cfed6cef\"",
-      "layoutVersion": "eink-layout-v1",
+      "pngBytes": 8248,
+      "etag": "\"6223f40d483adb4231edb594fa4d990e3865a431ef41b8d1ae203bd43956b47e\"",
+      "layoutVersion": "eink-layout-v3",
       "warning": null,
-      "coldMs": 55.9,
-      "hotMs": 0.8,
+      "coldMs": 106.5,
+      "hotMs": 0.6,
       "hotCacheHit": true
     },
     {
@@ -96,12 +96,12 @@
       "mode": "question",
       "filename": "photo-multipart-question.png",
       "frameBytes": 48000,
-      "pngBytes": 7813,
-      "etag": "\"2405be93d5c850a9235b5c7830f05e4a558f4925a8dc6ef83ca039938e794457\"",
-      "layoutVersion": "eink-layout-v1",
+      "pngBytes": 8239,
+      "etag": "\"fe4fb63f3cdfdc9e7135fea78667ade11a886297ad2567ecaf8f1d0db0b56580\"",
+      "layoutVersion": "eink-layout-v3",
       "warning": null,
-      "coldMs": 38,
-      "hotMs": 0.9,
+      "coldMs": 98.3,
+      "hotMs": 1,
       "hotCacheHit": true
     },
     {
@@ -110,11 +110,11 @@
       "mode": "question",
       "filename": "missing-attachment-fallback.png",
       "frameBytes": 48000,
-      "pngBytes": 5407,
-      "etag": "\"2fc67ea900d8976ed562a585a98216b69d5a97944d3f1854150a8a96bd15968d\"",
-      "layoutVersion": "eink-layout-v1",
+      "pngBytes": 5600,
+      "etag": "\"1ca9b9181a9d4bfed60e57a49847de1a4cc6615940f765600baf6d846eb12ce1\"",
+      "layoutVersion": "eink-layout-v3",
       "warning": "EINK_PHOTO_FALLBACK",
-      "coldMs": 23.6,
+      "coldMs": 18.6,
       "hotMs": 0.8,
       "hotCacheHit": true
     }

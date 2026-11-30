@@ -35,6 +35,8 @@ import {
   shanghaiDateKey,
   shanghaiMonthKey
 } from "./feedback-calendar.js";
+import { selectDailyQuote } from "./eink/dashboard.js";
+import { buildHomeSummary, shiftDateKey } from "./home-summary.js";
 import { buildOpenApiDocument } from "./openapi.js";
 import {
   createInternalOcrTextExtractorFromEnvironment,
@@ -336,6 +338,19 @@ function parseEinkMode(value) {
   throw new HttpError(400, "mode 只能是 question 或 answer");
 }
 
+function parseEinkMathLimit(value) {
+  if (value === null) return 20;
+  const text = String(value).trim();
+  if (!/^\d+$/.test(text)) {
+    throw new HttpError(400, "mathLimit 必须是 1～20 的整数");
+  }
+  const limit = Number(text);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+    throw new HttpError(400, "mathLimit 必须是 1～20 的整数");
+  }
+  return limit;
+}
+
 function parseEinkVocabIndex(value) {
   if (value === null) return 1;
   const text = String(value).trim();
@@ -356,6 +371,15 @@ function parseEinkVocabMode(subject, value) {
     throw new HttpError(400, "mode 只能是 zh_to_en 或 en_to_zh");
   }
   return mode;
+}
+
+function parseEinkVocabView(value) {
+  if (value === null) return "question";
+  const view = String(value).trim();
+  if (view !== "question" && view !== "answer") {
+    throw new HttpError(400, "view 只能是 question 或 answer");
+  }
+  return view;
 }
 
 const VOCAB_SUBJECTS = new Set(["chinese", "english"]);
@@ -1440,6 +1464,36 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, repository.getDashboard());
   }
 
+  if (request.method === "GET" && url.pathname === "/api/home/summary") {
+    const studentId = currentVocabStudentId();
+    const todayKey = shanghaiDateKey();
+    const sinceDateKey = shiftDateKey(todayKey, -399);
+    const vocabTask = (subject) => {
+      const today = vocabStore.reviewToday({ studentId, todayKey, subject });
+      return {
+        due: today.dueCount,
+        deferred: today.deferredCount,
+        reviewedToday: today.reviewedToday
+      };
+    };
+    const stats = repository.getDashboard().stats;
+    return sendJson(
+      response,
+      200,
+      buildHomeSummary({
+        todayKey,
+        quote: selectDailyQuote(todayKey),
+        tasks: {
+          chinese: vocabTask("chinese"),
+          english: vocabTask("english"),
+          math: { due: stats.due, total: stats.total, mastered: stats.mastered }
+        },
+        mathDays: repository.listAttemptDays({ studentId, sinceDateKey }),
+        vocabDays: vocabStore.listReviewDays({ studentId, sinceDateKey })
+      })
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/operations/metrics") {
     const to = url.searchParams.get("to")
       ? new Date(url.searchParams.get("to"))
@@ -1513,6 +1567,49 @@ async function handleApi(request, response, url) {
       `[eink-dashboard] status=${notModified ? 304 : 200} ` +
         `cache=${dashboard.cacheHit ? "hit" : "miss"} ` +
         `duration=${Date.now() - startedAt}ms`
+    );
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/eink/bundle") {
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    const startedAt = Date.now();
+    const mathLimit = parseEinkMathLimit(url.searchParams.get("mathLimit"));
+    const studentId = currentVocabStudentId();
+    const bundle = einkPageService.getBundle({ studentId, mathLimit });
+    const notModified = etagMatches(
+      request.headers["if-none-match"],
+      bundle.etag
+    );
+    if (notModified) {
+      response.writeHead(304, {
+        ETag: bundle.etag,
+        "X-Etag": bundle.etag,
+        "Cache-Control": "no-transform",
+        "X-Content-Type-Options": "nosniff"
+      });
+      response.end();
+    } else {
+      const body = JSON.stringify({
+        version: bundle.version,
+        date: bundle.date,
+        generatedAt: bundle.generatedAt,
+        dashboardUrl: bundle.dashboardUrl,
+        playlist: bundle.playlist
+      });
+      response.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": Buffer.byteLength(body),
+        ETag: bundle.etag,
+        "X-Etag": bundle.etag,
+        "Cache-Control": "no-transform",
+        "X-Content-Type-Options": "nosniff"
+      });
+      response.end(body);
+    }
+    console.info(
+      `[eink-bundle] status=${notModified ? 304 : 200} ` +
+        `mathLimit=${mathLimit} duration=${Date.now() - startedAt}ms`
     );
     return;
   }
@@ -1632,6 +1729,7 @@ async function handleApi(request, response, url) {
       subject,
       url.searchParams.get("mode")
     );
+    const view = parseEinkVocabView(url.searchParams.get("view"));
     const studentId = currentVocabStudentId();
     let vocab;
     try {
@@ -1639,13 +1737,14 @@ async function handleApi(request, response, url) {
         studentId,
         subject,
         index,
-        mode
+        mode,
+        view
       });
     } catch (error) {
       console.info(
         `[eink-vocab] subject=${subject} mode=${mode || "default"} ` +
-          `index=${index} status=${error.status || 500} cache=miss ` +
-          `duration=${Date.now() - startedAt}ms`
+          `index=${index} view=${view} status=${error.status || 500} ` +
+          `cache=miss duration=${Date.now() - startedAt}ms`
       );
       throw error;
     }
@@ -1676,7 +1775,7 @@ async function handleApi(request, response, url) {
       }
       console.info(
         `[eink-vocab] subject=${subject} mode=${mode || "default"} ` +
-          `index=${index} status=${notModified ? 304 : 200} ` +
+          `index=${index} view=${view} status=${notModified ? 304 : 200} ` +
           `cache=${vocab.cacheHit ? "hit" : "miss"} ` +
           `duration=${Date.now() - startedAt}ms`
       );
@@ -1692,7 +1791,7 @@ async function handleApi(request, response, url) {
     response.end(vocab.png);
     console.info(
       `[eink-vocab] subject=${subject} mode=${mode || "default"} ` +
-        `index=${index} status=200 preview=1 ` +
+        `index=${index} view=${view} status=200 preview=1 ` +
         `cache=${vocab.cacheHit ? "hit" : "miss"} ` +
         `duration=${Date.now() - startedAt}ms`
     );
