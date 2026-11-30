@@ -2135,6 +2135,11 @@ const vocabItemSchema = {
     lapses: { type: "integer", minimum: 0 },
     sourceOccurrenceId: anyOfNullable({ type: "integer", minimum: 1 }),
     occurrencePinyin: anyOfNullable({ type: "string" }),
+    unitId: anyOfNullable({ type: "integer", minimum: 1 }),
+    unitName: anyOfNullable({ type: "string" }),
+    lessonId: anyOfNullable({ type: "integer", minimum: 1 }),
+    lessonName: anyOfNullable({ type: "string" }),
+    listType: anyOfNullable({ type: "string" }),
     lastReviewedAt: anyOfNullable({ type: "string", format: "date-time" }),
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" }
@@ -2325,10 +2330,20 @@ const vocabReviewsResultSchema = {
 
 const vocabSettingsSchema = {
   type: "object",
-  required: ["dailyLimit", "englishMode"],
+  required: ["dailyLimit", "englishMode", "textbooks"],
   properties: {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
     englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
+    textbooks: {
+      type: "object",
+      required: ["chinese", "english"],
+      properties: {
+        chinese: anyOfNullable({ type: "integer", minimum: 1 }),
+        english: anyOfNullable({ type: "integer", minimum: 1 })
+      },
+      additionalProperties: false,
+      description: "显式设置的教材编号；null 表示未设置（读取时回退第一本有词教材）。"
+    },
     updatedAt: { type: "string", format: "date-time" }
   },
   additionalProperties: false
@@ -2338,7 +2353,9 @@ const vocabSettingsInputSchema = {
   type: "object",
   properties: {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
-    englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] }
+    englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
+    chineseTextbookId: anyOfNullable({ type: "integer", minimum: 1 }),
+    englishTextbookId: anyOfNullable({ type: "integer", minimum: 1 })
   },
   minProperties: 1,
   additionalProperties: false
@@ -2360,7 +2377,10 @@ const vocabDictationItemSchema = {
     prompt: {
       type: "string",
       description: "听写提示；答案字段始终不下发。"
-    }
+    },
+    answer: { type: "string", description: "复习模式用于前端核对的标准答案。" },
+    detail: { type: "string", description: "拼音或音标等细节。" },
+    meaning: { type: "string", description: "释义。" }
   },
   additionalProperties: false
 };
@@ -2374,7 +2394,41 @@ const vocabDictationSchema = {
       type: "string",
       enum: ["pinyin_to_hanzi", "zh_to_en", "en_to_zh"]
     },
+    status: {
+      type: "string",
+      enum: ["active", "mastered"],
+      description: "scope=review 时返回的复习分类。"
+    },
     items: { type: "array", items: ref("VocabDictationItem") }
+  },
+  additionalProperties: false
+};
+
+const vocabTextbookSummarySchema = {
+  type: "object",
+  required: ["id", "name", "grade", "semester"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    name: { type: "string" },
+    grade: { type: "integer" },
+    semester: { type: "string", enum: ["full", "upper", "lower"] }
+  },
+  additionalProperties: false
+};
+
+const vocabTextbooksSchema = {
+  type: "object",
+  required: ["currentTextbookId", "isDefault", "textbooks"],
+  properties: {
+    currentTextbookId: anyOfNullable({ type: "integer", minimum: 1 }),
+    isDefault: {
+      type: "boolean",
+      description: "是否因未设置或设置失效而回退第一本有词教材。"
+    },
+    textbooks: {
+      type: "array",
+      items: ref("VocabTextbookSummary")
+    }
   },
   additionalProperties: false
 };
@@ -2568,6 +2622,8 @@ const components = {
     VocabReviewsResult: vocabReviewsResultSchema,
     VocabSettings: vocabSettingsSchema,
     VocabSettingsInput: vocabSettingsInputSchema,
+    VocabTextbookSummary: vocabTextbookSummarySchema,
+    VocabTextbooks: vocabTextbooksSchema,
     VocabDictationItem: vocabDictationItemSchema,
     VocabDictation: vocabDictationSchema,
     VocabCatalogLesson: vocabCatalogLessonSchema,
@@ -4513,6 +4569,14 @@ Object.assign(paths, {
           required: false,
           description: "状态；缺省或 all 返回全部",
           schema: { type: "string", enum: ["active", "mastered", "all"] }
+        },
+        {
+          name: "scope",
+          in: "query",
+          required: false,
+          description:
+            "传 textbook 时只返回归属生效教材的条目，并补充 unitId/unitName/lessonId/lessonName/listType 定位字段；缺省保持旧行为。",
+          schema: { type: "string", enum: ["textbook"] }
         }
       ],
       responses: {
@@ -4585,7 +4649,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "读取学科教材目录",
       description:
-        "按学科返回已有字词数据的教材、单元与课文三级目录，仅用于浏览选词；无数据的层级不返回。",
+        "按学科返回生效教材及其有词单元与课文目录；教材在系统配置选择，未设置时回退第一本有词教材。",
       operationId: "getVocabCatalog",
       parameters: [
         {
@@ -4598,6 +4662,32 @@ Object.assign(paths, {
       ],
       responses: {
         200: jsonResponse("教材目录", ref("VocabCatalog"), {
+          textbooks: []
+        }),
+        400: errorResponse("subject 不是 chinese 或 english")
+      }
+    }
+  },
+  "/api/vocab/textbooks": {
+    get: {
+      tags: ["字词"],
+      summary: "读取学科教材列表与当前选择",
+      description:
+        "返回该学科有词教材列表、生效教材编号及是否为回退默认值；无任何教材时 currentTextbookId 为 null。",
+      operationId: "listVocabTextbooks",
+      parameters: [
+        {
+          name: "subject",
+          in: "query",
+          required: true,
+          description: "学科",
+          schema: { type: "string", enum: ["chinese", "english"] }
+        }
+      ],
+      responses: {
+        200: jsonResponse("教材列表", ref("VocabTextbooks"), {
+          currentTextbookId: null,
+          isDefault: true,
           textbooks: []
         }),
         400: errorResponse("subject 不是 chinese 或 english")
@@ -4711,17 +4801,23 @@ Object.assign(paths, {
       responses: {
         200: jsonResponse("字词设置", ref("VocabSettings"), {
           dailyLimit: 25,
-          englishMode: "zh_to_en"
+          englishMode: "zh_to_en",
+          textbooks: { chinese: null, english: null }
         })
       }
     },
     put: {
       tags: ["字词"],
       summary: "更新字词复习设置",
-      description: "每日复习上限 5～100；英语听写模式 zh_to_en（默认）或 en_to_zh。",
+      description:
+        "每日复习上限 5～100；英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
       operationId: "updateVocabSettings",
       requestBody: requestBody(ref("VocabSettingsInput"), {
-        example: { dailyLimit: 30, englishMode: "en_to_zh" }
+        example: {
+          dailyLimit: 30,
+          englishMode: "en_to_zh",
+          chineseTextbookId: 1
+        }
       }),
       responses: {
         200: jsonResponse("更新后的字词设置", ref("VocabSettings")),
@@ -4734,7 +4830,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；答案始终不下发。缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 时返回该分类全部归属条目，不受每日上限截断。",
       operationId: "getVocabDictation",
       parameters: [
         {
@@ -4750,6 +4846,21 @@ Object.assign(paths, {
           required: false,
           description: "英语听写模式；缺省读系统设置",
           schema: { type: "string", enum: ["zh_to_en", "en_to_zh"] }
+        },
+        {
+          name: "scope",
+          in: "query",
+          required: false,
+          description:
+            "传 review 时按 status 返回复习听写队列（含答案/拼音/释义），不应用每日上限。",
+          schema: { type: "string", enum: ["review"] }
+        },
+        {
+          name: "status",
+          in: "query",
+          required: false,
+          description: "配合 scope=review；缺省 active",
+          schema: { type: "string", enum: ["active", "mastered"] }
         },
         {
           name: "unitId",

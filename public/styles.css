@@ -7310,3 +7310,219 @@ body.garden-drawer-open {
     padding: 16px 0;
   }
 }
+
+/* 语文/英语模块：学习新字词 + 复习已学字词（复用既有 token 与 560 断点）。 */
+.vocab-module-tabs {
+  margin-bottom: 18px;
+}
+
+.vocab-learn,
+.vocab-review {
+  display: flex;
+  width: min(100%, 860px);
+  flex-direction: column;
+  gap: 16px;
+  margin: 0 auto;
+}
+
+.vocab-learn-toolbar,
+.vocab-review-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+.vocab-learn-selectors {
+  flex: 1 1 380px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.vocab-learn-banner {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--green-dark);
+  background: var(--green-pale);
+  font-size: var(--text-label);
+  line-height: 1.5;
+}
+
+.vocab-learn-lessons {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vocab-learn-lesson {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-height: 44px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--panel);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border 160ms ease,
+    background 160ms ease;
+}
+
+.vocab-learn-lesson:hover {
+  border-color: #a9c5b8;
+  background: var(--green-pale);
+}
+
+.vocab-learn-lesson-title {
+  min-width: 0;
+  font-size: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.vocab-learn-lesson-meta {
+  flex: none;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
+.vocab-learn-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.vocab-learn-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vocab-learn-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.vocab-learn-section-title,
+.vocab-review-unit-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-h3);
+}
+
+.vocab-learn-section-count {
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
+.vocab-learn-word-list,
+.vocab-review-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.vocab-review-toolbar .filter-chip {
+  min-height: 44px;
+}
+
+.vocab-review-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.vocab-review-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.vocab-review-lesson {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vocab-review-lesson-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-h4);
+}
+
+.vocab-review-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vocab-review-section-title {
+  margin: 0;
+  color: var(--green-dark);
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+
+.vocab-textbook-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 6px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.vocab-textbook-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-h3);
+}
+
+#view-vocab-module button:focus-visible,
+#view-vocab-module select:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+@media (max-width: 560px) {
+  .vocab-module-tabs {
+    display: flex;
+    width: 100%;
+  }
+
+  .vocab-module-tabs .filter-chip {
+    flex: 1;
+    min-width: 0;
+    padding: 0 10px;
+  }
+
+  .vocab-learn-toolbar,
+  .vocab-review-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .vocab-learn-selectors {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .vocab-learn-word-list,
+  .vocab-review-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #vocab-review-start {
+    width: 100%;
+  }
+}

@@ -2028,6 +2028,31 @@ const VOCAB_MIGRATION_CHECKSUM_SOURCE = JSON.stringify({
   schema: VOCAB_SCHEMA_SQL
 });
 
+const VOCAB_TEXTBOOK_SETTINGS_SCHEMA_SQL = `
+  ALTER TABLE vocab_settings
+  ADD COLUMN chinese_textbook_id INTEGER
+    REFERENCES textbooks(id) ON DELETE SET NULL;
+
+  ALTER TABLE vocab_settings
+  ADD COLUMN english_textbook_id INTEGER
+    REFERENCES textbooks(id) ON DELETE SET NULL;
+`;
+
+const VOCAB_TEXTBOOK_SETTINGS_REQUIRED_COLUMNS = {
+  vocab_settings: [
+    "student_id",
+    "daily_limit",
+    "english_mode",
+    "chinese_textbook_id",
+    "english_textbook_id",
+    "updated_at"
+  ]
+};
+
+const VOCAB_TEXTBOOK_SETTINGS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_TEXTBOOK_SETTINGS_SCHEMA_SQL
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -2247,6 +2272,19 @@ export const SCHEMA_MIGRATIONS = [
       db.exec(VOCAB_SCHEMA_SQL);
       for (const [table, columns] of Object.entries(
         VOCAB_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 18,
+    name: "vocab_textbook_settings",
+    checksumSource: VOCAB_TEXTBOOK_SETTINGS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_TEXTBOOK_SETTINGS_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        VOCAB_TEXTBOOK_SETTINGS_REQUIRED_COLUMNS
       )) {
         assertRequiredColumns(db, table, columns);
       }
