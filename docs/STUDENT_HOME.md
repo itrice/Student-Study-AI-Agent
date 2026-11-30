@@ -9,7 +9,7 @@
 改造现有 `.hero`（`index.html` 中 `#view-home` 顶部）。
 
 - 左侧：按时间问候（早上好/下午好/晚上好）+ 主标题「今天，也把每一步走扎实。」+ 副标题「语文、英语、数学，完成今天的小任务，就能积累看得见的进步。」
-- 右侧：每日一句卡片（quote）+「已连续学习 N 天」徽章。
+- 右侧：每日一句卡片（quote）+「总计学习 N 天」徽章。
 - 移除原 hero 的两个行动按钮（顶栏已有「录入错题」）。
 - 保留深色 hero 视觉风格与现有配色。
 
@@ -24,11 +24,11 @@
 
 ### 1.3 坚持的足迹区（`id=home-streak`，标题「坚持的足迹」）
 
-- 大数字「连续 N 天」；鼓励文案分级：
+- 大数字「总计学习 N 天」；鼓励文案分级：
   - 0 天：「今天开始，就是最好的开始」
-  - 1–2 天：「连续 X 天，保持住」
-  - 3–6 天：「连续 X 天，越来越稳」
-  - ≥7 天：「连续 X 天，了不起！」
+  - 1–2 天：「已学习 X 天，保持住」
+  - 3–6 天：「已学习 X 天，越来越稳」
+  - ≥7 天：「已学习 X 天，了不起！」
 - 近 7 天打卡条（含今天，周一到周日顺序随真实日期），有学习记录（数学 attempts 或字词复习事件任一）则点亮，今天加高亮；每个点有 aria/sr-only 文本（如「周三 已学习」）。
 - 今日鼓励语按完成任务数：
   - 0 项：「先完成一个小任务，今天就有收获。」
@@ -55,7 +55,7 @@
 {
   "date": "YYYY-MM-DD",
   "quote": "每日一句",
-  "streak": { "days": 3, "todayActive": true },
+  "totalDays": 3,
   "week": [
     { "date": "YYYY-MM-DD", "active": true, "math": true, "vocab": false }
   ],
@@ -74,15 +74,15 @@
 - 日期用现有 `shanghaiDateKey()`；quote 复用 `src/eink/dashboard.js` 的 `selectDailyQuote(dateKey)`，不得改动 e-ink 行为。
 - 语文/英语计数复用 `vocabStore.reviewToday({ studentId, todayKey, subject })` 的 `dueCount` / `deferredCount` / `reviewedToday`，不返回 `items`。
 - 数学计数复用 `repository.getDashboard().stats` 的 `due` / `total` / `mastered`。
-- 活动日期：数学取 attempts（`date(a.created_at,'+8 hours')`，按 `mistakes.student_id` 过滤）；字词取 `vocab_review_events`（`date(reviewed_at,'+8 hours')`，按 `vocab_items.student_id` 过滤）。各加一个最小查询方法（如 `database.listAttemptDays`、`vocabStore.listReviewDays`），参数化 SQL，回看窗口 400 天。
-- streak 算法：若今天有活动，从今天往前连续计数；若今天无活动，从昨天往前连续计数（今天不计入）；无记录为 0。week 为含今天的近 7 天。
+- 活动日期：数学取 attempts（`date(a.created_at,'+8 hours')`，按 `mistakes.student_id` 过滤）；字词取 `vocab_review_events`（`date(reviewed_at,'+8 hours')`，按 `vocab_items.student_id` 过滤）。各加一个最小查询方法（如 `database.listAttemptDays`、`vocabStore.listReviewDays`），参数化 SQL，统计全部历史学习日。
+- totalDays 算法：数学与字词学习日按日期去重合并后的总天数（不限窗口）；week 为含今天的近 7 天。
 - 路由放在 `/api/dashboard` 附近；接口失败时前端静默降级（任务数字显示 `--`，不阻塞首页其他内容）。
 
 ## 4. 测试（必须新增）
 
 沿用现有 `node:test` 风格，至少覆盖：
 
-- streak 计算（今天有活动/今天无活动/断签/空数据/跨月）。
+- totalDays 去重（数学与字词同日不重复/跨月/空数据）。
 - week 恒为 7 项且含今天。
 - `/api/home/summary` 字段完整（可走现有 HTTP 测试写法）。
 
@@ -92,7 +92,7 @@
 
 1. 三科任务数字与 API 一致；语文/英语 `due>0` 一键进入对应学科今日听写；无到期进入园地对应学科。
 2. 数学 `due>0` 进复习，否则进题库；原「下一道/薄弱点/最近录入」无回归，四个 stat id 保留。
-3. 打卡条/连续天数正确（含只有字词记录的日子、跨月、今天未学）。
+3. 打卡条/累计天数正确（含只有字词记录的日子、跨月、今天未学）。
 4. 每日一句同一天不变、次日变化（Asia/Shanghai）。
 5. 390px 无横向滚动，≤980px 单列；只用现有设计 token/组件，不新增图片或外部资源；中文文案。
 6. 不编造数据、不引入新依赖、不改数据库 schema、不动 e-ink。
