@@ -2254,8 +2254,28 @@ const vocabOccurrencePatchSchema = {
       type: "string",
       description: "语文为拼音；英语可传音标（与 phonetic 等价）。"
     },
-    phonetic: { type: "string", description: "英语音标。" },
-    meaning: { type: "string" },
+    phonetic: { type: "string", description: "英语本册音标。" },
+    meaning: {
+      type: "string",
+      description:
+        "语文更新主释义；英语更新本册 occurrence 释义，不覆盖主释义。"
+    },
+    pos: { type: "string", maxLength: 20, description: "英语本册词性原文。" },
+    exampleEn: {
+      type: "string",
+      maxLength: 500,
+      description: "英语本册英文例句。"
+    },
+    exampleZh: {
+      type: "string",
+      maxLength: 500,
+      description: "英语本册例句中文。"
+    },
+    promoteMainMeaning: {
+      type: "boolean",
+      description:
+        "英语专用；为 true 时把本册释义写回主词条释义，需显式传 true。"
+    },
     listType: {
       type: "string",
       enum: ["会认", "会写", "词语", "单词", "短语"]
@@ -2512,6 +2532,10 @@ const vocabOccurrenceSchema = {
     "meaning",
     "listType",
     "position",
+    "unitId",
+    "unitName",
+    "lessonId",
+    "lessonName",
     "itemId"
   ],
   properties: {
@@ -2524,15 +2548,44 @@ const vocabOccurrenceSchema = {
     },
     phonetic: {
       type: "string",
-      description: "英语为音标（可能为空串）；语文为空串。"
+      description: "英语本册音标（缺省回退主音标）；语文为空串。"
     },
+    pos: anyOfNullable({
+      type: "string",
+      description: "英语本册词性原文（不拆分）；语文为 null。"
+    }),
     meaning: {
       type: "string",
-      description: "语文为释义；英语为中文释义。"
+      description:
+        "语文为释义；英语优先本册 occurrence 释义，缺省回退主释义。"
+    },
+    mainMeaning: {
+      type: "string",
+      description: "词条主释义；语文与 meaning 相同，英语可用于设为主释义。"
+    },
+    exampleEn: { type: "string", description: "英语英文例句。" },
+    exampleZh: { type: "string", description: "英语例句中文。" },
+    usesOccurrenceMeaning: {
+      type: "boolean",
+      description: "英语当前展示是否使用了本册 occurrence 释义。"
     },
     listType: { type: "string", enum: ["会认", "会写", "词语", "单词", "短语"] },
     position: { type: "integer", minimum: 0 },
+    unitId: { type: "integer", minimum: 1 },
+    unitName: anyOfNullable({ type: "string" }),
+    lessonId: anyOfNullable({ type: "integer", minimum: 1 }),
+    lessonName: anyOfNullable({ type: "string" }),
     itemId: anyOfNullable({ type: "integer", minimum: 1 })
+  },
+  additionalProperties: false
+};
+
+const vocabOccurrenceUnitSchema = {
+  type: "object",
+  required: ["id", "name"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    name: { type: "string" }
   },
   additionalProperties: false
 };
@@ -2541,7 +2594,124 @@ const vocabOccurrencesSchema = {
   type: "object",
   required: ["items"],
   properties: {
+    subject: { type: "string", enum: ["chinese", "english"] },
+    textbookId: { type: "integer", minimum: 1 },
+    page: { type: "integer", minimum: 1 },
+    pageSize: { type: "integer", minimum: 1, maximum: 100 },
+    total: { type: "integer", minimum: 0 },
+    units: {
+      type: "array",
+      items: ref("VocabOccurrenceUnit")
+    },
     items: { type: "array", items: ref("VocabOccurrence") }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookInputSchema = {
+  type: "object",
+  required: ["name", "grade", "semester"],
+  properties: {
+    name: { type: "string", minLength: 1, maxLength: 80 },
+    grade: { type: "integer", minimum: 1, maximum: 12 },
+    semester: { type: "string", enum: ["full", "upper", "lower"] },
+    subject: {
+      type: "string",
+      enum: ["english"],
+      description: "本期只支持英语词书，缺省为 english。"
+    }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookCreatedSchema = {
+  type: "object",
+  required: [
+    "id",
+    "name",
+    "subject",
+    "grade",
+    "semester",
+    "unitId",
+    "unitName"
+  ],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    name: { type: "string" },
+    subject: { type: "string", enum: ["english"] },
+    grade: { type: "integer", minimum: 1, maximum: 12 },
+    semester: { type: "string", enum: ["full", "upper", "lower"] },
+    unitId: { type: "integer", minimum: 1 },
+    unitName: { type: "string" }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookImportInputSchema = {
+  type: "object",
+  required: ["text"],
+  properties: {
+    text: {
+      type: "string",
+      maxLength: 100000,
+      description:
+        "Markdown/TSV/CSV 表格；表头：单词、音标、中文含义、英文例句、例句中文、词性。"
+    },
+    unitId: {
+      type: "integer",
+      minimum: 1,
+      description: "放入单元；缺省使用该词书第一个单元（新词书为「全书」）。"
+    },
+    listType: {
+      type: "string",
+      enum: ["单词", "短语"],
+      description: "强制类别；缺省含空格自动判为短语，否则单词。"
+    }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookImportRowSchema = {
+  type: "object",
+  required: ["line", "status", "word"],
+  properties: {
+    line: { type: "integer", minimum: 1 },
+    status: {
+      type: "string",
+      enum: ["imported", "skipped", "failed"]
+    },
+    word: { type: "string" },
+    reason: { type: "string" }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookImportSchema = {
+  type: "object",
+  required: [
+    "textbookId",
+    "textbookName",
+    "unitId",
+    "unitName",
+    "imported",
+    "skipped",
+    "failed",
+    "total",
+    "rows"
+  ],
+  properties: {
+    textbookId: { type: "integer", minimum: 1 },
+    textbookName: { type: "string" },
+    unitId: { type: "integer", minimum: 1 },
+    unitName: { type: "string" },
+    imported: { type: "integer", minimum: 0 },
+    skipped: { type: "integer", minimum: 0 },
+    failed: { type: "integer", minimum: 0 },
+    total: { type: "integer", minimum: 0 },
+    rows: {
+      type: "array",
+      items: ref("VocabWordbookImportRow")
+    }
   },
   additionalProperties: false
 };
@@ -2652,8 +2822,14 @@ const components = {
     VocabCatalogTextbook: vocabCatalogTextbookSchema,
     VocabCatalog: vocabCatalogSchema,
     VocabOccurrence: vocabOccurrenceSchema,
+    VocabOccurrenceUnit: vocabOccurrenceUnitSchema,
     VocabOccurrences: vocabOccurrencesSchema,
-    VocabOccurrencePatch: vocabOccurrencePatchSchema
+    VocabOccurrencePatch: vocabOccurrencePatchSchema,
+    VocabWordbookInput: vocabWordbookInputSchema,
+    VocabWordbookCreated: vocabWordbookCreatedSchema,
+    VocabWordbookImportInput: vocabWordbookImportInputSchema,
+    VocabWordbookImportRow: vocabWordbookImportRowSchema,
+    VocabWordbookImport: vocabWordbookImportSchema
   }
 };
 
@@ -4714,21 +4890,107 @@ Object.assign(paths, {
         }),
         400: errorResponse("subject 不是 chinese 或 english")
       }
+    },
+    post: {
+      tags: ["字词"],
+      summary: "新建英语词书",
+      description:
+        "新建当前学生可用的英语词书，自动创建「全书」单元；空词书也会出现在教材管理中。本期只支持英语。",
+      operationId: "createVocabWordbook",
+      requestBody: requestBody(ref("VocabWordbookInput"), {
+        example: {
+          name: "六年级英语词书",
+          grade: 6,
+          semester: "upper"
+        }
+      }),
+      responses: {
+        201: jsonResponse("新建的词书与默认单元", ref("VocabWordbookCreated"), {
+          id: 1,
+          name: "六年级英语词书",
+          subject: "english",
+          grade: 6,
+          semester: "upper",
+          unitId: 1,
+          unitName: "全书"
+        }),
+        400: errorResponse("词书名称、年级、学期或学科无效")
+      }
+    }
+  },
+  "/api/vocab/textbooks/{id}/import": {
+    post: {
+      tags: ["字词"],
+      summary: "导入英语词书表格",
+      description:
+        "支持 Markdown、TSV、CSV 表格，表头含单词、音标、中文含义、英文例句、例句中文、词性；额外列忽略，词性原文保留。按行部分成功：失败行返回行号和原因；同一词书重复单词不重复挂载。新词首次导入写入主释义，已有词只写本册 occurrence 释义，不覆盖主释义。",
+      operationId: "importVocabWordbook",
+      parameters: [idParameter("英语词书编号")],
+      requestBody: requestBody(ref("VocabWordbookImportInput"), {
+        example: {
+          text:
+            "| 单词 | 音标 | 中文含义 | 英文例句 | 例句中文 | 词性 |\n| --- | --- | --- | --- | --- | --- |\n| apple | ˈæpəl | 苹果 | I eat an apple. | 我吃一个苹果。 | n. |"
+        }
+      }),
+      responses: {
+        200: jsonResponse("逐行导入结果", ref("VocabWordbookImport"), {
+          textbookId: 1,
+          textbookName: "六年级英语词书",
+          unitId: 1,
+          unitName: "全书",
+          imported: 1,
+          skipped: 0,
+          failed: 0,
+          total: 1,
+          rows: [{ line: 3, status: "imported", word: "apple" }]
+        }),
+        400: errorResponse("表格格式无效、缺少单词表头或单元格过长"),
+        404: errorResponse("词书不存在或不是英语词书")
+      }
     }
   },
   "/api/vocab/occurrences": {
     get: {
       tags: ["字词"],
-      summary: "读取单元或课文的词条列表",
+      summary: "读取教材词条列表",
       description:
-        "按单元或课文返回该学科的词条出现位置，含当前学生是否已入册（itemId 为 null 表示未入册）。语文返回字/词、课本拼音与释义；英语返回单词与中文释义。",
+        "按教材返回全书词条（textbookId），或按单元/课文返回该学科词条（subject + unitId/lessonId）；含单元与课文名及当前学生是否已入册（itemId 为 null 表示未入册）。语文返回字/词、课本拼音与释义；英语返回单词与中文释义。",
       operationId: "listVocabOccurrences",
       parameters: [
         {
+          name: "textbookId",
+          in: "query",
+          required: false,
+          description:
+            "教材编号；提供时返回该书分页词条并忽略 subject/unitId/lessonId",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "page",
+          in: "query",
+          required: false,
+          description: "配合 textbookId 使用；默认第 1 页",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "pageSize",
+          in: "query",
+          required: false,
+          description: "配合 textbookId 使用；默认 20，最大 100",
+          schema: { type: "integer", minimum: 1, maximum: 100 }
+        },
+        {
+          name: "query",
+          in: "query",
+          required: false,
+          description: "按单词或中文含义搜索；英语优先匹配本册释义",
+          schema: { type: "string", maxLength: 100 }
+        },
+        {
           name: "subject",
           in: "query",
-          required: true,
-          description: "学科",
+          required: false,
+          description: "学科；按教材查询时可省略",
           schema: { type: "string", enum: ["chinese", "english"] }
         },
         {
@@ -4751,7 +5013,7 @@ Object.assign(paths, {
           items: []
         }),
         400: errorResponse("参数无效或缺少 unitId/lessonId"),
-        404: errorResponse("没有找到对应学科的教材单元或课文")
+        404: errorResponse("教材不是语文/英语，或没有找到对应学科的教材单元或课文")
       }
     }
   },

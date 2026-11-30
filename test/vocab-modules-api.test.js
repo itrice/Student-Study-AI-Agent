@@ -570,6 +570,49 @@ test("切换语文教材后目录、词表、条目与今日队列只看生效�
   });
 });
 
+test("字词库按教材查询整册词条并带单元课名称", async () => {
+  await withModuleServer(async (server) => {
+    const { ids } = server;
+    const book = await api(
+      server,
+      `/api/vocab/occurrences?textbookId=${ids.zh6Id}`
+    );
+    assert.equal(book.status, 200);
+    assert.equal(book.data.subject, "chinese");
+    assert.equal(book.data.textbookId, ids.zh6Id);
+    assert.deepEqual(
+      book.data.items.map((item) => item.word),
+      ["山", "石", "山"]
+    );
+    assert.deepEqual(
+      book.data.items.map((item) => item.listType),
+      ["会写", "会写", "会认"]
+    );
+    assert.deepEqual(
+      book.data.items.map((item) => item.lessonName),
+      ["课甲", "课甲", "课乙"]
+    );
+    assert.ok(book.data.items.every((item) => item.unitName === "第六单元"));
+    assert.ok(book.data.items.every((item) => item.unitId === ids.zh6Unit));
+    assert.equal(book.data.items[2].occurrenceId, ids.zh6ShanOccurrence);
+
+    const precedence = await api(
+      server,
+      `/api/vocab/occurrences?textbookId=${ids.zh6Id}&subject=english&unitId=${ids.en5Unit}`
+    );
+    assert.equal(precedence.status, 200);
+    assert.equal(precedence.data.subject, "chinese");
+    assert.equal(precedence.data.textbookId, ids.zh6Id);
+
+    const missing = await api(
+      server,
+      "/api/vocab/occurrences?textbookId=999999"
+    );
+    assert.equal(missing.status, 404);
+    assert.equal(missing.data.code, "VOCAB_TEXTBOOK_NOT_FOUND");
+  });
+});
+
 test("复习听写不受每日上限截断并可空队列", async () => {
   await withModuleServer(
     async (server) => {

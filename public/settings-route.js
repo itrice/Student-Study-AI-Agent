@@ -1,11 +1,17 @@
 export const SETTINGS_SUBPAGES = Object.freeze([
   "textbooks",
   "audit",
-  "vocab-library"
+  "vocab-chinese",
+  "vocab-english"
 ]);
 
+const LEGACY_SETTINGS_SUBPAGES = Object.freeze({
+  "vocab-library": "vocab-chinese"
+});
+
 export function normalizeSettingsSubpage(value) {
-  return SETTINGS_SUBPAGES.includes(value) ? value : null;
+  const normalized = LEGACY_SETTINGS_SUBPAGES[value] || value;
+  return SETTINGS_SUBPAGES.includes(normalized) ? normalized : null;
 }
 
 export function parseSettingsRoute(hash) {
