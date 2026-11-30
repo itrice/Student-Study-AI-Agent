@@ -2060,13 +2060,21 @@ async function handleApi(request, response, url) {
     const studentId = currentVocabStudentId();
     const subjectParam = url.searchParams.get("subject");
     const statusParam = url.searchParams.get("status");
+    const scopeParam = url.searchParams.get("scope");
+    if (scopeParam && scopeParam !== "textbook") {
+      throw new HttpError(400, "scope 只支持 textbook");
+    }
+    if (scopeParam === "textbook" && !subjectParam) {
+      throw new HttpError(400, "按教材过滤时必须指定学科");
+    }
     const items = vocabStore.listItems({
       studentId,
       subject: subjectParam ? parseVocabSubject(subjectParam) : null,
       status:
         statusParam && statusParam !== "all"
           ? parseVocabStatus(statusParam)
-          : null
+          : null,
+      scope: scopeParam
     });
     return sendJson(response, 200, { items, count: items.length });
   }
@@ -2250,8 +2258,19 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/vocab/catalog") {
+    const studentId = currentVocabStudentId();
     const subject = parseVocabSubject(url.searchParams.get("subject"));
-    return sendJson(response, 200, vocabStore.catalog(subject));
+    return sendJson(response, 200, vocabStore.catalog({ studentId, subject }));
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/vocab/textbooks") {
+    const studentId = currentVocabStudentId();
+    const subject = parseVocabSubject(url.searchParams.get("subject"));
+    return sendJson(
+      response,
+      200,
+      vocabStore.listTextbooks({ studentId, subject })
+    );
   }
 
   if (request.method === "GET" && url.pathname === "/api/vocab/occurrences") {
@@ -2336,12 +2355,29 @@ async function handleApi(request, response, url) {
     const studentId = currentVocabStudentId();
     const hasLimit = Object.hasOwn(body, "dailyLimit");
     const hasMode = Object.hasOwn(body, "englishMode");
-    if (!hasLimit && !hasMode) {
-      throw new HttpError(400, "请提供 dailyLimit 或 englishMode");
+    const hasZhTextbook = Object.hasOwn(body, "chineseTextbookId");
+    const hasEnTextbook = Object.hasOwn(body, "englishTextbookId");
+    if (!hasLimit && !hasMode && !hasZhTextbook && !hasEnTextbook) {
+      throw new HttpError(
+        400,
+        "请提供 dailyLimit、englishMode 或教材选择"
+      );
     }
     const patch = {};
     if (hasLimit) patch.dailyLimit = parseVocabDailyLimit(body.dailyLimit);
     if (hasMode) patch.englishMode = parseVocabEnglishMode(body.englishMode);
+    if (hasZhTextbook) {
+      patch.chineseTextbookId =
+        body.chineseTextbookId === null
+          ? null
+          : parseVocabItemId(body.chineseTextbookId, "语文教材编号");
+    }
+    if (hasEnTextbook) {
+      patch.englishTextbookId =
+        body.englishTextbookId === null
+          ? null
+          : parseVocabItemId(body.englishTextbookId, "英语教材编号");
+    }
     return sendJson(response, 200, vocabStore.updateSettings(studentId, patch));
   }
 
@@ -2350,6 +2386,12 @@ async function handleApi(request, response, url) {
     const subject = parseVocabSubject(url.searchParams.get("subject"));
     const unitId = parseVocabOptionalId(url.searchParams.get("unitId"));
     const lessonId = parseVocabOptionalId(url.searchParams.get("lessonId"));
+    const scopeParam = url.searchParams.get("scope");
+    if (scopeParam && scopeParam !== "review") {
+      throw new HttpError(400, "scope 只支持 review");
+    }
+    const statusParam = url.searchParams.get("status");
+    const status = statusParam ? parseVocabStatus(statusParam) : null;
     const modeParam = url.searchParams.get("mode");
     const mode = modeParam ? parseVocabEnglishMode(modeParam) : null;
     if (lessonId) {
@@ -2366,6 +2408,8 @@ async function handleApi(request, response, url) {
         mode,
         unitId,
         lessonId,
+        scope: scopeParam,
+        status,
         todayKey: toDateKey(new Date())
       })
     );

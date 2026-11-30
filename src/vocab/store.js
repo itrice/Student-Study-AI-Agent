@@ -67,6 +67,24 @@ function localDayBounds(dateKey) {
   };
 }
 
+function occurrenceTable(subject) {
+  return subject === "chinese" ? "zh_occurrences" : "en_occurrences";
+}
+
+function mapAttribution(row) {
+  return {
+    occurrenceId: row.occurrence_id,
+    unitId: row.unit_id,
+    unitName: row.unit_name ?? null,
+    unitPosition: row.unit_position ?? null,
+    lessonId: row.lesson_id,
+    lessonName: row.lesson_name ?? null,
+    lessonPosition: row.lesson_position ?? null,
+    listType: row.list_type,
+    position: row.position
+  };
+}
+
 export function createVocabStore(db) {
   const selectItemById = db.prepare(`${ITEM_SELECT} WHERE i.id = ?`);
 
@@ -91,7 +109,8 @@ export function createVocabStore(db) {
   function getSettings(studentId) {
     const row = db
       .prepare(
-        `SELECT daily_limit, english_mode, updated_at
+        `SELECT daily_limit, english_mode, chinese_textbook_id,
+                english_textbook_id, updated_at
          FROM vocab_settings WHERE student_id = ?`
       )
       .get(studentId);
@@ -99,6 +118,10 @@ export function createVocabStore(db) {
       return {
         dailyLimit: row.daily_limit,
         englishMode: row.english_mode,
+        textbooks: {
+          chinese: row.chinese_textbook_id ?? null,
+          english: row.english_textbook_id ?? null
+        },
         updatedAt: row.updated_at
       };
     }
@@ -110,22 +133,151 @@ export function createVocabStore(db) {
     return getSettings(studentId);
   }
 
-  function updateSettings(studentId, { dailyLimit, englishMode }) {
+  function textbookRows(subject) {
+    return db
+      .prepare(
+        `SELECT t.id, t.display_name AS name, t.grade, t.semester
+         FROM textbooks t
+         WHERE t.subject = ?
+           AND EXISTS (
+             SELECT 1 FROM ${occurrenceTable(subject)} o
+             WHERE o.textbook_id = t.id
+           )
+         ORDER BY t.grade, t.semester, t.id`
+      )
+      .all(subject);
+  }
+
+  function resolveTextbook(studentId, subject) {
+    const textbooks = textbookRows(subject);
+    if (!textbooks.length) {
+      return { textbookId: null, isDefault: true, textbooks };
+    }
+    const explicit = getSettings(studentId).textbooks[subject];
+    const current = textbooks.find((textbook) => textbook.id === explicit);
+    return {
+      textbookId: current ? current.id : textbooks[0].id,
+      isDefault: !current,
+      textbooks
+    };
+  }
+
+  function listTextbooks({ studentId, subject }) {
+    const resolved = resolveTextbook(studentId, subject);
+    return {
+      currentTextbookId: resolved.textbookId,
+      isDefault: resolved.isDefault,
+      textbooks: resolved.textbooks.map((textbook) => ({
+        id: textbook.id,
+        name: textbook.name,
+        grade: textbook.grade,
+        semester: textbook.semester
+      }))
+    };
+  }
+
+  function attributionFor(studentId, subject, textbookId) {
+    if (!textbookId) return null;
+    const table = occurrenceTable(subject);
+    const baseSelect = `
+      SELECT i.id AS item_id, o.id AS occurrence_id, o.unit_id, o.lesson_id,
+             o.list_type, o.position,
+             u.title AS unit_name, u.position AS unit_position,
+             l.title AS lesson_name, l.position AS lesson_position`;
+    const joins = `
+      LEFT JOIN textbook_units u ON u.id = o.unit_id
+      LEFT JOIN textbook_lessons l ON l.id = o.lesson_id
+      WHERE i.student_id = ? AND i.subject = ?`;
+    const bySource = db
+      .prepare(
+        `${baseSelect}
+         FROM vocab_items i
+         JOIN ${table} o
+           ON o.id = i.source_occurrence_id AND o.textbook_id = ?
+         ${joins}`
+      )
+      .all(textbookId, studentId, subject);
+    const byTerm = db
+      .prepare(
+        `SELECT item_id, occurrence_id, unit_id, lesson_id, list_type,
+                position, unit_name, unit_position, lesson_name, lesson_position
+         FROM (
+           ${baseSelect},
+                  ROW_NUMBER() OVER (
+                    PARTITION BY i.id ORDER BY o.position, o.id
+                  ) AS rn
+           FROM vocab_items i
+           JOIN ${table} o ON o.term_id = i.term_id AND o.textbook_id = ?
+           ${joins}
+         ) WHERE rn = 1`
+      )
+      .all(textbookId, studentId, subject);
+    const map = new Map();
+    for (const row of byTerm) map.set(row.item_id, mapAttribution(row));
+    for (const row of bySource) map.set(row.item_id, mapAttribution(row));
+    return map;
+  }
+
+  function attributedItemIds(studentId, subject) {
+    const resolved = resolveTextbook(studentId, subject);
+    if (!resolved.textbookId) return null;
+    return new Set(
+      attributionFor(studentId, subject, resolved.textbookId).keys()
+    );
+  }
+
+  function filterByTextbook(studentId, subject, items) {
+    const ids = attributedItemIds(studentId, subject);
+    if (!ids) return items;
+    return items.filter((item) => ids.has(item.id));
+  }
+
+  function assertTextbookSelectable(subject, textbookId) {
+    if (textbookId === null) return;
+    const exists = textbookRows(subject).some(
+      (textbook) => textbook.id === textbookId
+    );
+    if (!exists) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_TEXTBOOK_INVALID",
+        "所选教材不存在、学科不匹配或没有字词"
+      );
+    }
+  }
+
+  function updateSettings(
+    studentId,
+    { dailyLimit, englishMode, chineseTextbookId, englishTextbookId }
+  ) {
+    if (chineseTextbookId !== undefined) {
+      assertTextbookSelectable("chinese", chineseTextbookId);
+    }
+    if (englishTextbookId !== undefined) {
+      assertTextbookSelectable("english", englishTextbookId);
+    }
     const current = getSettings(studentId);
     db.prepare(
       `UPDATE vocab_settings
-       SET daily_limit = ?, english_mode = ?, updated_at = ?
+       SET daily_limit = ?, english_mode = ?,
+           chinese_textbook_id = ?, english_textbook_id = ?, updated_at = ?
        WHERE student_id = ?`
     ).run(
       dailyLimit ?? current.dailyLimit,
       englishMode ?? current.englishMode,
+      chineseTextbookId === undefined
+        ? current.textbooks.chinese
+        : chineseTextbookId,
+      englishTextbookId === undefined
+        ? current.textbooks.english
+        : englishTextbookId,
       nowIso(),
       studentId
     );
     return getSettings(studentId);
   }
 
-  function listItems({ studentId, subject = null, status = null }) {
+  function listItems({ studentId, subject = null, status = null, scope = null }) {
     const clauses = ["i.student_id = ?"];
     const params = [studentId];
     if (subject) {
@@ -136,13 +288,58 @@ export function createVocabStore(db) {
       clauses.push("i.status = ?");
       params.push(status);
     }
-    return db
+    const items = db
       .prepare(
         `${ITEM_SELECT} WHERE ${clauses.join(" AND ")}
          ORDER BY i.subject, i.due_at, i.id`
       )
       .all(...params)
       .map(mapItem);
+    if (scope !== "textbook") return items;
+    if (!subject) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_SCOPE_SUBJECT_REQUIRED",
+        "按教材过滤时必须指定学科"
+      );
+    }
+    const resolved = resolveTextbook(studentId, subject);
+    const attribution = resolved.textbookId
+      ? attributionFor(studentId, subject, resolved.textbookId)
+      : null;
+    const scoped = attribution
+      ? items.filter((item) => attribution.has(item.id))
+      : items;
+    const compare = (left, right, key) => {
+      if (left[key] === right[key]) return 0;
+      if (left[key] === null) return 1;
+      if (right[key] === null) return -1;
+      return left[key] - right[key];
+    };
+    return scoped
+      .map((item) => ({
+        item,
+        location: attribution?.get(item.id) || null
+      }))
+      .sort(
+        (left, right) =>
+          compare(left.location || {}, right.location || {}, "unitPosition") ||
+          compare(
+            left.location || {},
+            right.location || {},
+            "lessonPosition"
+          ) ||
+          compare(left.location || {}, right.location || {}, "position") ||
+          left.item.id - right.item.id
+      )
+      .map(({ item, location }) => ({
+        ...item,
+        unitId: location?.unitId ?? null,
+        unitName: location?.unitName ?? null,
+        lessonId: location?.lessonId ?? null,
+        lessonName: location?.lessonName ?? null,
+        listType: location?.listType ?? null
+      }));
   }
 
   function getItem(studentId, itemId) {
@@ -429,7 +626,7 @@ export function createVocabStore(db) {
     const params = subject
       ? [studentId, todayKey, subject]
       : [studentId, todayKey];
-    return db
+    const items = db
       .prepare(
         `${ITEM_SELECT}
          WHERE i.student_id = ? AND i.status = 'active'
@@ -439,6 +636,18 @@ export function createVocabStore(db) {
       )
       .all(...params)
       .map(mapItem);
+    if (subject) return filterByTextbook(studentId, subject, items);
+    const attributedBySubject = new Map();
+    return items.filter((item) => {
+      if (!attributedBySubject.has(item.subject)) {
+        attributedBySubject.set(
+          item.subject,
+          attributedItemIds(studentId, item.subject)
+        );
+      }
+      const attributed = attributedBySubject.get(item.subject);
+      return !attributed || attributed.has(item.id);
+    });
   }
 
   function reviewedTodayCount(studentId, todayKey, subject = null) {
@@ -447,16 +656,29 @@ export function createVocabStore(db) {
     const params = subject
       ? [studentId, subject, bounds.start, bounds.end]
       : [studentId, bounds.start, bounds.end];
-    return db
+    const rows = db
       .prepare(
-        `SELECT COUNT(DISTINCT e.item_id) AS count
+        `SELECT DISTINCT i.id, i.subject
          FROM vocab_review_events e
          JOIN vocab_items i ON i.id = e.item_id
          WHERE i.student_id = ?
            ${subjectClause}
            AND e.reviewed_at >= ? AND e.reviewed_at < ?`
       )
-      .get(...params).count;
+      .all(...params);
+    const attributedBySubject = new Map();
+    let count = 0;
+    for (const row of rows) {
+      if (!attributedBySubject.has(row.subject)) {
+        attributedBySubject.set(
+          row.subject,
+          attributedItemIds(studentId, row.subject)
+        );
+      }
+      const attributed = attributedBySubject.get(row.subject);
+      if (!attributed || attributed.has(row.id)) count += 1;
+    }
+    return count;
   }
 
   function listReviewDays({ studentId, sinceDateKey }) {
@@ -617,7 +839,7 @@ export function createVocabStore(db) {
     };
   }
 
-  function occurrenceRows({ subject, unitId, lessonId }) {
+  function occurrenceRows({ subject, unitId, lessonId, textbookId = null }) {
     const chinese = subject === "chinese";
     const table = chinese ? "zh_occurrences" : "en_occurrences";
     const terms = chinese ? "zh_terms" : "en_terms";
@@ -638,6 +860,10 @@ export function createVocabStore(db) {
       params.push(unitId);
     } else {
       return [];
+    }
+    if (textbookId) {
+      filters.push("o.textbook_id = ?");
+      params.push(textbookId);
     }
     return db
       .prepare(
@@ -671,33 +897,31 @@ export function createVocabStore(db) {
     return byTerm ? byTerm.id : null;
   }
 
-  function catalog(subject) {
-    const table = subject === "chinese" ? "zh_occurrences" : "en_occurrences";
-    const textbooks = db
-      .prepare(
-        `SELECT t.id, t.display_name AS name, t.grade, t.semester
-         FROM textbooks t
-         WHERE t.subject = ?
-           AND EXISTS (SELECT 1 FROM ${table} o WHERE o.textbook_id = t.id)
-         ORDER BY t.grade, t.semester, t.id`
-      )
-      .all(subject);
+  function catalog({ studentId, subject }) {
+    const resolved = resolveTextbook(studentId, subject);
+    if (!resolved.textbookId) return { textbooks: [] };
+    const table = occurrenceTable(subject);
+    const textbooks = resolved.textbooks.filter(
+      (textbook) => textbook.id === resolved.textbookId
+    );
     const units = db
       .prepare(
         `SELECT u.id, u.textbook_id, u.title AS name, u.position AS "order"
          FROM textbook_units u
-         WHERE EXISTS (SELECT 1 FROM ${table} o WHERE o.unit_id = u.id)
-         ORDER BY u.textbook_id, u.position, u.id`
+         WHERE u.textbook_id = ?
+           AND EXISTS (SELECT 1 FROM ${table} o WHERE o.unit_id = u.id)
+         ORDER BY u.position, u.id`
       )
-      .all();
+      .all(resolved.textbookId);
     const lessons = db
       .prepare(
         `SELECT l.id, l.unit_id, l.title AS name, l.lesson_no AS lessonNo
          FROM textbook_lessons l
-         WHERE EXISTS (SELECT 1 FROM ${table} o WHERE o.lesson_id = l.id)
-         ORDER BY l.unit_id, l.position, l.id`
+         WHERE l.textbook_id = ?
+           AND EXISTS (SELECT 1 FROM ${table} o WHERE o.lesson_id = l.id)
+         ORDER BY l.position, l.id`
       )
-      .all();
+      .all(resolved.textbookId);
     const lessonsByUnit = new Map();
     for (const lesson of lessons) {
       if (!lessonsByUnit.has(lesson.unit_id)) lessonsByUnit.set(lesson.unit_id, []);
@@ -731,7 +955,13 @@ export function createVocabStore(db) {
   }
 
   function listOccurrences({ studentId, subject, unitId = null, lessonId = null }) {
-    const rows = occurrenceRows({ subject, unitId, lessonId });
+    const resolved = resolveTextbook(studentId, subject);
+    const rows = occurrenceRows({
+      subject,
+      unitId,
+      lessonId,
+      textbookId: resolved.textbookId
+    });
     return {
       items: rows.map((row) => ({
         occurrenceId: row.occurrence_id,
@@ -761,6 +991,8 @@ export function createVocabStore(db) {
     mode,
     unitId = null,
     lessonId = null,
+    scope = null,
+    status = null,
     todayKey,
     englishMode
   }) {
@@ -770,8 +1002,47 @@ export function createVocabStore(db) {
         ? "pinyin_to_hanzi"
         : mode || englishMode || settings.englishMode;
     const items = [];
+    if (scope === "review") {
+      const reviewStatus = status || "active";
+      const resolved = resolveTextbook(studentId, subject);
+      const attribution = resolved.textbookId
+        ? attributionFor(studentId, subject, resolved.textbookId)
+        : null;
+      const reviewItems = listItems({
+        studentId,
+        subject,
+        status: reviewStatus,
+        scope: "textbook"
+      });
+      for (const item of reviewItems) {
+        items.push({
+          itemId: item.id,
+          termId: item.termId,
+          occurrenceId: attribution?.get(item.id)?.occurrenceId ?? null,
+          unitId: item.unitId,
+          lessonId: item.lessonId,
+          listType: item.listType,
+          intervalIndex: item.intervalIndex,
+          dueAt: item.dueAt,
+          prompt: reviewPrompt(item, resolvedMode).prompt,
+          answer: item.term || "",
+          detail:
+            subject === "chinese"
+              ? item.occurrencePinyin || item.pinyin || ""
+              : item.phonetic || "",
+          meaning: item.meaning || ""
+        });
+      }
+      return { subject, mode: resolvedMode, status: reviewStatus, items };
+    }
     if (unitId || lessonId) {
-      const rows = occurrenceRows({ subject, unitId, lessonId });
+      const resolved = resolveTextbook(studentId, subject);
+      const rows = occurrenceRows({
+        subject,
+        unitId,
+        lessonId,
+        textbookId: resolved.textbookId
+      });
       for (const row of rows) {
         const term =
           subject === "chinese"
@@ -840,6 +1111,7 @@ export function createVocabStore(db) {
   return {
     getSettings,
     updateSettings,
+    listTextbooks,
     listItems,
     getItem,
     findOrCreateZhTerm,

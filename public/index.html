@@ -76,13 +76,20 @@
             </svg>
             <span>知识点地图</span>
           </button>
-          <button class="nav-item" data-view="garden">
+          <button class="nav-item" data-view="chinese">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M4 6.5h6.5A2.5 2.5 0 0 1 13 9v10a3 3 0 0 0-3-3H4z" />
               <path d="M20 6.5h-6.5A2.5 2.5 0 0 0 11 9v10a3 3 0 0 1 3-3h6z" />
               <path d="M16.5 9.5c1 .8 1.5 1.7 1.5 2.5s-.5 1.7-1.5 2.5" />
             </svg>
-            <span>字词园地</span>
+            <span>语文</span>
+          </button>
+          <button class="nav-item" data-view="english">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18M12 3c2.6 2.6 2.6 15.4 0 18M12 3c-2.6 2.6-2.6 15.4 0 18" />
+            </svg>
+            <span>英语</span>
           </button>
           <button class="nav-item" data-view="settings">
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -178,7 +185,7 @@
                   data-home-task="chinese"
                   id="home-chinese-action"
                 >
-                  去字词园地
+                  学习新字词
                 </button>
               </article>
               <article class="panel home-task-card">
@@ -192,7 +199,7 @@
                   data-home-task="english"
                   id="home-english-action"
                 >
-                  去字词园地
+                  学习新字词
                 </button>
               </article>
               <article class="panel home-task-card home-task-card-math">
@@ -999,64 +1006,118 @@
           </section>
         </section>
 
-        <section class="view" id="view-garden" data-view-panel="garden">
+        <section class="view" id="view-vocab-module" data-view-panel="chinese english">
           <header class="page-heading garden-heading">
             <div>
-              <h1 id="garden-title" tabindex="-1">字词园地</h1>
-              <p>逐词抄写或语音听写，把课本字词稳稳记住。</p>
+              <h1 id="vocab-module-title" tabindex="-1">语文</h1>
+              <p>学习新字词，复习已学字词。</p>
             </div>
           </header>
 
-          <div class="garden-toolbar">
+          <div
+            class="garden-mode-switch vocab-module-tabs"
+            id="vocab-module-tabs"
+            role="tablist"
+            aria-label="字词学习页签"
+          >
             <button
-              class="garden-select-toggle"
+              class="filter-chip is-active"
               type="button"
-              id="garden-select-toggle"
-              aria-haspopup="dialog"
-              aria-expanded="false"
-              aria-controls="garden-drawer"
+              role="tab"
+              aria-selected="true"
+              data-vocab-module-tab="learn"
             >
-              <span class="garden-select-label">选课</span>
-              <span class="garden-select-context" id="garden-select-context">选择教材与课文</span>
-              <svg class="garden-select-chevron" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" />
-              </svg>
+              学习新字词
             </button>
-            <div class="garden-mode-switch" role="group" aria-label="选择练习模式">
-              <button
-                class="filter-chip is-active"
-                type="button"
-                aria-pressed="true"
-                data-garden-mode="copy"
-              >
-                抄写
-              </button>
-              <button
-                class="filter-chip"
-                type="button"
-                aria-pressed="false"
-                data-garden-mode="dictation"
-              >
-                听写
-              </button>
-            </div>
+            <button
+              class="filter-chip"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-vocab-module-tab="review"
+            >
+              复习已学字词
+            </button>
           </div>
 
           <p class="vocab-note garden-tts-hint" id="garden-tts-hint" hidden></p>
 
-          <div class="garden-practice">
-            <h2 id="garden-workspace-title" class="sr-only">逐词练习</h2>
+          <section id="vocab-learn-panel" class="vocab-learn" aria-label="学习新字词">
+            <div class="vocab-learn-toolbar">
+              <div class="vocab-selectors vocab-learn-selectors">
+                <label class="field">
+                  <span>单元</span>
+                  <select id="vocab-learn-unit"></select>
+                </label>
+                <label class="field">
+                  <span>课</span>
+                  <select id="vocab-learn-lesson">
+                    <option value="">不选课（按单元）</option>
+                  </select>
+                </label>
+              </div>
+              <p class="data-hint" id="vocab-learn-hint">生字、词语与课本拼音</p>
+            </div>
+            <p class="vocab-learn-banner" id="vocab-learn-banner" role="status" hidden></p>
+            <div class="garden-actions vocab-learn-pager">
+              <button class="secondary-button" type="button" id="vocab-learn-prev">
+                上一课
+              </button>
+              <button class="secondary-button" type="button" id="vocab-learn-next">
+                下一课
+              </button>
+              <button class="secondary-button" type="button" id="vocab-learn-prev-unit">
+                上一单元
+              </button>
+              <button class="secondary-button" type="button" id="vocab-learn-next-unit">
+                下一单元
+              </button>
+            </div>
+            <p class="garden-empty" id="vocab-learn-empty" hidden></p>
+            <div id="vocab-learn-lessons" class="vocab-learn-lessons" hidden></div>
+            <div id="vocab-learn-cards" class="vocab-learn-cards"></div>
+          </section>
 
-            <div id="garden-copy" class="garden-copy">
-              <div class="garden-progress" id="garden-copy-progress-row" hidden>
-                <span id="garden-copy-progress">第 0 / 0 个</span>
+          <section id="vocab-review-panel" class="vocab-review" aria-label="复习已学字词" hidden>
+            <div class="vocab-review-toolbar">
+              <div class="filter-group" role="group" aria-label="选择掌握状态">
+                <button
+                  class="filter-chip is-active"
+                  type="button"
+                  aria-pressed="true"
+                  data-vocab-review-status="active"
+                >
+                  未掌握 <span id="vocab-review-active-count">0</span>
+                </button>
+                <button
+                  class="filter-chip"
+                  type="button"
+                  aria-pressed="false"
+                  data-vocab-review-status="mastered"
+                >
+                  已掌握 <span id="vocab-review-mastered-count">0</span>
+                </button>
+              </div>
+              <button class="primary-button" type="button" id="vocab-review-start" disabled>
+                开始复习
+              </button>
+            </div>
+            <p class="vocab-note" id="vocab-review-note">正在加载复习清单…</p>
+            <div id="vocab-review-groups" class="vocab-review-groups"></div>
+          </section>
+
+          <div id="garden-dictation" class="garden-dictation garden-practice" hidden>
+            <h2 id="vocab-dictation-title" class="sr-only">逐词提示，结束后勾选</h2>
+            <span class="sr-only" id="vocab-dictation-mode">未开始</span>
+            <div id="vocab-dictation-run" class="garden-dictation-run" hidden>
+              <div class="garden-progress">
+                <span id="vocab-dictation-progress"></span>
                 <div class="progress-track garden-progress-track">
-                  <i id="garden-copy-progressbar"></i>
+                  <i id="vocab-dictation-progressbar"></i>
                 </div>
               </div>
-              <p id="garden-copy-empty" class="garden-empty" hidden></p>
-              <article id="garden-copy-card" class="garden-card" hidden>
-                <button class="garden-card-speak" type="button" id="garden-copy-speak">
+              <article class="garden-card garden-dictation-card">
+                <button class="garden-card-speak" type="button" id="vocab-dictation-speak">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path
                       d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12z"
@@ -1066,143 +1127,39 @@
                   <span>重播朗读</span>
                 </button>
                 <div class="garden-card-content">
-                  <p class="garden-card-word" id="garden-copy-word"></p>
-                  <p class="garden-card-phonetic" id="garden-copy-phonetic" hidden></p>
-                  <p class="garden-card-meaning" id="garden-copy-meaning" hidden></p>
+                  <p class="garden-dictation-prompt" id="vocab-dictation-prompt"></p>
+                  <p class="vocab-note" id="vocab-dictation-sub"></p>
                 </div>
               </article>
-              <div class="garden-actions garden-copy-actions">
-                <button class="secondary-button" type="button" id="garden-copy-prev">
+              <div class="garden-actions">
+                <button class="secondary-button" type="button" id="vocab-dictation-prev">
                   上一词
                 </button>
-                <button class="secondary-button" type="button" id="garden-copy-next">
+                <button class="secondary-button" type="button" id="vocab-dictation-next">
                   下一词
+                </button>
+                <button class="primary-button" type="button" id="vocab-dictation-finish">
+                  结束并批改
                 </button>
               </div>
             </div>
-
-            <div id="garden-dictation" class="garden-dictation" hidden>
-              <h2 id="vocab-dictation-title" class="sr-only">逐词提示，结束后勾选</h2>
-              <span class="sr-only" id="vocab-dictation-mode">未开始</span>
-              <div id="vocab-dictation-setup" class="garden-dictation-setup">
-                <div class="garden-source-row">
-                  <span class="garden-source-label">来源</span>
-                  <div class="garden-source-options" role="group" aria-label="听写来源">
-                    <button
-                      class="garden-source-button is-active"
-                      type="button"
-                      id="vocab-dictation-current"
-                      data-garden-source="current"
-                      aria-pressed="true"
-                      disabled
-                    >
-                      当前课文
-                    </button>
-                    <button
-                      class="garden-source-button"
-                      type="button"
-                      id="vocab-dictation-today"
-                      data-garden-source="today"
-                      aria-pressed="false"
-                      disabled
-                    >
-                      今日清单
-                    </button>
-                  </div>
-                  <button
-                    class="primary-button garden-start-button"
-                    type="button"
-                    id="vocab-dictation-start"
-                    disabled
-                  >
-                    开始听写
-                  </button>
-                </div>
-                <p id="vocab-dictation-type-hint" class="garden-dictation-hint" hidden></p>
+            <div id="vocab-grading" class="vocab-grading garden-grading" hidden>
+              <p class="vocab-note" id="vocab-grading-note">
+                逐词勾选 ✓ 或 ✗。未入册词勾 ✗ 后会在提交时自动加入复习并排到次日；勾 ✓
+                不入册也不记录。
+              </p>
+              <div id="vocab-grading-list" class="vocab-grading-list"></div>
+              <div class="garden-actions garden-grading-actions">
+                <button class="secondary-button" type="button" id="vocab-grade-all-correct">
+                  一键全对
+                </button>
+                <button class="primary-button" type="button" id="vocab-grade-submit">
+                  提交结果
+                </button>
               </div>
-              <div id="vocab-dictation-run" class="garden-dictation-run" hidden>
-                <div class="garden-progress">
-                  <span id="vocab-dictation-progress"></span>
-                  <div class="progress-track garden-progress-track">
-                    <i id="vocab-dictation-progressbar"></i>
-                  </div>
-                </div>
-                <article class="garden-card garden-dictation-card">
-                  <button class="garden-card-speak" type="button" id="vocab-dictation-speak">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12z"
-                        fill="currentColor"
-                      />
-                    </svg>
-                    <span>重播朗读</span>
-                  </button>
-                  <div class="garden-card-content">
-                    <p class="garden-dictation-prompt" id="vocab-dictation-prompt"></p>
-                    <p class="vocab-note" id="vocab-dictation-sub"></p>
-                  </div>
-                </article>
-                <div class="garden-actions">
-                  <button class="secondary-button" type="button" id="vocab-dictation-prev">
-                    上一词
-                  </button>
-                  <button class="secondary-button" type="button" id="vocab-dictation-next">
-                    下一词
-                  </button>
-                  <button class="primary-button" type="button" id="vocab-dictation-finish">
-                    结束并批改
-                  </button>
-                </div>
-              </div>
-              <div id="vocab-grading" class="vocab-grading garden-grading" hidden>
-                <p class="vocab-note">
-                  逐词勾选 ✓ 或 ✗。未入册词勾 ✗ 后会在提交时自动加入复习并排到次日；勾 ✓
-                  不入册也不记录。
-                </p>
-                <div id="vocab-grading-list" class="vocab-grading-list"></div>
-                <div class="garden-actions garden-grading-actions">
-                  <button class="secondary-button" type="button" id="vocab-grade-all-correct">
-                    一键全对
-                  </button>
-                  <button class="primary-button" type="button" id="vocab-grade-submit">
-                    提交结果
-                  </button>
-                </div>
-              </div>
-              <div id="vocab-dictation-result" class="vocab-dictation-result" hidden></div>
             </div>
+            <div id="vocab-dictation-result" class="vocab-dictation-result" hidden></div>
           </div>
-
-          <section class="panel vocab-panel garden-today" aria-labelledby="vocab-today-title">
-            <div class="panel-heading">
-              <div>
-                <span class="section-kicker">今日复习</span>
-                <h2 id="vocab-today-title">今天到期的字词</h2>
-              </div>
-              <span class="tag" id="vocab-today-date">今天</span>
-            </div>
-            <div class="vocab-stats">
-              <div class="vocab-stat">
-                <span>到期</span>
-                <strong id="vocab-today-due">0</strong>
-              </div>
-              <div class="vocab-stat">
-                <span>顺延</span>
-                <strong id="vocab-today-deferred">0</strong>
-              </div>
-              <div class="vocab-stat">
-                <span>已复习</span>
-                <strong id="vocab-today-reviewed">0</strong>
-              </div>
-            </div>
-            <p class="vocab-note" id="vocab-today-note">加载中…</p>
-            <div id="vocab-today-groups" class="vocab-today-groups"></div>
-            <div class="vocab-actions">
-              <button class="secondary-button" type="button" id="vocab-today-refresh">
-                刷新
-              </button>
-            </div>
-          </section>
         </section>
 
         <section class="view" id="view-settings" data-view-panel="settings">
@@ -1330,6 +1287,25 @@
                   切换教材会影响当前错题的教材与知识点映射，但会保留题目、答案、附件、作答历史、掌握证据和复习到期时间。切换前必须先预演并确认影响。
                 </p>
                 <div id="settings-textbook-list" class="settings-textbook-list"></div>
+
+                <div class="vocab-textbook-settings" id="settings-vocab-textbooks">
+                  <h3 class="vocab-textbook-title">语文 / 英语教材</h3>
+                  <p class="curriculum-note">
+                    语文与英语的字词目录、复习队列与墨水屏字词帧都只使用这里选择的教材。未选择时自动使用该学科第一本有字词的教材。
+                  </p>
+                  <form class="vocab-settings-form" id="vocab-textbook-form">
+                    <label class="field">
+                      <span>语文教材</span>
+                      <select id="settings-chinese-textbook"></select>
+                    </label>
+                    <label class="field">
+                      <span>英语教材</span>
+                      <select id="settings-english-textbook"></select>
+                    </label>
+                    <button class="primary-button" type="submit">保存字词教材</button>
+                  </form>
+                  <p class="vocab-note" id="settings-vocab-textbooks-status">加载中…</p>
+                </div>
               </section>
 
               <section class="panel curriculum-history settings-section" id="curriculum-history" hidden>
@@ -1361,40 +1337,12 @@
                   <div class="panel-heading">
                     <div>
                       <span class="section-kicker">字词库</span>
-                      <h2 id="vocab-library-title">按册 → 单元 → 课选词</h2>
+                      <h2 id="vocab-library-title">按单元 → 课选词</h2>
                     </div>
                     <span class="tag" id="vocab-library-count">0 条</span>
                   </div>
-                  <div class="toolbar vocab-toolbar">
-                    <div class="filter-group vocab-subject-tabs" role="tablist" aria-label="选择学科">
-                      <button
-                        class="filter-chip is-active"
-                        type="button"
-                        role="tab"
-                        aria-selected="true"
-                        data-vocab-subject="chinese"
-                      >
-                        语文
-                      </button>
-                      <button
-                        class="filter-chip"
-                        type="button"
-                        role="tab"
-                        aria-selected="false"
-                        data-vocab-subject="english"
-                      >
-                        英语
-                      </button>
-                    </div>
-                    <p class="data-hint" id="vocab-subject-hint" data-vocab-subject-hint>
-                      生字、词语与课本拼音
-                    </p>
-                  </div>
+                  <p class="vocab-note" id="vocab-library-textbook">当前教材：加载中…</p>
                   <div class="vocab-selectors">
-                    <label class="field">
-                      <span>册</span>
-                      <select id="vocab-book-select"></select>
-                    </label>
                     <label class="field">
                       <span>单元</span>
                       <select id="vocab-unit-select"></select>
@@ -1464,80 +1412,6 @@
         </section>
       </main>
     </div>
-
-    <div class="garden-drawer-overlay" id="garden-drawer-overlay" aria-hidden="true"></div>
-    <aside
-      class="garden-drawer"
-      id="garden-drawer"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="garden-setup-title"
-      aria-hidden="true"
-      inert
-    >
-      <div class="garden-drawer-head">
-        <span class="section-kicker">选课</span>
-        <h2 id="garden-setup-title">选择教材与课文</h2>
-      </div>
-      <div class="garden-drawer-body">
-        <div class="filter-group vocab-subject-tabs" role="tablist" aria-label="选择学科">
-          <button
-            class="filter-chip is-active"
-            type="button"
-            role="tab"
-            aria-selected="true"
-            data-vocab-subject="chinese"
-          >
-            语文
-          </button>
-          <button
-            class="filter-chip"
-            type="button"
-            role="tab"
-            aria-selected="false"
-            data-vocab-subject="english"
-          >
-            英语
-          </button>
-        </div>
-        <p class="data-hint" id="garden-subject-hint" data-vocab-subject-hint>
-          生字、词语与课本拼音
-        </p>
-        <div class="garden-type-row">
-          <span class="garden-type-label">类型</span>
-          <div
-            class="filter-group garden-type-tabs"
-            id="garden-type-tabs"
-            role="group"
-            aria-label="选择类型"
-          ></div>
-        </div>
-        <div class="vocab-selectors garden-drawer-selectors">
-          <label class="field garden-book-field">
-            <span>册</span>
-            <select id="garden-book-select"></select>
-          </label>
-          <div class="garden-drawer-pair">
-            <label class="field">
-              <span>单元</span>
-              <select id="garden-unit-select"></select>
-            </label>
-            <label class="field">
-              <span>课</span>
-              <select id="garden-lesson-select">
-                <option value="">整个单元</option>
-              </select>
-            </label>
-          </div>
-        </div>
-        <p class="garden-drawer-note" id="garden-mode-hint">
-          听写遵循系统设置中的英语方向；未入册错词提交时自动加入复习。
-        </p>
-      </div>
-      <div class="garden-drawer-foot">
-        <button class="primary-button" type="button" id="garden-drawer-done">完成</button>
-      </div>
-    </aside>
 
     <dialog
       id="curriculum-dialog"
