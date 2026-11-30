@@ -494,6 +494,7 @@ const textbookSchema = {
     edition: { type: "string" },
     grade: { type: "integer" },
     semester: { type: "string", enum: ["upper", "lower", "full"] },
+    subject: { type: "string", enum: ["math", "chinese", "english"] },
     displayName: { type: "string" },
     selectable: { type: "boolean" },
     reviewStatus: { type: "string" },
