@@ -23,16 +23,10 @@ export function shiftDateKey(dateKey, deltaDays) {
   return date.toISOString().slice(0, 10);
 }
 
-export function computeStreak({ todayKey, activeDays }) {
-  const active = activeDays instanceof Set ? activeDays : new Set(activeDays);
-  const todayActive = active.has(todayKey);
-  let cursor = todayActive ? todayKey : shiftDateKey(todayKey, -1);
-  let days = 0;
-  while (active.has(cursor)) {
-    days += 1;
-    cursor = shiftDateKey(cursor, -1);
-  }
-  return { days, todayActive };
+export function computeTotalDays({ activeDays }) {
+  const active =
+    activeDays instanceof Set ? activeDays : new Set(activeDays || []);
+  return active.size;
 }
 
 export function buildWeek({ todayKey, mathDays, vocabDays }) {
@@ -69,7 +63,7 @@ export function buildHomeSummary({
   return {
     date: todayKey,
     quote,
-    streak: computeStreak({ todayKey, activeDays }),
+    totalDays: computeTotalDays({ activeDays }),
     week: buildWeek({ todayKey, mathDays: math, vocabDays: vocab }),
     tasks
   };

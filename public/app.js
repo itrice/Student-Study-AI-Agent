@@ -2590,11 +2590,11 @@ async function loadHomeSummary() {
   renderHomeSummary();
 }
 
-function homeStreakCopy(days) {
+function homeTotalDaysCopy(days) {
   if (days <= 0) return "今天开始，就是最好的开始";
-  if (days <= 2) return `连续 ${days} 天，保持住`;
-  if (days <= 6) return `连续 ${days} 天，越来越稳`;
-  return `连续 ${days} 天，了不起！`;
+  if (days <= 2) return `已学习 ${days} 天，保持住`;
+  if (days <= 6) return `已学习 ${days} 天，越来越稳`;
+  return `已学习 ${days} 天，了不起！`;
 }
 
 function homeTodayEntry(home) {
@@ -2704,13 +2704,13 @@ function renderHomeSummary() {
   $("#home-greeting").textContent = homeGreetingText();
   $("#home-quote").textContent =
     home?.quote || "今天的句子暂时没有取到，先完成一个小任务吧。";
-  $("#home-streak-badge").textContent = `已连续学习 ${
-    home ? home.streak.days : "--"
+  $("#home-streak-badge").textContent = `总计学习 ${
+    home ? home.totalDays : "--"
   } 天`;
   renderHomeTasks(home);
-  $("#home-streak-days").textContent = home ? String(home.streak.days) : "--";
+  $("#home-streak-days").textContent = home ? String(home.totalDays) : "--";
   $("#home-streak-copy").textContent = home
-    ? homeStreakCopy(home.streak.days)
+    ? homeTotalDaysCopy(home.totalDays)
     : "坚持记录暂时没有取到。";
   $("#home-streak-note").textContent = homeStreakNote(home);
   renderHomeWeek(home);

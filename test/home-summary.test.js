@@ -8,7 +8,7 @@ import { shanghaiDateKey } from "../src/feedback-calendar.js";
 import {
   buildHomeSummary,
   buildWeek,
-  computeStreak,
+  computeTotalDays,
   shiftDateKey
 } from "../src/home-summary.js";
 import {
@@ -16,55 +16,39 @@ import {
   stopServer
 } from "./helpers/http-fixture.js";
 
-test("连续天数按今天是否活跃向前回溯", () => {
-  assert.deepEqual(
-    computeStreak({ todayKey: "2026-11-29", activeDays: [] }),
-    { days: 0, todayActive: false }
-  );
-  assert.deepEqual(
-    computeStreak({
-      todayKey: "2026-11-29",
+test("累计学习天数按去重后的学习日计数", () => {
+  assert.equal(computeTotalDays({ activeDays: [] }), 0);
+  assert.equal(
+    computeTotalDays({
       activeDays: ["2026-11-25", "2026-11-26"]
     }),
-    { days: 0, todayActive: false }
+    2
   );
-  assert.deepEqual(
-    computeStreak({
-      todayKey: "2026-11-29",
-      activeDays: ["2026-11-27", "2026-11-28"]
+  assert.equal(
+    computeTotalDays({
+      activeDays: new Set([
+        "2026-11-27",
+        "2026-11-28",
+        "2026-11-28",
+        "2026-11-29"
+      ])
     }),
-    { days: 2, todayActive: false }
-  );
-  assert.deepEqual(
-    computeStreak({
-      todayKey: "2026-11-29",
-      activeDays: ["2026-11-27", "2026-11-28", "2026-11-29"]
-    }),
-    { days: 3, todayActive: true }
-  );
-  assert.deepEqual(
-    computeStreak({
-      todayKey: "2026-11-29",
-      activeDays: ["2026-11-27", "2026-11-29"]
-    }),
-    { days: 1, todayActive: true }
+    3
   );
 });
 
-test("连续天数可跨月、跨年回溯", () => {
-  assert.deepEqual(
-    computeStreak({
-      todayKey: "2026-12-02",
+test("累计学习天数可跨月、跨年，日期工具处理边界", () => {
+  assert.equal(
+    computeTotalDays({
       activeDays: ["2026-11-30", "2026-12-01", "2026-12-02"]
     }),
-    { days: 3, todayActive: true }
+    3
   );
-  assert.deepEqual(
-    computeStreak({
-      todayKey: "2027-01-01",
+  assert.equal(
+    computeTotalDays({
       activeDays: ["2026-12-30", "2026-12-31", "2027-01-01"]
     }),
-    { days: 3, todayActive: true }
+    3
   );
   assert.equal(shiftDateKey("2026-03-01", -1), "2026-02-28");
   assert.equal(shiftDateKey("2026-12-31", 1), "2027-01-01");
@@ -126,7 +110,7 @@ test("首页摘要合并数学与字词的学习日", () => {
   });
   assert.equal(summary.date, "2026-11-29");
   assert.equal(summary.quote, "每天进步一点点");
-  assert.deepEqual(summary.streak, { days: 2, todayActive: true });
+  assert.equal(summary.totalDays, 3);
   assert.equal(summary.week.length, 7);
   assert.equal(summary.tasks.math.total, 4);
 });
@@ -183,7 +167,7 @@ async function api(server, pathname, { method = "GET", body } = {}) {
 }
 
 test(
-  "/api/home/summary 返回日期、每日一句、连续天数、近 7 天与三科任务",
+  "/api/home/summary 返回日期、每日一句、累计天数、近 7 天与三科任务",
   { timeout: 30_000 },
   async () => {
     const directory = fs.mkdtempSync(
@@ -212,19 +196,14 @@ test(
       assert.deepEqual(Object.keys(summary.data).sort(), [
         "date",
         "quote",
-        "streak",
         "tasks",
+        "totalDays",
         "week"
       ]);
       assert.equal(summary.data.date, shanghaiDateKey());
       assert.equal(typeof summary.data.quote, "string");
       assert.ok(summary.data.quote.length > 0);
-      assert.deepEqual(Object.keys(summary.data.streak).sort(), [
-        "days",
-        "todayActive"
-      ]);
-      assert.equal(summary.data.streak.todayActive, true);
-      assert.equal(summary.data.streak.days, 1);
+      assert.equal(summary.data.totalDays, 1);
 
       assert.equal(summary.data.week.length, 7);
       assert.equal(summary.data.week.at(-1).date, summary.data.date);
