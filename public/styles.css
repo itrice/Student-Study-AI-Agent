@@ -7452,6 +7452,14 @@ body.garden-drawer-open {
   min-height: 44px;
 }
 
+#vocab-review-start:disabled {
+  color: var(--ink-soft);
+  background: var(--line);
+  box-shadow: none;
+  opacity: 1;
+  cursor: not-allowed;
+}
+
 .vocab-review-groups {
   display: flex;
   flex-direction: column;
