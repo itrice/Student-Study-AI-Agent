@@ -6,13 +6,14 @@
 > 3. 语文分「学习新字词」「复习已学字词」：
 >    - 学习新字词：可选单元和课程，直接展示所选课程的字和词（分开）；选了课则上一课/下一课，没选课则上一单元/下一单元；记住上次选择；跨单元自动跳转并提示；到头禁用。
 >    - 复习已学：分未掌握/已掌握，可查看全部字词（按单元/课分类、字词分开）；开始复习进入听写模式，不限数量、可随时提交。
+> 4. 英语模块改为「单词训练营」：选择词书并设置完成天数，系统推荐计划并动态分配每日新词；到期听写与复习继续使用现有间隔排期。
 >
 > 本文档为实现契约。开发严格按本文档执行，不超出范围。
 
 ## 0. 现状与目标
 
 - 现状：字词园地（`view=garden`）内以学科 tab 同时承载语文/英语；册/单元/课选择只存内存；教材目录 `GET /api/vocab/catalog?subject=` 返回该学科全部教材；今日听写按艾宾浩斯到期队列 + 每日上限；掌握状态 active/mastered。
-- 目标：单科单模块（语文、英语各自独立入口）；教材在系统配置统一选择，全站字词读写只看所选教材；新增「学习新字词」「复习已学字词」两条主流程。
+- 目标：单科单模块（语文、英语各自独立入口）；教材在系统配置统一选择，全站字词读写只看所选教材；语文保留「学习新字词」「复习已学字词」，英语以「单词训练营」按词书安排每日新词和到期复习。
 
 ## 1. 教材选择（系统配置-教材管理）
 
@@ -61,11 +62,14 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 - 侧栏移除「字词园地」，新增「语文」「英语」两个独立入口（view：`chinese`、`english`，hash `#chinese`/`#english`）。
 - 两个模块共用实现、按 subject 参数化，但视觉与路由完全独立；模块内不再有学科 tab。
 - 每个模块顶部为两个页签：**学习新字词**（缺省）/ **复习已学字词**。
+- 英语入口显示为「单词训练营」，可在模块顶部切换词书；词书选择同步保存到 `vocab_settings.english_textbook_id`。
+- 切换英语词书后弹出完成天数设置；每本词书单独保存开始日期与计划天数。推荐天数按「尚未复习的新词数 ÷ 每日复习上限」向上取整，每日新词数按「尚未复习的新词数 ÷ 剩余天数」向上取整并按词书顺序分配。
+- 英语新词包含尚未建立复习记录的词条，以及尚未完成首次听写的词条。新词听写时按需创建复习条目；提交的听写结果进入现有间隔复习。当天到期复习沿用每日上限，不与新词数共用截断。
 - 首页任务卡：语文卡 → 语文模块、英语卡 → 英语模块；`due>0` 时沿用现行为直接进入该科今日听写，`due=0` 时进入对应模块的「学习新字词」。
 - 系统配置提供「语文字词」与「英语单词」两个独立管理入口（`#settings/vocab-chinese` / `#settings/vocab-english`），旧 `#settings/vocab-library` 兼容跳转到语文字词；两者共用同一面板但科目隔离（2026-11-30 按用户反馈调整）：
-  - 入口卡片分别显示该科当前教材；子页只列出当前科目的有词教材，不再把语文/英语混在一个下拉里。
-  - 只需选教材，不再选单元/课程：选中后展示该教材全册词条，按单元→课顺序排列，行内依次显示单元·课·拼音/音标·释义；选择按科目分别存 localStorage（`vocab-library:textbook:chinese` / `vocab-library:textbook:english`），旧键 `vocab-library:textbook` 仅作兼容读取。
-  - 批量粘贴录入必须选「放入单元」（occurrence 要求单元归属），导入后刷新全册列表。
+  - 入口卡片分别显示该科当前学习源（教材或独立词书）；子页只列出当前科目，不再把语文/英语混在一个下拉里。
+  - 只需选教材/词书，不再选单元/课程：选中后展示全册词条，教材按单元→课顺序排列并显示单元·课·拼音/音标·释义；英语页下拉按「教材」「独立词书」分组，独立词书不显示内部「全书」单元，也不要求选择放入单元。选择按科目分别存 localStorage（`vocab-library:textbook:chinese` / `vocab-library:textbook:english`），旧键 `vocab-library:textbook` 仅作兼容读取。
+  - 批量录入：语文与英语教材需选「放入单元」；英语独立词书直接导入，无需单元（2026-11-30 按用户反馈调整）。
 - 复习设置（每日上限/英语听写方向）从字词库子页移到系统配置主页独立面板（2026-11-30 按用户反馈调整）。
 - 字词库词条行操作（2026-11-30 按用户反馈调整）：不再提供「加入复习」，改为「修改」「删除」，均需二次确认（修改走编辑对话框并确认保存，删除弹确认框）。修改调用 `PATCH /api/vocab/occurrences/{id}`（word/pinyin 或 phonetic/meaning/listType；语文拼音同时更新主拼音）；删除调用 `DELETE /api/vocab/occurrences/{id}?subject=`，仅删本册挂载，词条在全部教材均无挂载时一并删除主词条与其复习条目。入册词条额外保留状态标签与「归档」。
 - 今日听写（到期队列、每日上限、勾选批改、自动入册）语义不变，入口为首页任务卡。
@@ -126,7 +130,8 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 3. 语文、英语为两个独立入口；各自只有「学习新字词/复习已学字词」两个页签，无学科 tab。
 4. 学习新字词：选单元/课展示字/词分区；上一课/下一课跨单元提示与边界禁用正确；未选课时上一单元/下一单元；刷新后恢复上次选择。
 5. 复习已学：未掌握/已掌握数量与分组正确（单元→课→字/词）；开始复习覆盖当前分类全部内容、无上限截断、可到最后一条、随时提交；提交后状态与计数即时更新。
-6. 全量测试全绿（现 301 + 新增），OpenAPI 与文档同步。
+6. 英语训练营可切换词书、保存每本词书完成天数；推荐天数按每日复习上限计算，今日新词按剩余新词/计划天数动态分配；听写完成后进入间隔复习。
+7. 全量测试全绿（现 301 + 新增），OpenAPI 与文档同步。
 
 ## 7. 测试要点（至少覆盖）
 
@@ -144,7 +149,7 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 3. 单元模式直接展示全单元字词（同课模式分区），不再提供课次列表；跨单元翻页提示用顶部提示条（3 秒自动消失）。
 4. 复习听写的提交上限沿用 200 条/请求，前端分批。
 5. 原独立「抄写」模式不再保留（学习新字词即卡片浏览+朗读）；如后续需要再单列需求。
-6. 英语模块与语文同构（学习新字词：单词/短语；复习已学：未掌握/已掌握）。
+6. 英语训练营与语文学习页不再完全同构；英语以词书计划安排新词，复习页仍按未掌握/已掌握查看。
 
 ## 9. 英语词书自建与表格导入（migration 19，2026-11-30）
 
@@ -153,13 +158,15 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 - `en_terms` 增加主词条级 `example_en`、`example_zh`。
 - `en_occurrences` 增加本册字段：`meaning_zh`、`phonetic_in_book`、`pos_in_book`、`example_en_in_book`、`example_zh_in_book`。
 - 展示优先级：英语教材内 `occurrence` 字段优先，空值回退主词条；不覆盖主释义，除非显式“设为主释义”。
-- 自建词书写入 `textbooks` 时 `subject='english'`、`source_key` 以 `vocab-wordbook:` 开头，并默认创建 `unit_no=1`、标题“全书”的单元。教材列表会包含尚无单词的自建词书。
+- 自建词书写入 `textbooks` 时 `subject='english'`、`source_key` 以 `vocab-wordbook:` 开头，并默认创建 `unit_no=1`、标题“全书”的内部容器。教材列表通过 `kind` 区分 `textbook` 与 `wordbook`，独立词书可无年级/学期，且会与尚无单词的词书一起出现在英语单词页。
 
 ### 9.2 接口
 
 - `POST /api/vocab/textbooks`
-  - body：`{ name, grade, semester, subject? }`；本期 `subject` 只允许 `english`。
-  - 返回：`{ id, name, subject, grade, semester, unitId, unitName }`。
+  - body：`{ name, grade?, semester?, subject? }`；本期 `subject` 只允许 `english`，年级/学期可省略。
+  - 返回：`{ id, name, kind:"wordbook", subject, grade, semester, unitId, unitName }`；未提供年级/学期时返回 `null`。
+- `GET /api/vocab/textbooks?subject=`
+  - 返回该科教材与独立词书；每项含 `kind: "textbook" | "wordbook"`，独立词书未填写年级/学期时为 `null`。
 - `POST /api/vocab/textbooks/{id}/import`
   - body：`{ text, unitId?, listType? }`。
   - 支持 Markdown / TSV / CSV；表头：`单词`、`音标`、`中文含义`、`英文例句`、`例句中文`、`词性`。额外列忽略；`词性` 原文保存不拆分。
@@ -168,7 +175,7 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
   - 新词首次导入写入主释义；已有词再次导入只写本册 occurrence 释义。导入成功后同时为当前学生建立/复用复习条目。
 - `GET /api/vocab/occurrences?textbookId=&page=&pageSize=&query=`
   - 默认 `page=1`、`pageSize=20`，上限 100；`query` 同时匹配单词与中文含义（英语优先本册释义）。
-  - 返回在原有字段上增加 `page/pageSize/total/units`；`units` 为该教材全部单元，包含尚无单词的“全书”。
+  - 返回在原有字段上增加 `page/pageSize/total/units`；教材的 `units` 为该教材全部单元；独立词书的 `units` 仅含内部“全书”容器，UI 不展示。
 - `PATCH /api/vocab/occurrences/{id}`
   - 英语 `meaning/phonetic/pos/exampleEn/exampleZh` 默认只改本册 occurrence。
   - `promoteMainMeaning: true` 时才把本册释义写回主词条；不传或 false 不触碰主释义。
@@ -179,3 +186,11 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 - 响应对旧调用方为增补字段；`textbookId` 查询改为默认 20 条/页。
 - 本期只做英语词书自建与单表导入；不做多学生切换、云端同步、自动音标/例句生成。
 - 失败行通过 SQLite savepoint 回滚，不会留下半行词条或空壳 occurrence。
+
+## 10. 英语单词训练营（migration 20）
+
+- 训练营内选择英语教材或词书，选择同步写入现有英语教材设置；切换词书时弹出计划设置。
+- 每本词书按学生保存 `started_on` 与 `duration_days`。推荐完成天数为 `ceil(未复习词条数 / dailyLimit)`，`dailyLimit` 继续控制每日到期复习队列。
+- 每日新词数为 `ceil((当前未复习词条数 + 今日已完成首次听写数) / 剩余计划天数) - 今日已完成首次听写数`，词条按词书中的单元、课、词条顺序排列；同一词书重复单词按一个词计算。这样当天完成计划批次后，不会因刷新页面继续下发额外新词。
+- “未复习新词”包括尚无复习条目的词，以及 `last_reviewed_at` 为空且状态为 active 的词。新词听写按需创建复习条目，已提交的结果沿用现有间隔排期；未提交的词保留在新词计划中。
+- `GET /api/vocab/training-plan?textbookId=` 读取计划、今日新词及到期复习计数；`PUT /api/vocab/training-plan` 更新完成天数。`GET /api/vocab/dictation?subject=english&scope=new` 返回今日新词听写队列。

@@ -183,12 +183,12 @@ function sendRedirect(response, location) {
   response.end(`Redirecting to ${location}\n`);
 }
 
-async function readJson(request) {
+async function readJson(request, maxBytes = 1_000_000) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 1_000_000) {
+    if (size > maxBytes) {
       throw new HttpError(413, "请求内容过大");
     }
     chunks.push(chunk);
@@ -384,7 +384,7 @@ function parseEinkVocabView(value) {
 }
 
 const VOCAB_SUBJECTS = new Set(["chinese", "english"]);
-const VOCAB_ITEM_STATUSES = new Set(["active", "mastered"]);
+const VOCAB_ITEM_STATUSES = new Set(["active", "mastered", "unknown"]);
 const VOCAB_ENGLISH_MODES = new Set(["zh_to_en", "en_to_zh"]);
 const VOCAB_LIST_TYPES = {
   chinese: new Set(["会认", "会写", "词语"]),
@@ -408,7 +408,7 @@ function parseVocabSubject(value) {
 function parseVocabStatus(value) {
   const status = String(value ?? "").trim();
   if (!VOCAB_ITEM_STATUSES.has(status)) {
-    throw new HttpError(400, "status 只能是 active 或 mastered");
+    throw new HttpError(400, "status 只能是 active、mastered 或 unknown");
   }
   return status;
 }
@@ -462,6 +462,14 @@ function parseVocabDailyLimit(value) {
   return limit;
 }
 
+function parseVocabTrainingDuration(value) {
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    throw new HttpError(400, "背诵天数必须是 1～3650 的整数");
+  }
+  return days;
+}
+
 function parseVocabPageNumber(value) {
   const page = value === null || value === undefined || value === ""
     ? 1
@@ -498,12 +506,22 @@ function parseVocabGrade(value) {
   return grade;
 }
 
+function parseVocabOptionalGrade(value) {
+  if (value === undefined || value === null || value === "") return null;
+  return parseVocabGrade(value);
+}
+
 function parseVocabSemester(value) {
   const semester = String(value ?? "").trim();
   if (!["full", "upper", "lower"].includes(semester)) {
     throw new HttpError(400, "学期只能是 full、upper 或 lower");
   }
   return semester;
+}
+
+function parseVocabOptionalSemester(value) {
+  if (value === undefined || value === null || value === "") return null;
+  return parseVocabSemester(value);
 }
 
 function parseVocabPastedText(subject, text) {
@@ -2336,8 +2354,8 @@ async function handleApi(request, response, url) {
     }
     const wordbook = vocabStore.createEnglishWordbook({
       name: requireText(body.name, "词书名称", 80),
-      grade: parseVocabGrade(body.grade),
-      semester: parseVocabSemester(body.semester)
+      grade: parseVocabOptionalGrade(body.grade),
+      semester: parseVocabOptionalSemester(body.semester)
     });
     return sendJson(response, 201, wordbook);
   }
@@ -2346,13 +2364,13 @@ async function handleApi(request, response, url) {
     /^\/api\/vocab\/textbooks\/(\d+)\/import$/
   );
   if (vocabTextbookImportMatch && request.method === "POST") {
-    const body = await readJson(request);
+    const body = await readJson(request, 10_000_000);
     const textbookId = parseVocabItemId(
       vocabTextbookImportMatch[1],
       "词书编号"
     );
     const book = vocabStore.requireTextbook("english", textbookId);
-    const text = requireText(body.text, "导入表格", 100000);
+    const text = requireText(body.text, "导入表格", 8_000_000);
     let rows;
     try {
       rows = parseVocabTable(text);
@@ -2362,8 +2380,8 @@ async function handleApi(request, response, url) {
     if (!rows.length) {
       throw new HttpError(400, "表格没有可导入的数据行");
     }
-    if (rows.length > 2000) {
-      throw new HttpError(400, "单次最多导入 2000 行");
+    if (rows.length > 10000) {
+      throw new HttpError(400, "单次最多导入 10000 行");
     }
     let unit;
     if (body.unitId !== undefined && body.unitId !== null && body.unitId !== "") {
@@ -2686,17 +2704,54 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, vocabStore.updateSettings(studentId, patch));
   }
 
+  if (
+    request.method === "GET" &&
+    url.pathname === "/api/vocab/training-plan"
+  ) {
+    const textbookId = parseVocabItemId(
+      url.searchParams.get("textbookId"),
+      "词书编号"
+    );
+    return sendJson(
+      response,
+      200,
+      vocabStore.getTrainingPlan({
+        studentId: currentVocabStudentId(),
+        textbookId
+      })
+    );
+  }
+
+  if (
+    request.method === "PUT" &&
+    url.pathname === "/api/vocab/training-plan"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      vocabStore.saveTrainingPlan({
+        studentId: currentVocabStudentId(),
+        textbookId: parseVocabItemId(body.textbookId, "词书编号"),
+        durationDays: parseVocabTrainingDuration(body.durationDays)
+      })
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/vocab/dictation") {
     const studentId = currentVocabStudentId();
     const subject = parseVocabSubject(url.searchParams.get("subject"));
     const unitId = parseVocabOptionalId(url.searchParams.get("unitId"));
     const lessonId = parseVocabOptionalId(url.searchParams.get("lessonId"));
     const scopeParam = url.searchParams.get("scope");
-    if (scopeParam && scopeParam !== "review") {
-      throw new HttpError(400, "scope 只支持 review");
+    if (scopeParam && !["review", "new"].includes(scopeParam)) {
+      throw new HttpError(400, "scope 只支持 review 或 new");
     }
     const statusParam = url.searchParams.get("status");
     const status = statusParam ? parseVocabStatus(statusParam) : null;
+    if (scopeParam === "new" && statusParam) {
+      throw new HttpError(400, "scope=new 不支持 status");
+    }
     const modeParam = url.searchParams.get("mode");
     const mode = modeParam ? parseVocabEnglishMode(modeParam) : null;
     if (lessonId) {
