@@ -6588,22 +6588,37 @@ function vocabWordSpeakButton(word) {
   return button;
 }
 
+function vocabSpeakIconButton(word) {
+  const button = createElement("button", "vocab-speak-icon");
+  button.type = "button";
+  button.dataset.speakWord = String(word ?? "");
+  button.title = "朗读";
+  button.setAttribute("aria-label", `朗读 ${word ?? ""}`.trim());
+  button.disabled = !vocabSpeakReadyFor(word);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute(
+    "d",
+    "M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12z"
+  );
+  path.setAttribute("fill", "currentColor");
+  svg.append(path);
+  button.append(svg);
+  return button;
+}
+
 function renderVocabLearnWord(row) {
   const subject = state.vocab.subject;
-  const card = createElement("article", "vocab-word");
-  const main = createElement("div", "vocab-word-main");
-  const head = createElement("div", "vocab-word-head");
-  head.append(createElement("strong", "vocab-word-term", row.word));
-  if (row.listType) head.append(createElement("span", "tag", row.listType));
-  main.append(head);
+  const item = createElement("div", "vocab-learn-item");
+  item.append(createElement("strong", "vocab-learn-term", row.word));
   const meta = (subject === "chinese" ? [row.pinyin] : [row.phonetic, row.meaning])
     .filter(Boolean)
     .join(" · ");
-  if (meta) main.append(createElement("span", "vocab-word-meta", meta));
-  const actions = createElement("div", "vocab-word-actions");
-  actions.append(vocabWordSpeakButton(row.word));
-  card.append(main, actions);
-  return card;
+  if (meta) item.append(createElement("span", "vocab-learn-meta", meta));
+  item.append(vocabSpeakIconButton(row.word));
+  return item;
 }
 
 function renderVocabLearnSection(section) {

@@ -7424,7 +7424,64 @@ body.garden-drawer-open {
   font-size: var(--text-meta);
 }
 
-.vocab-learn-word-list,
+.vocab-learn-word-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+}
+
+.vocab-learn-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 2px 0;
+}
+
+.vocab-learn-term {
+  color: var(--ink);
+  font-size: var(--text-h4);
+  line-height: 1.4;
+}
+
+.vocab-learn-meta {
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+.vocab-speak-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.vocab-speak-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.vocab-speak-icon:hover {
+  background: var(--blue-pale);
+  color: var(--blue);
+}
+
+.vocab-speak-icon:disabled {
+  color: var(--line);
+  background: transparent;
+  cursor: default;
+}
+
 .vocab-review-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -7517,7 +7574,6 @@ body.garden-drawer-open {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .vocab-learn-word-list,
   .vocab-review-list {
     grid-template-columns: minmax(0, 1fr);
   }
