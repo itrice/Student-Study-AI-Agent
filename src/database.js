@@ -371,6 +371,7 @@ function mapTextbook(row) {
     edition: row.edition,
     grade: row.grade,
     semester: row.semester,
+    subject: row.subject,
     displayName: row.display_name,
     selectable: row.selectable === 1,
     reviewStatus: row.review_status,

@@ -69,6 +69,7 @@ const state = {
   curriculumStage: "preview",
   curriculumTrigger: null,
   settingsSubpage: null,
+  settingsSubject: "math",
   curriculumHistory: [],
   curriculumHistoryMistake: null,
   feedback: null,
@@ -2392,17 +2393,17 @@ const settingsSubpageMeta = {
   textbooks: {
     kicker: "系统配置",
     title: "教材管理",
-    description: "选择学生当前使用的教材，切换前会预演影响。"
+    description: "选择各学科使用的教材。"
   },
   audit: {
     kicker: "系统配置",
     title: "审计日志",
-    description: "只读的教材切换与人工归类记录，可按错题追溯。"
+    description: "只读教材切换记录。"
   },
   "vocab-library": {
     kicker: "系统配置",
     title: "字词库管理",
-    description: "按教材维护生字词，设置每日复习参数。"
+    description: "按教材维护生字词。"
   }
 };
 
@@ -3152,12 +3153,6 @@ function applyCurriculumData(data) {
   const knowledgeLabel = $("#current-textbook-label");
   if (knowledgeLabel) knowledgeLabel.textContent = currentLabel;
   syncCurrentTextbookBadge(data.currentTextbook);
-  const settingsLabel = $("#settings-current-textbook");
-  if (settingsLabel) {
-    settingsLabel.textContent = data.currentTextbook
-      ? `当前：${currentLabel}`
-      : "未设置";
-  }
   const sidebarLabel = $("#student-textbook-label");
   if (sidebarLabel) {
     sidebarLabel.textContent = data.currentTextbook
@@ -3236,105 +3231,212 @@ function curriculumReviewLabel(status) {
   return status || "未记录";
 }
 
-function renderSettings() {
-  const list = $("#settings-textbook-list");
-  if (!list) return;
-  const data = state.curriculum;
-  const currentId = data?.currentTextbook?.id;
-  const textbooks = data?.allTextbooks || data?.textbooks || [];
+const settingsSubjectLabels = { math: "数学", chinese: "语文", english: "英语" };
+
+function settingsTextbookSubject(textbook) {
+  const subject = textbook?.subject;
+  return settingsSubjectLabels[subject] ? subject : "math";
+}
+
+function setSettingsSubject(subject) {
+  if (!settingsSubjectLabels[subject]) return;
+  state.settingsSubject = subject;
+  renderSettings();
+}
+
+function syncSettingsSubjectTabs() {
+  const subject = state.settingsSubject;
+  $$("#settings-subject-tabs [data-settings-subject]").forEach((button) => {
+    const active = button.dataset.settingsSubject === subject;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  const note = $("#settings-textbook-note");
+  if (note) {
+    note.textContent =
+      subject === "math"
+        ? "切换会重新映射错题。"
+        : `${settingsSubjectLabels[subject]}字词使用这本教材。`;
+  }
+}
+
+function renderSettingsCurrent(subject) {
   const currentLabel = $("#settings-current-textbook");
-  if (currentLabel) {
-    currentLabel.textContent = data?.currentTextbook
-      ? `当前：${data.currentTextbook.displayName}`
-      : "未设置";
+  const autoButton = $("#settings-vocab-auto-button");
+  if (subject === "math") {
+    const current = state.curriculum?.currentTextbook;
+    if (currentLabel) {
+      currentLabel.textContent = current ? `当前：${current.displayName}` : "未设置";
+    }
+    if (autoButton) autoButton.hidden = true;
+    return;
   }
-  const indexLabel = $("#settings-index-textbook");
-  if (indexLabel) {
-    indexLabel.textContent = data?.currentTextbook?.displayName || "未设置";
+  const options = state.vocab.textbookOptions?.[subject];
+  if (autoButton) autoButton.hidden = !options || options.isDefault;
+  if (!currentLabel) return;
+  if (!options) {
+    currentLabel.textContent = "加载中…";
+    return;
   }
-  list.replaceChildren();
+  if (!options.currentTextbookId) {
+    currentLabel.textContent = "当前：暂无教材";
+    return;
+  }
+  const name =
+    options.textbooks.find(
+      (textbook) => textbook.id === options.currentTextbookId
+    )?.name || `#${options.currentTextbookId}`;
+  currentLabel.textContent = `当前：${name}${options.isDefault ? "（自动）" : ""}`;
+}
+
+function renderSettingsCard(list, { id, name, subtitle, isCurrent, retired, badges, actions }) {
+  const card = createElement(
+    "article",
+    `settings-textbook-card${isCurrent ? " is-current" : ""}${
+      retired ? " is-retired" : ""
+    }`
+  );
+  const titleId = `settings-textbook-title-${id}`;
+  card.setAttribute("aria-labelledby", titleId);
+  const head = createElement("div", "settings-textbook-head");
+  const titleBlock = createElement("div", "settings-textbook-title-block");
+  const title = createElement("h3", "settings-textbook-title");
+  title.id = titleId;
+  title.tabIndex = -1;
+  title.append(createElement("strong", "", name));
+  titleBlock.append(
+    title,
+    createElement("p", "settings-textbook-subtitle", subtitle)
+  );
+  const badgeBox = createElement("div", "settings-textbook-badges");
+  badgeBox.append(...badges);
+  head.append(titleBlock, badgeBox);
+  card.append(head);
+  if (actions?.length) {
+    const actionBox = createElement("div", "settings-textbook-actions");
+    actionBox.append(...actions);
+    card.append(actionBox);
+  }
+  list.append(card);
+}
+
+function renderMathTextbookCards(list) {
+  const data = state.curriculum;
+  if (!data) {
+    list.append(createElement("p", "curriculum-history-empty", "教材目录加载中…"));
+    return;
+  }
+  const currentId = data.currentTextbook?.id;
+  const textbooks = (data.allTextbooks || data.textbooks || []).filter(
+    (textbook) => settingsTextbookSubject(textbook) === "math"
+  );
   if (!textbooks.length) {
     list.append(
-      createElement("p", "curriculum-history-empty", "还没有可展示的教材目录。")
+      createElement("p", "curriculum-history-empty", "还没有数学教材目录。")
     );
     return;
   }
   for (const textbook of textbooks) {
     const isCurrent = textbook.id === currentId;
     const selectable = Boolean(textbook.selectable);
-    const card = createElement(
-      "article",
-      `settings-textbook-card${isCurrent ? " is-current" : ""}${
-        selectable ? "" : " is-retired"
-      }`
-    );
-    const titleId = `settings-textbook-title-${textbook.id}`;
-    card.setAttribute("aria-labelledby", titleId);
-    const head = createElement("div", "settings-textbook-head");
-    const titleBlock = createElement("div", "settings-textbook-title-block");
-    const title = createElement("h3", "settings-textbook-title");
-    title.id = titleId;
-    title.tabIndex = -1;
-    title.append(createElement("strong", "", textbook.displayName));
-    titleBlock.append(
-      title,
-      createElement(
-        "p",
-        "settings-textbook-subtitle",
-        `${textbook.publisher} · ${textbook.grade} 年级 · ${
-          textbookSemesterLabels[textbook.semester] || textbook.semester
-        }`
-      )
-    );
-    const badges = createElement("div", "settings-textbook-badges");
-    badges.append(
+    const badges = [
       createElement(
         "span",
         `settings-badge settings-badge-${textbook.reviewStatus || "unknown"}`,
         curriculumReviewLabel(textbook.reviewStatus)
       )
-    );
+    ];
     if (isCurrent) {
-      badges.append(createElement("span", "settings-badge is-current", "当前教材"));
+      badges.push(createElement("span", "settings-badge is-current", "当前教材"));
     }
     if (!selectable) {
-      badges.append(
-        createElement("span", "settings-badge is-retired", "已下架 · 不可选")
-      );
+      badges.push(createElement("span", "settings-badge is-retired", "已下架"));
     }
-    head.append(titleBlock, badges);
-    card.append(head);
-
-    const meta = createElement(
-      "p",
-      "settings-textbook-meta",
-      `审核状态：${curriculumReviewLabel(textbook.reviewStatus)} · 可选状态：${
-        selectable ? "可选" : "不可选（已下架）"
-      }`
-    );
-    card.append(meta);
-
-    const actions = createElement("div", "settings-textbook-actions");
-    if (isCurrent) {
-      actions.append(createElement("span", "settings-current-note", "当前使用中"));
-    } else if (!selectable) {
-      actions.append(
-        createElement(
-          "span",
-          "settings-retired-note",
-          "已下架，不可作为切换目标；历史数据仍可追溯。"
-        )
-      );
-    } else {
+    const actions = [];
+    if (!isCurrent && !selectable) {
+      actions.push(createElement("span", "settings-retired-note", "已下架，不可切换。"));
+    } else if (!isCurrent) {
       const button = createElement("button", "secondary-button compact", "切换");
       button.type = "button";
       button.setAttribute("aria-label", `切换到 ${textbook.displayName}`);
       button.addEventListener("click", () => openCurriculumDialog(textbook.id));
-      actions.append(button);
+      actions.push(button);
     }
-    card.append(actions);
-    list.append(card);
+    renderSettingsCard(list, {
+      id: textbook.id,
+      name: textbook.displayName,
+      subtitle: `${textbook.publisher} · ${textbook.grade} 年级 · ${
+        textbookSemesterLabels[textbook.semester] || textbook.semester
+      }`,
+      isCurrent,
+      retired: !selectable,
+      badges,
+      actions
+    });
   }
+}
+
+function renderVocabTextbookCards(list, subject) {
+  const options = state.vocab.textbookOptions?.[subject];
+  if (!options) {
+    list.append(createElement("p", "curriculum-history-empty", "教材列表加载中…"));
+    return;
+  }
+  if (!options.textbooks.length) {
+    list.append(
+      createElement(
+        "p",
+        "curriculum-history-empty",
+        `还没有${settingsSubjectLabels[subject]}字词教材。`
+      )
+    );
+    return;
+  }
+  for (const textbook of options.textbooks) {
+    const isCurrent = textbook.id === options.currentTextbookId;
+    const badges = isCurrent
+      ? [createElement("span", "settings-badge is-current", "当前教材")]
+      : [];
+    const actions = [];
+    if (!isCurrent || options.isDefault) {
+      const button = createElement("button", "secondary-button compact", "使用此教材");
+      button.type = "button";
+      button.setAttribute("aria-label", `使用 ${textbook.name}`);
+      button.addEventListener("click", () => {
+        applyVocabTextbook(state.settingsSubject, textbook.id);
+      });
+      actions.push(button);
+    }
+    renderSettingsCard(list, {
+      id: `vocab-${textbook.id}`,
+      name: textbook.name,
+      subtitle: `${textbook.grade} 年级 · ${
+        textbookSemesterLabels[textbook.semester] || textbook.semester
+      }`,
+      isCurrent,
+      badges,
+      actions
+    });
+  }
+}
+
+function renderSettings() {
+  const list = $("#settings-textbook-list");
+  if (!list) return;
+  const subject = settingsSubjectLabels[state.settingsSubject]
+    ? state.settingsSubject
+    : "math";
+  state.settingsSubject = subject;
+  syncSettingsSubjectTabs();
+  renderSettingsCurrent(subject);
+  const indexLabel = $("#settings-index-textbook");
+  if (indexLabel) {
+    indexLabel.textContent =
+      state.curriculum?.currentTextbook?.displayName || "未设置";
+  }
+  list.replaceChildren();
+  if (subject === "math") renderMathTextbookCards(list);
+  else renderVocabTextbookCards(list, subject);
 }
 
 async function loadSettings() {
@@ -3375,7 +3477,6 @@ async function loadSettings() {
         : state.vocab.textbookOptions.english
   };
   state.vocab.textbookOptions = textbookOptions;
-  renderVocabTextbookSettings();
   renderSettings();
   renderCurriculumHistory();
   const failures = [
@@ -7109,7 +7210,7 @@ async function loadVocab() {
   renderVocabModule();
   renderVocabCatalog();
   renderVocabSettings();
-  renderVocabTextbookSettings();
+  renderSettings();
   await loadVocabOccurrences();
   await loadVocabLearnData();
 }
@@ -7132,71 +7233,29 @@ function renderVocabSettings() {
   }
 }
 
-function renderVocabTextbookSettings() {
-  const vocab = state.vocab;
-  const options = vocab.textbookOptions;
-  const settings = vocab.settings;
-  for (const subject of ["chinese", "english"]) {
-    const select = $(`#settings-${subject}-textbook`);
-    if (!select) continue;
-    const data = options?.[subject];
-    select.replaceChildren();
-    const auto = createElement("option", "", "自动（第一本有词教材）");
-    auto.value = "";
-    select.append(auto);
-    const textbooks = data?.textbooks || [];
-    for (const textbook of textbooks) {
-      const option = createElement("option", "", textbook.name);
-      option.value = String(textbook.id);
-      select.append(option);
-    }
-    const explicit = settings?.textbooks?.[subject];
-    select.value = explicit ? String(explicit) : "";
-    select.disabled = !data || textbooks.length === 0;
-  }
-  const status = $("#settings-vocab-textbooks-status");
-  if (!status) return;
-  if (!options?.chinese || !options?.english) {
-    status.textContent = "教材列表加载中…";
-    return;
-  }
-  const parts = ["chinese", "english"].map((subject) => {
-    const label = subject === "chinese" ? "语文" : "英语";
-    const data = options[subject];
-    if (!data?.currentTextbookId) return `${label}：暂无教材`;
-    const name =
-      data.textbooks.find((textbook) => textbook.id === data.currentTextbookId)
-        ?.name || `#${data.currentTextbookId}`;
-    return `${label}：${name}${data.isDefault ? "（自动回退）" : ""}`;
-  });
-  status.textContent = `当前生效 — ${parts.join(" · ")}`;
-}
-
 async function loadVocabTextbookOptions() {
   const [chinese, english] = await Promise.all([
     api("/api/vocab/textbooks?subject=chinese"),
     api("/api/vocab/textbooks?subject=english")
   ]);
   state.vocab.textbookOptions = { chinese, english };
-  renderVocabTextbookSettings();
+  renderSettings();
 }
 
-async function saveVocabTextbooks(event) {
-  event.preventDefault();
-  const chineseValue = $("#settings-chinese-textbook").value;
-  const englishValue = $("#settings-english-textbook").value;
+async function applyVocabTextbook(subject, textbookId) {
   try {
     const settings = await api("/api/vocab/settings", {
       method: "PUT",
-      body: JSON.stringify({
-        chineseTextbookId: chineseValue ? Number(chineseValue) : null,
-        englishTextbookId: englishValue ? Number(englishValue) : null
-      })
+      body: JSON.stringify(
+        subject === "chinese"
+          ? { chineseTextbookId: textbookId }
+          : { englishTextbookId: textbookId }
+      )
     });
     state.vocab.settings = settings;
     renderVocabSettings();
     await loadVocabTextbookOptions();
-    showToast("字词教材已保存");
+    showToast(textbookId ? "已切换字词教材" : "已恢复自动教材");
     if (state.vocab.catalog) {
       state.vocab.learnKey = "";
       await loadVocab();
@@ -7823,9 +7882,6 @@ function bindVocabModuleEvents() {
       loadVocabReviews().catch((error) => showToast(error.message, true));
     }
   });
-  $("#vocab-textbook-form").addEventListener("submit", (event) => {
-    saveVocabTextbooks(event).catch((error) => showToast(error.message, true));
-  });
   bindVocabLibrarySelectors();
 }
 
@@ -8045,6 +8101,14 @@ function bindEvents() {
   $("#curriculum-history-reset").addEventListener("click", () => {
     $("#curriculum-history-mistake").value = "";
     loadCurriculumHistory(null);
+  });
+  $("#settings-subject-tabs").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-settings-subject]");
+    if (!button) return;
+    setSettingsSubject(button.dataset.settingsSubject);
+  });
+  $("#settings-vocab-auto-button").addEventListener("click", () => {
+    applyVocabTextbook(state.settingsSubject, null);
   });
   $("#mistake-search-input").addEventListener("input", (event) => {
     state.mistakeQuery = event.target.value;
