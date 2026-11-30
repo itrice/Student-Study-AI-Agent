@@ -409,6 +409,95 @@ test("教材列表返回生效值与默认回退，设置接口校验教材归�
   });
 });
 
+test("英语训练计划按完成天数分配新词并将听写结果纳入间隔复习", async () => {
+  await withModuleServer(async (server) => {
+    const createdBook = await api(server, "/api/vocab/textbooks", {
+      method: "POST",
+      body: { name: "训练计划测试词书" }
+    });
+    assert.equal(createdBook.status, 201);
+    const textbookId = createdBook.data.id;
+    const imported = await api(
+      server,
+      `/api/vocab/textbooks/${textbookId}/import`,
+      {
+        method: "POST",
+        body: {
+          text: [
+            "单词,音标,中文含义",
+            ...Array.from(
+              { length: 6 },
+              (_, index) => `word${index + 1},/w${index + 1}/,释义${index + 1}`
+            )
+          ].join("\n")
+        }
+      }
+    );
+    assert.equal(imported.status, 200);
+    assert.equal(imported.data.imported, 6);
+
+    await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { englishTextbookId: textbookId, dailyLimit: 5 }
+    });
+    const unplanned = await api(
+      server,
+      `/api/vocab/training-plan?textbookId=${textbookId}`
+    );
+    assert.equal(unplanned.status, 200);
+    assert.equal(unplanned.data.totalWords, 6);
+    assert.equal(unplanned.data.remainingNewWords, 6);
+    assert.equal(unplanned.data.recommendedDays, 2);
+    assert.equal(unplanned.data.todayNewCount, 0);
+
+    const invalid = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: { textbookId, durationDays: 0 }
+    });
+    assert.equal(invalid.status, 400);
+
+    const saved = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: { textbookId, durationDays: 2 }
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.durationDays, 2);
+    assert.equal(saved.data.todayNewCount, 3);
+    assert.deepEqual(
+      saved.data.todayNewWords.map((item) => item.word),
+      ["word1", "word2", "word3"]
+    );
+
+    const dictation = await api(
+      server,
+      "/api/vocab/dictation?subject=english&scope=new"
+    );
+    assert.equal(dictation.status, 200);
+    assert.equal(dictation.data.items.length, 3);
+    assert.equal(dictation.data.items[0].prompt, "释义1");
+
+    const reviewed = await api(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: {
+        reviews: [
+          { itemId: dictation.data.items[0].itemId, result: "correct" }
+        ]
+      }
+    });
+    assert.equal(reviewed.status, 200);
+    const updated = await api(
+      server,
+      `/api/vocab/training-plan?textbookId=${textbookId}`
+    );
+    assert.equal(updated.data.remainingNewWords, 5);
+    assert.equal(updated.data.todayNewCount, 2);
+    assert.deepEqual(
+      updated.data.todayNewWords.map((item) => item.word),
+      ["word2", "word3"]
+    );
+  });
+});
+
 test("切换语文教材后目录、词表、条目与今日队列只看生效教材", async () => {
   await withModuleServer(async (server) => {
     const { ids } = server;

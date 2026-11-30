@@ -384,7 +384,7 @@ function parseEinkVocabView(value) {
 }
 
 const VOCAB_SUBJECTS = new Set(["chinese", "english"]);
-const VOCAB_ITEM_STATUSES = new Set(["active", "mastered"]);
+const VOCAB_ITEM_STATUSES = new Set(["active", "mastered", "unknown"]);
 const VOCAB_ENGLISH_MODES = new Set(["zh_to_en", "en_to_zh"]);
 const VOCAB_LIST_TYPES = {
   chinese: new Set(["会认", "会写", "词语"]),
@@ -408,7 +408,7 @@ function parseVocabSubject(value) {
 function parseVocabStatus(value) {
   const status = String(value ?? "").trim();
   if (!VOCAB_ITEM_STATUSES.has(status)) {
-    throw new HttpError(400, "status 只能是 active 或 mastered");
+    throw new HttpError(400, "status 只能是 active、mastered 或 unknown");
   }
   return status;
 }
@@ -460,6 +460,14 @@ function parseVocabDailyLimit(value) {
     throw new HttpError(400, "每日复习上限必须是 5～100 的整数");
   }
   return limit;
+}
+
+function parseVocabTrainingDuration(value) {
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    throw new HttpError(400, "背诵天数必须是 1～3650 的整数");
+  }
+  return days;
 }
 
 function parseVocabPageNumber(value) {
@@ -2696,17 +2704,54 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, vocabStore.updateSettings(studentId, patch));
   }
 
+  if (
+    request.method === "GET" &&
+    url.pathname === "/api/vocab/training-plan"
+  ) {
+    const textbookId = parseVocabItemId(
+      url.searchParams.get("textbookId"),
+      "词书编号"
+    );
+    return sendJson(
+      response,
+      200,
+      vocabStore.getTrainingPlan({
+        studentId: currentVocabStudentId(),
+        textbookId
+      })
+    );
+  }
+
+  if (
+    request.method === "PUT" &&
+    url.pathname === "/api/vocab/training-plan"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      vocabStore.saveTrainingPlan({
+        studentId: currentVocabStudentId(),
+        textbookId: parseVocabItemId(body.textbookId, "词书编号"),
+        durationDays: parseVocabTrainingDuration(body.durationDays)
+      })
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/vocab/dictation") {
     const studentId = currentVocabStudentId();
     const subject = parseVocabSubject(url.searchParams.get("subject"));
     const unitId = parseVocabOptionalId(url.searchParams.get("unitId"));
     const lessonId = parseVocabOptionalId(url.searchParams.get("lessonId"));
     const scopeParam = url.searchParams.get("scope");
-    if (scopeParam && scopeParam !== "review") {
-      throw new HttpError(400, "scope 只支持 review");
+    if (scopeParam && !["review", "new"].includes(scopeParam)) {
+      throw new HttpError(400, "scope 只支持 review 或 new");
     }
     const statusParam = url.searchParams.get("status");
     const status = statusParam ? parseVocabStatus(statusParam) : null;
+    if (scopeParam === "new" && statusParam) {
+      throw new HttpError(400, "scope=new 不支持 status");
+    }
     const modeParam = url.searchParams.get("mode");
     const mode = modeParam ? parseVocabEnglishMode(modeParam) : null;
     if (lessonId) {

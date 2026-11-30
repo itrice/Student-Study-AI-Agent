@@ -70,7 +70,7 @@ test("字词库按科目加载教材、文案与本地存储键", () => {
     "function renderVocabLibraryPasteUnits"
   );
   assert.match(library, /chinese:\s*\{[\s\S]*?title: "按教材查看字词"/);
-  assert.match(library, /english:\s*\{[\s\S]*?title: "按教材查看单词"/);
+  assert.match(library, /english:\s*\{[\s\S]*?title: "选择词书"/);
   assert.match(library, /`\$\{VOCAB_LIBRARY_BOOK_KEY\}:\$\{subject\}`/);
   assert.match(library, /localStorage\.getItem\(VOCAB_LIBRARY_BOOK_KEY\)/);
   assert.match(library, /book\.subject === lib\.subject/);
@@ -100,6 +100,57 @@ test("独立词书不展示教材单元且表格导入不指定单元", () => {
     wordbookForm.includes('semester: $("#vocab-wordbook-semester").value || null'),
     "词书创建提交可选学期"
   );
+  assert.match(
+    wordbookForm,
+    /wordbookDialog\.showModal\(\)/
+  );
+  assert.match(
+    wordbookForm,
+    /#vocab-wordbook-cancel"\)\.addEventListener/
+  );
+
+  const toolbar = html.slice(
+    html.indexOf('class="vocab-library-toolbar"'),
+    html.indexOf('id="vocab-library-search"')
+  );
+  assert.match(toolbar, /id="vocab-wordbook-create"/);
+  assert.doesNotMatch(toolbar, /id="vocab-wordbook-name"/);
+  assert.doesNotMatch(toolbar, /id="vocab-wordbook-grade"/);
+  assert.doesNotMatch(toolbar, /id="vocab-wordbook-semester"/);
+
+  const dialog = html.slice(
+    html.indexOf('id="vocab-wordbook-dialog"'),
+    html.indexOf('id="toast-region"')
+  );
+  assert.match(dialog, /id="vocab-wordbook-name"/);
+  assert.match(dialog, /id="vocab-wordbook-grade"/);
+  assert.match(dialog, /id="vocab-wordbook-semester"/);
+});
+
+test("英语词书使用三态选择并按计划天数实时估算每日新词", () => {
+  assert.match(app, /\["unknown", "未知（待确认）"\]/);
+  assert.match(app, /data-vocab-status/);
+  assert.match(app, /renderVocabTrainingPlanEstimate/);
+  assert.match(app, /每日约 \$\{Math\.ceil\(/);
+  assert.match(
+    app,
+    /#vocab-training-days"\)\.addEventListener\("input"/
+  );
+  assert.doesNotMatch(app, /"归档"/);
+
+  const trainingDialog = html.slice(
+    html.indexOf('id="vocab-training-plan-dialog"'),
+    html.indexOf('id="vocab-edit-dialog"')
+  );
+  assert.match(trainingDialog, /计划天数/);
+  assert.match(trainingDialog, /class="vocab-training-days-row"/);
+  assert.match(
+    trainingDialog,
+    /<output[\s\S]*id="vocab-training-plan-recommendation"[\s\S]*for="vocab-training-days"/
+  );
+  assert.doesNotMatch(trainingDialog, /vocab-training-plan-note/);
+  assert.match(html, /id="vocab-paste-label">导入内容/);
+  assert.match(html, /<h2 id="vocab-review-settings-title">听写设置<\/h2>/);
 });
 
 test("进入子页只请求并展示当前科目的教材", () => {

@@ -1010,7 +1010,7 @@
           <header class="page-heading garden-heading">
             <div>
               <h1 id="vocab-module-title" tabindex="-1">语文</h1>
-              <p>学习新字词，复习已学字词。</p>
+              <p id="vocab-module-description">学习新字词，复习已学字词。</p>
             </div>
           </header>
 
@@ -1044,7 +1044,25 @@
 
           <section id="vocab-learn-panel" class="vocab-learn" aria-label="学习新字词">
             <div class="vocab-learn-toolbar">
-              <div class="vocab-selectors vocab-learn-selectors">
+              <div id="vocab-training-controls" class="vocab-training-controls" hidden>
+                <label class="field">
+                  <span>训练词书</span>
+                  <select id="vocab-training-book"></select>
+                </label>
+                <p class="vocab-note" id="vocab-training-summary"></p>
+                <div class="garden-actions">
+                  <button class="secondary-button" type="button" id="vocab-training-plan-edit">
+                    设置完成天数
+                  </button>
+                  <button class="primary-button" type="button" id="vocab-training-start">
+                    开始今日新词听写
+                  </button>
+                  <button class="secondary-button" type="button" id="vocab-training-review">
+                    开始今日到期复习
+                  </button>
+                </div>
+              </div>
+              <div class="vocab-selectors vocab-learn-selectors" id="vocab-learn-selectors">
                 <label class="field">
                   <span>单元</span>
                   <select id="vocab-learn-unit"></select>
@@ -1059,7 +1077,7 @@
               <p class="data-hint" id="vocab-learn-hint">生字、词语与课本拼音</p>
             </div>
             <p class="vocab-learn-banner" id="vocab-learn-banner" role="status" hidden></p>
-            <div class="garden-actions vocab-learn-pager">
+            <div class="garden-actions vocab-learn-pager" id="vocab-learn-pager">
               <button class="secondary-button" type="button" id="vocab-learn-prev">
                 上一课
               </button>
@@ -1144,8 +1162,7 @@
             </div>
             <div id="vocab-grading" class="vocab-grading garden-grading" hidden>
               <p class="vocab-note" id="vocab-grading-note">
-                逐词勾选 ✓ 或 ✗。未入册词勾 ✗ 后会在提交时自动加入复习并排到次日；勾 ✓
-                不入册也不记录。
+                逐词勾选 ✓ 或 ✗
               </p>
               <div id="vocab-grading-list" class="vocab-grading-list"></div>
               <div class="garden-actions garden-grading-actions">
@@ -1260,7 +1277,7 @@
               </div>
               <div class="settings-entry-body">
                 <p class="settings-entry-desc">
-                  按教材维护单词、短语与音标。
+                  查看和管理单词
                 </p>
                 <p class="settings-entry-current">
                   当前：<span class="tag" id="settings-vocab-english-status">加载中…</span>
@@ -1298,12 +1315,12 @@
             <div class="panel-heading">
               <div>
                 <span class="section-kicker">复习设置</span>
-                <h2 id="vocab-review-settings-title">每日上限与英语听写方向</h2>
+                <h2 id="vocab-review-settings-title">听写设置</h2>
               </div>
             </div>
             <form id="vocab-settings-form" class="vocab-settings-form">
               <label class="field">
-                <span>每日上限 <small>5–100，默认 25</small></span>
+                <span>每日复习上限 <small>5–100，默认 25</small></span>
                 <input
                   id="vocab-settings-limit"
                   type="number"
@@ -1428,32 +1445,14 @@
                       <span id="vocab-library-book-label">教材</span>
                       <select id="vocab-library-textbook-select"></select>
                     </label>
-                    <form id="vocab-wordbook-form" class="vocab-wordbook-form" hidden>
-                      <label class="field">
-                        <span>词书名称 <small>不绑定教材</small></span>
-                        <input id="vocab-wordbook-name" maxlength="80" required />
-                      </label>
-                      <label class="field">
-                        <span>年级 <small>可选</small></span>
-                        <input
-                          id="vocab-wordbook-grade"
-                          type="number"
-                          min="1"
-                          max="12"
-                          placeholder="可选"
-                        />
-                      </label>
-                      <label class="field">
-                        <span>学期</span>
-                        <select id="vocab-wordbook-semester">
-                          <option value="">不限</option>
-                          <option value="upper">上册</option>
-                          <option value="lower">下册</option>
-                          <option value="full">全册</option>
-                        </select>
-                      </label>
-                      <button class="secondary-button" type="submit">新建词书</button>
-                    </form>
+                    <button
+                      class="secondary-button"
+                      id="vocab-wordbook-create"
+                      type="button"
+                      hidden
+                    >
+                      新建词书
+                    </button>
                   </div>
                   <form id="vocab-library-search" class="vocab-library-search" role="search">
                     <label class="sr-only" for="vocab-library-search-input">搜索词条</label>
@@ -1484,7 +1483,7 @@
                   <form id="vocab-paste-form" class="vocab-paste">
                     <label class="field">
                       <span>
-                        批量导入表格
+                        <span id="vocab-paste-label">导入内容</span>
                         <small id="vocab-paste-hint">每行：词 拼音 释义</small>
                       </span>
                       <textarea
@@ -1494,7 +1493,7 @@
                       ></textarea>
                     </label>
                     <label class="field vocab-import-file">
-                      <span>从文件读取表格</span>
+                      <span>选择文件</span>
                       <input
                         id="vocab-import-file"
                         type="file"
@@ -1508,7 +1507,7 @@
                       </label>
                       <div class="vocab-actions">
                         <button class="primary-button" type="submit" id="vocab-paste-submit">
-                          导入词条
+                          导入内容
                         </button>
                         <span class="vocab-note" id="vocab-paste-status"></span>
                       </div>
@@ -1923,6 +1922,42 @@
     </dialog>
 
     <dialog
+      id="vocab-training-plan-dialog"
+      class="add-dialog vocab-training-plan-dialog"
+      aria-labelledby="vocab-training-plan-title"
+    >
+      <form id="vocab-training-plan-form">
+        <div class="dialog-header">
+          <div>
+            <span class="section-kicker">单词训练营</span>
+            <h2 id="vocab-training-plan-title">设置计划</h2>
+          </div>
+        </div>
+        <div class="dialog-body">
+          <div class="vocab-training-days-row">
+            <label class="field">
+              <span>计划天数</span>
+              <input id="vocab-training-days" type="number" min="1" max="3650" step="1" required />
+            </label>
+            <output
+              class="vocab-training-daily"
+              id="vocab-training-plan-recommendation"
+              for="vocab-training-days"
+            ></output>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <div class="vocab-edit-actions">
+            <button class="secondary-button" type="button" id="vocab-training-plan-cancel">
+              取消
+            </button>
+            <button class="primary-button" type="submit">保存计划</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog
       id="vocab-edit-dialog"
       class="add-dialog vocab-edit-dialog"
       aria-labelledby="vocab-edit-title"
@@ -1985,6 +2020,75 @@
               取消
             </button>
             <button class="primary-button" type="submit">保存修改</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog
+      id="vocab-wordbook-dialog"
+      class="add-dialog vocab-wordbook-dialog"
+      aria-labelledby="vocab-wordbook-dialog-title"
+    >
+      <form id="vocab-wordbook-form">
+        <div class="dialog-header">
+          <div>
+            <span class="section-kicker">英语单词</span>
+            <h2 id="vocab-wordbook-dialog-title" tabindex="-1">新建词书</h2>
+          </div>
+          <button
+            class="icon-button"
+            id="vocab-wordbook-close"
+            type="button"
+            aria-label="关闭新建词书"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <div class="dialog-body vocab-wordbook-dialog-body">
+          <label class="field">
+            <span>词书名称</span>
+            <input
+              id="vocab-wordbook-name"
+              maxlength="80"
+              autocomplete="off"
+              required
+            />
+          </label>
+          <div class="form-row">
+            <label class="field">
+              <span>年级 <small>可选</small></span>
+              <input
+                id="vocab-wordbook-grade"
+                type="number"
+                min="1"
+                max="12"
+                placeholder="可选"
+              />
+            </label>
+            <label class="field">
+              <span>学期</span>
+              <select id="vocab-wordbook-semester">
+                <option value="">不限</option>
+                <option value="upper">上册</option>
+                <option value="lower">下册</option>
+                <option value="full">全册</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <div class="vocab-edit-actions">
+            <button
+              class="secondary-button"
+              id="vocab-wordbook-cancel"
+              type="button"
+            >
+              取消
+            </button>
+            <button class="primary-button" type="submit">创建词书</button>
           </div>
         </div>
       </form>
