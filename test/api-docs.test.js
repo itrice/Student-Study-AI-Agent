@@ -28,6 +28,7 @@ const DOCUMENTED_PATHS = [
   "/api/home/summary",
   "/api/eink/queue",
   "/api/eink/dashboard",
+  "/api/eink/bundle",
   "/api/eink/page",
   "/api/eink/preview",
   "/api/eink/vocab/page",
@@ -152,7 +153,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 76);
+      assert.equal(operations.length, 77);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -204,6 +205,16 @@ test(
       assert.equal(
         document.paths["/api/attachments"].post.requestBody.required,
         true
+      );
+      assert.equal(
+        document.paths["/api/eink/bundle"].get.parameters[0].schema.maximum,
+        20
+      );
+      assert.deepEqual(
+        document.paths["/api/eink/vocab/page"].get.parameters.find(
+          (parameter) => parameter.name === "view"
+        ).schema.enum,
+        ["question", "answer"]
       );
       assert.equal(
         document.paths["/api/feedback/calendar"].get.parameters[0].schema
@@ -355,7 +366,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   assert.match(document.info.description, /Idempotency-Key/);
   assert.match(document.info.description, /未内置账号体系|无内置鉴权|鉴权/);
   assert.match(document.info.description, /尾斜杠/);
-  assert.equal(document.info.version, "0.23.0");
+  assert.equal(document.info.version, "0.24.0");
   assert.deepEqual(
     document.components.schemas.QuestionScanCandidate.properties.parts.items.$ref,
     "#/components/schemas/QuestionScanPart"
@@ -394,7 +405,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    76
+    77
   );
 });
 

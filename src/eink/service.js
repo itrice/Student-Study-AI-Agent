@@ -98,6 +98,13 @@ function vocabIndexOutOfRange(total) {
   return error;
 }
 
+function bundleUnavailable() {
+  const error = new Error("学习包数据暂不可用，请稍后重试");
+  error.status = 503;
+  error.code = "EINK_BUNDLE_UNAVAILABLE";
+  return error;
+}
+
 export function etagMatches(header, etag) {
   const value = String(header || "").trim();
   if (!value) return false;
@@ -336,7 +343,13 @@ export class EinkPageService {
     return { ...result, cacheHit: false };
   }
 
-  async getVocabFrame({ studentId, subject, index, mode = null }) {
+  async getVocabFrame({
+    studentId,
+    subject,
+    index,
+    mode = null,
+    view = "question"
+  }) {
     if (!this.vocabStore) throw new Error("字词帧服务未配置字词数据源");
     const dictation = this.vocabStore.dictation({
       studentId,
@@ -347,16 +360,25 @@ export class EinkPageService {
     const total = dictation.items.length;
     const empty = total === 0;
     if (!empty && index > total) throw vocabIndexOutOfRange(total);
+    const item = empty ? null : dictation.items[index - 1];
+    const resolvedView = view === "answer" ? "answer" : "question";
 
     const model = {
       layoutVersion: EINK_VOCAB_LAYOUT_VERSION,
+      view: resolvedView,
       subject,
       mode: dictation.mode,
       index: empty ? 0 : index,
       total,
-      prompt: empty ? "" : dictation.items[index - 1].prompt,
       empty
     };
+    if (resolvedView === "answer") {
+      model.answer = empty ? "" : item.answer || "";
+      model.detail = empty ? "" : item.detail || "";
+      model.meaning = empty ? "" : item.meaning || "";
+    } else {
+      model.prompt = empty ? "" : item.prompt || "";
+    }
     const key = cacheDigest(JSON.stringify(model));
     const cached = this.cache.get(key);
     if (cached) return { ...cached, cacheHit: true };
@@ -371,6 +393,80 @@ export class EinkPageService {
     };
     this.cache.set(key, result);
     return { ...result, cacheHit: false };
+  }
+
+  getBundle({ studentId, mathLimit = 20, now = new Date() }) {
+    const current = now instanceof Date ? now : new Date(now);
+    if (Number.isNaN(current.getTime())) throw new TypeError("无效学习包时间");
+    if (!this.vocabStore) throw bundleUnavailable();
+    const dateKey = toDateKey(current);
+    let visible;
+    let chinese;
+    let english;
+    try {
+      visible = this.getVisibleQueue();
+      chinese = this.vocabStore.dictation({
+        studentId,
+        subject: "chinese",
+        todayKey: dateKey
+      });
+      english = this.vocabStore.dictation({
+        studentId,
+        subject: "english",
+        todayKey: dateKey
+      });
+    } catch {
+      throw bundleUnavailable();
+    }
+
+    const vocabPlaylist = (subject, label, dictation) => {
+      const modeQuery =
+        subject === "english" ? `&mode=${dictation.mode}` : "";
+      return {
+        subject,
+        label,
+        mode: dictation.mode,
+        total: dictation.items.length,
+        items: dictation.items.map((item, index) => ({
+          index: index + 1,
+          questionUrl:
+            `/api/eink/vocab/page?subject=${subject}` +
+            `&index=${index + 1}${modeQuery}&view=question`,
+          answerUrl:
+            `/api/eink/vocab/page?subject=${subject}` +
+            `&index=${index + 1}${modeQuery}&view=answer`
+        }))
+      };
+    };
+
+    const playlist = [
+      {
+        subject: "math",
+        label: "数学",
+        total: visible.length,
+        items: visible.slice(0, mathLimit).map((row, index) => ({
+          index: index + 1,
+          id: row.id,
+          hasPhoto: Boolean(row.hasPhoto),
+          questionUrl: `/api/eink/page?id=${row.id}&mode=question`,
+          answerUrl: `/api/eink/page?id=${row.id}&mode=answer`
+        }))
+      },
+      vocabPlaylist("chinese", "语文", chinese),
+      vocabPlaylist("english", "英语", english)
+    ];
+    const date = dateKey;
+    const etag = `"${cacheDigest(
+      JSON.stringify({ version: 1, date, mathLimit, playlist })
+    )}"`;
+    return {
+      version: 1,
+      date,
+      generatedAt: current.toISOString(),
+      dashboardUrl: "/api/eink/dashboard",
+      playlist,
+      etag
+    };
   }
 
   async getUnfitResult({ mistake, mode, reasons = [] }) {

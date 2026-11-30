@@ -17,7 +17,8 @@ export { buildAnswerText, buildQuestionText } from "./text-layout.js";
 export const EINK_WIDTH = 800;
 export const EINK_HEIGHT = 480;
 export const EINK_FRAME_BYTES = EINK_WIDTH / 8 * EINK_HEIGHT;
-export const EINK_LAYOUT_VERSION = "eink-layout-v2";
+export const EINK_SVG_SCALE = 2;
+export const EINK_LAYOUT_VERSION = "eink-layout-v3";
 
 const HEADER = Object.freeze({ leftX: 24, rightX: 776, baseline: 42 });
 const DIVIDER_Y = 64;
@@ -120,7 +121,8 @@ function photoPageSvg(index, total, knowledgePoint) {
 export function svgDocument(elements) {
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" ` +
-    `width="${EINK_WIDTH}" height="${EINK_HEIGHT}" ` +
+    `width="${EINK_WIDTH * EINK_SVG_SCALE}" ` +
+    `height="${EINK_HEIGHT * EINK_SVG_SCALE}" ` +
     `viewBox="0 0 ${EINK_WIDTH} ${EINK_HEIGHT}" ` +
     `font-family="${escapeXml(FONT_STACK)}" fill="black">` +
     `${elements.join("")}</svg>`
@@ -229,6 +231,12 @@ export async function binarizeAndPack(
 
 export async function rasterizeSvg(svg) {
   const { data, info } = await sharp(Buffer.from(svg))
+    .resize({
+      width: EINK_WIDTH,
+      height: EINK_HEIGHT,
+      fit: "fill",
+      kernel: "lanczos3"
+    })
     .flatten({ background: "white" })
     .raw()
     .toBuffer({ resolveWithObject: true });
@@ -260,7 +268,15 @@ async function renderPhotoPage(
 ) {
   const background = await sharp(Buffer.from(
     photoPageSvg(index, total, knowledgePoint)
-  )).png().toBuffer();
+  ))
+    .resize({
+      width: EINK_WIDTH,
+      height: EINK_HEIGHT,
+      fit: "fill",
+      kernel: "lanczos3"
+    })
+    .png()
+    .toBuffer();
   const resized = await sharp(photo.buffer)
     .resize({
       width: 788,

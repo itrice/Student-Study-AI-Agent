@@ -825,7 +825,13 @@ export function createVocabStore(db) {
         lessonId: null,
         intervalIndex: item.intervalIndex,
         dueAt: item.dueAt,
-        prompt: reviewPrompt(item, resolvedMode).prompt
+        prompt: reviewPrompt(item, resolvedMode).prompt,
+        answer: item.term || "",
+        detail:
+          item.subject === "chinese"
+            ? item.occurrencePinyin || item.pinyin || ""
+            : item.phonetic || "",
+        meaning: item.meaning || ""
       });
     }
     return { subject, mode: resolvedMode, items };
