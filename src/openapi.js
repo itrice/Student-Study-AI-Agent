@@ -2376,7 +2376,7 @@ const vocabDictationItemSchema = {
     dueAt: anyOfNullable({ type: "string", format: "date" }),
     prompt: {
       type: "string",
-      description: "听写提示；答案字段始终不下发。"
+      description: "听写提示；今日听写不下发答案，scope=review 时答案由 answer 字段返回。"
     },
     answer: { type: "string", description: "复习模式用于前端核对的标准答案。" },
     detail: { type: "string", description: "拼音或音标等细节。" },
