@@ -292,10 +292,14 @@ test("教材列表返回生效值与默认回退，设置接口校验教材归�
     assert.equal(chinese.data.currentTextbookId, ids.zh5Id);
     assert.equal(chinese.data.isDefault, true);
     assert.deepEqual(
-      chinese.data.textbooks.map((book) => [book.id, book.name]),
+      chinese.data.textbooks.map((book) => [
+        book.id,
+        book.name,
+        book.kind
+      ]),
       [
-        [ids.zh5Id, "模块语文五年级上册"],
-        [ids.zh6Id, "模块语文六年级上册"]
+        [ids.zh5Id, "模块语文五年级上册", "textbook"],
+        [ids.zh6Id, "模块语文六年级上册", "textbook"]
       ]
     );
 

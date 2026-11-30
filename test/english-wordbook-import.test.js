@@ -52,10 +52,11 @@ const NINE_ROWS = `| 单词 | 音标 | 中文含义 | 英文例句 | 例句中�
 | lemon | ˈlemən | 柠檬 | Lemon tastes sour. | 柠檬尝起来很酸。 | n. |
 | mango | ˈmæŋɡəʊ | 芒果 | Mango is a fruit. | 芒果是一种水果。 | n. |`;
 
-test("新建英语词书会出现在教材管理并默认创建全书单元", async () => {
+test("新建英语词书会出现在英语单词页并默认创建全书容器", async () => {
   await withVocabServer(async (server) => {
     const book = await createBook(server);
     assert.equal(book.subject, "english");
+    assert.equal(book.kind, "wordbook");
     assert.equal(book.unitName, "全书");
     assert.ok(book.unitId);
 
@@ -63,8 +64,14 @@ test("新建英语词书会出现在教材管理并默认创建全书单元", as
     assert.equal(list.status, 200);
     assert.equal(list.data.currentTextbookId, book.id);
     assert.deepEqual(
-      list.data.textbooks.map((item) => [item.id, item.name, item.grade, item.semester]),
-      [[book.id, book.name, 6, "upper"]]
+      list.data.textbooks.map((item) => [
+        item.id,
+        item.name,
+        item.kind,
+        item.grade,
+        item.semester
+      ]),
+      [[book.id, book.name, "wordbook", 6, "upper"]]
     );
 
     const occurrences = await api(
@@ -79,6 +86,33 @@ test("新建英语词书会出现在教材管理并默认创建全书单元", as
     const invalid = await api(server, "/api/vocab/textbooks", {
       method: "POST",
       body: { name: "语文词书", grade: 6, semester: "upper", subject: "chinese" }
+    });
+    assert.equal(invalid.status, 400);
+  });
+});
+
+test("独立词书可不填年级学期并与教材区分", async () => {
+  await withVocabServer(async (server) => {
+    const created = await api(server, "/api/vocab/textbooks", {
+      method: "POST",
+      body: { name: "PET 词汇" }
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.data.kind, "wordbook");
+    assert.equal(created.data.grade, null);
+    assert.equal(created.data.semester, null);
+
+    const list = await api(server, "/api/vocab/textbooks?subject=english");
+    const book = list.data.textbooks.find(
+      (item) => item.id === created.data.id
+    );
+    assert.equal(book.kind, "wordbook");
+    assert.equal(book.grade, null);
+    assert.equal(book.semester, null);
+
+    const invalid = await api(server, "/api/vocab/textbooks", {
+      method: "POST",
+      body: { name: "无效词书", grade: 99 }
     });
     assert.equal(invalid.status, 400);
   });

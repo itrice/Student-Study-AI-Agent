@@ -63,9 +63,9 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 - 每个模块顶部为两个页签：**学习新字词**（缺省）/ **复习已学字词**。
 - 首页任务卡：语文卡 → 语文模块、英语卡 → 英语模块；`due>0` 时沿用现行为直接进入该科今日听写，`due=0` 时进入对应模块的「学习新字词」。
 - 系统配置提供「语文字词」与「英语单词」两个独立管理入口（`#settings/vocab-chinese` / `#settings/vocab-english`），旧 `#settings/vocab-library` 兼容跳转到语文字词；两者共用同一面板但科目隔离（2026-11-30 按用户反馈调整）：
-  - 入口卡片分别显示该科当前教材；子页只列出当前科目的有词教材，不再把语文/英语混在一个下拉里。
-  - 只需选教材，不再选单元/课程：选中后展示该教材全册词条，按单元→课顺序排列，行内依次显示单元·课·拼音/音标·释义；选择按科目分别存 localStorage（`vocab-library:textbook:chinese` / `vocab-library:textbook:english`），旧键 `vocab-library:textbook` 仅作兼容读取。
-  - 批量粘贴录入必须选「放入单元」（occurrence 要求单元归属），导入后刷新全册列表。
+  - 入口卡片分别显示该科当前学习源（教材或独立词书）；子页只列出当前科目，不再把语文/英语混在一个下拉里。
+  - 只需选教材/词书，不再选单元/课程：选中后展示全册词条，教材按单元→课顺序排列并显示单元·课·拼音/音标·释义；英语页下拉按「教材」「独立词书」分组，独立词书不显示内部「全书」单元，也不要求选择放入单元。选择按科目分别存 localStorage（`vocab-library:textbook:chinese` / `vocab-library:textbook:english`），旧键 `vocab-library:textbook` 仅作兼容读取。
+  - 批量录入：语文与英语教材需选「放入单元」；英语独立词书直接导入，无需单元（2026-11-30 按用户反馈调整）。
 - 复习设置（每日上限/英语听写方向）从字词库子页移到系统配置主页独立面板（2026-11-30 按用户反馈调整）。
 - 字词库词条行操作（2026-11-30 按用户反馈调整）：不再提供「加入复习」，改为「修改」「删除」，均需二次确认（修改走编辑对话框并确认保存，删除弹确认框）。修改调用 `PATCH /api/vocab/occurrences/{id}`（word/pinyin 或 phonetic/meaning/listType；语文拼音同时更新主拼音）；删除调用 `DELETE /api/vocab/occurrences/{id}?subject=`，仅删本册挂载，词条在全部教材均无挂载时一并删除主词条与其复习条目。入册词条额外保留状态标签与「归档」。
 - 今日听写（到期队列、每日上限、勾选批改、自动入册）语义不变，入口为首页任务卡。
@@ -153,13 +153,15 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 - `en_terms` 增加主词条级 `example_en`、`example_zh`。
 - `en_occurrences` 增加本册字段：`meaning_zh`、`phonetic_in_book`、`pos_in_book`、`example_en_in_book`、`example_zh_in_book`。
 - 展示优先级：英语教材内 `occurrence` 字段优先，空值回退主词条；不覆盖主释义，除非显式“设为主释义”。
-- 自建词书写入 `textbooks` 时 `subject='english'`、`source_key` 以 `vocab-wordbook:` 开头，并默认创建 `unit_no=1`、标题“全书”的单元。教材列表会包含尚无单词的自建词书。
+- 自建词书写入 `textbooks` 时 `subject='english'`、`source_key` 以 `vocab-wordbook:` 开头，并默认创建 `unit_no=1`、标题“全书”的内部容器。教材列表通过 `kind` 区分 `textbook` 与 `wordbook`，独立词书可无年级/学期，且会与尚无单词的词书一起出现在英语单词页。
 
 ### 9.2 接口
 
 - `POST /api/vocab/textbooks`
-  - body：`{ name, grade, semester, subject? }`；本期 `subject` 只允许 `english`。
-  - 返回：`{ id, name, subject, grade, semester, unitId, unitName }`。
+  - body：`{ name, grade?, semester?, subject? }`；本期 `subject` 只允许 `english`，年级/学期可省略。
+  - 返回：`{ id, name, kind:"wordbook", subject, grade, semester, unitId, unitName }`；未提供年级/学期时返回 `null`。
+- `GET /api/vocab/textbooks?subject=`
+  - 返回该科教材与独立词书；每项含 `kind: "textbook" | "wordbook"`，独立词书未填写年级/学期时为 `null`。
 - `POST /api/vocab/textbooks/{id}/import`
   - body：`{ text, unitId?, listType? }`。
   - 支持 Markdown / TSV / CSV；表头：`单词`、`音标`、`中文含义`、`英文例句`、`例句中文`、`词性`。额外列忽略；`词性` 原文保存不拆分。
@@ -168,7 +170,7 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
   - 新词首次导入写入主释义；已有词再次导入只写本册 occurrence 释义。导入成功后同时为当前学生建立/复用复习条目。
 - `GET /api/vocab/occurrences?textbookId=&page=&pageSize=&query=`
   - 默认 `page=1`、`pageSize=20`，上限 100；`query` 同时匹配单词与中文含义（英语优先本册释义）。
-  - 返回在原有字段上增加 `page/pageSize/total/units`；`units` 为该教材全部单元，包含尚无单词的“全书”。
+  - 返回在原有字段上增加 `page/pageSize/total/units`；教材的 `units` 为该教材全部单元；独立词书的 `units` 仅含内部“全书”容器，UI 不展示。
 - `PATCH /api/vocab/occurrences/{id}`
   - 英语 `meaning/phonetic/pos/exampleEn/exampleZh` 默认只改本册 occurrence。
   - `promoteMainMeaning: true` 时才把本册释义写回主词条；不传或 false 不触碰主释义。

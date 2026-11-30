@@ -137,7 +137,7 @@ export function createVocabStore(db) {
   function textbookRows(subject) {
     return db
       .prepare(
-        `SELECT t.id, t.display_name AS name, t.grade, t.semester
+        `SELECT t.id, t.display_name AS name, t.grade, t.semester, t.source_key
          FROM textbooks t
          WHERE t.subject = ?
            AND (
@@ -147,7 +147,8 @@ export function createVocabStore(db) {
                WHERE o.textbook_id = t.id
              )
            )
-         ORDER BY t.grade, t.semester, t.id`
+         ORDER BY CASE WHEN t.source_key LIKE 'vocab-wordbook:%' THEN 1 ELSE 0 END,
+                  t.grade, t.semester, t.id`
       )
       .all(subject);
   }
@@ -171,12 +172,19 @@ export function createVocabStore(db) {
     return {
       currentTextbookId: resolved.textbookId,
       isDefault: resolved.isDefault,
-      textbooks: resolved.textbooks.map((textbook) => ({
-        id: textbook.id,
-        name: textbook.name,
-        grade: textbook.grade,
-        semester: textbook.semester
-      }))
+      textbooks: resolved.textbooks.map((textbook) => {
+        const isWordbook = String(textbook.source_key || "").startsWith(
+          "vocab-wordbook:"
+        );
+        const hasNoGrade = isWordbook && textbook.grade === 0;
+        return {
+          id: textbook.id,
+          name: textbook.name,
+          kind: isWordbook ? "wordbook" : "textbook",
+          grade: hasNoGrade ? null : textbook.grade,
+          semester: hasNoGrade ? null : textbook.semester
+        };
+      })
     };
   }
 
@@ -682,10 +690,12 @@ export function createVocabStore(db) {
     return { id: unitId, name: title };
   }
 
-  function createEnglishWordbook({ name, grade, semester }) {
+  function createEnglishWordbook({ name, grade = null, semester = null }) {
     const suffix = randomUUID();
     const textbookKey = `vocab-wordbook:english:${suffix}`;
     const timestamp = nowIso();
+    const storedGrade = grade ?? 0;
+    const storedSemester = semester ?? "full";
     db.exec("BEGIN IMMEDIATE");
     try {
       const textbookId = Number(
@@ -698,8 +708,8 @@ export function createVocabStore(db) {
         ).run(
           textbookKey,
           `${textbookKey}:edition`,
-          grade,
-          semester,
+          storedGrade,
+          storedSemester,
           name,
           `vocab-wordbook:english:${suffix}`,
           timestamp,
@@ -719,9 +729,10 @@ export function createVocabStore(db) {
       return {
         id: textbookId,
         name,
+        kind: "wordbook",
         subject: "english",
-        grade,
-        semester,
+        grade: grade ?? null,
+        semester: semester ?? null,
         unitId,
         unitName: "全书"
       };
