@@ -52,6 +52,7 @@ const DOCUMENTED_PATHS = [
   "/api/vocab/catalog",
   "/api/vocab/textbooks",
   "/api/vocab/occurrences",
+  "/api/vocab/occurrences/{id}",
   "/api/vocab/review/today",
   "/api/vocab/reviews",
   "/api/vocab/settings",
@@ -154,7 +155,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 78);
+      assert.equal(operations.length, 80);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -406,7 +407,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    78
+    80
   );
 });
 

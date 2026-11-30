@@ -1377,20 +1377,20 @@
                     </label>
                   </div>
                   <div id="vocab-empty" class="vocab-empty" hidden>
-                    尚未导入教材，可先批量粘贴录入。
+                    尚未导入教材。
                   </div>
                   <div id="vocab-word-list" class="vocab-word-list"></div>
                   <form id="vocab-paste-form" class="vocab-paste">
                     <label class="field">
                       <span>
                         批量粘贴录入
-                        <small>每行「词 [拼音] [释义]」，英语每行「word 中文释义」</small>
+                        <small>每行：词 拼音 释义</small>
                       </span>
                       <textarea
                         id="vocab-paste-text"
                         rows="4"
                         maxlength="20000"
-                        placeholder="春风 chūn fēng 春天的风&#10;月亮 yuè liang"
+                        placeholder="春风 chūn fēng 春天的风&#10;apple 苹果"
                       ></textarea>
                     </label>
                     <div class="vocab-actions">
@@ -1834,6 +1834,65 @@
           这一天还没有作答记录
         </p>
       </div>
+    </dialog>
+
+    <dialog
+      id="vocab-edit-dialog"
+      class="add-dialog vocab-edit-dialog"
+      aria-labelledby="vocab-edit-title"
+    >
+      <form id="vocab-edit-form">
+        <div class="dialog-header">
+          <div>
+            <span class="section-kicker">字词库</span>
+            <h2 id="vocab-edit-title">修改词条</h2>
+          </div>
+          <button
+            class="icon-button"
+            type="button"
+            id="vocab-edit-close"
+            aria-label="关闭"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <div class="dialog-body vocab-edit-body">
+          <div class="form-row">
+            <label class="field">
+              <span>词条</span>
+              <input id="vocab-edit-word" maxlength="50" required />
+            </label>
+            <label class="field">
+              <span>类别</span>
+              <select id="vocab-edit-list-type"></select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="field">
+              <span id="vocab-edit-pinyin-label">拼音</span>
+              <input id="vocab-edit-pinyin" maxlength="100" />
+            </label>
+            <label class="field">
+              <span>释义</span>
+              <input id="vocab-edit-meaning" maxlength="200" />
+            </label>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <div class="vocab-edit-actions">
+            <button
+              class="secondary-button"
+              type="button"
+              id="vocab-edit-cancel"
+            >
+              取消
+            </button>
+            <button class="primary-button" type="submit">保存修改</button>
+          </div>
+        </div>
+      </form>
     </dialog>
 
     <div id="toast-region" class="toast-region" aria-live="polite"></div>

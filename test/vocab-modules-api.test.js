@@ -219,6 +219,8 @@ function referenceIds(directory) {
       en6Id,
       zh5Unit,
       zh6Unit,
+      en5Unit,
+      en6Unit,
       zh5Lesson1: lessonId(zh5Unit, 1),
       zh6Lesson2: lessonId(zh6Unit, 2),
       en5Lesson: lessonId(en5Unit, 1),
@@ -232,6 +234,7 @@ function referenceIds(directory) {
       zh5ShanOccurrence: occurrenceId(zh5Unit, 1, "会写"),
       zh5ShuiOccurrence: occurrenceId(zh5Unit, 1, "会认"),
       zh6ShanOccurrence: occurrenceId(zh6Unit, 2, "会认"),
+      zh6ShanWrittenOccurrence: occurrenceId(zh6Unit, 1, "会写"),
       appleOccurrence: one(
         "SELECT id FROM en_occurrences WHERE unit_id = ? AND term_id = ?",
         en5Unit,
@@ -724,5 +727,190 @@ test("首页计数与墨水屏学习包按生效教材过滤", async () => {
       deferred: 0,
       reviewedToday: 1
     });
+  });
+});
+
+test("修改教材词条：拼音释义与类别生效，重复词条报 400", async () => {
+  await withModuleServer(async (server) => {
+    const { ids } = server;
+    const patched = await api(
+      server,
+      `/api/vocab/occurrences/${ids.zh5ShanOccurrence}`,
+      {
+        method: "PATCH",
+        body: {
+          subject: "chinese",
+          pinyin: "shàn",
+          meaning: "测试释义",
+          listType: "会认"
+        }
+      }
+    );
+    assert.equal(patched.status, 200);
+    assert.equal(patched.data.word, "山");
+    assert.equal(patched.data.pinyin, "shàn");
+    assert.equal(patched.data.meaning, "测试释义");
+    assert.equal(patched.data.listType, "会认");
+
+    const renamed = await api(
+      server,
+      `/api/vocab/occurrences/${ids.zh5ShanOccurrence}`,
+      { method: "PATCH", body: { subject: "chinese", word: "高山" } }
+    );
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.data.word, "高山");
+
+    const listed = await api(
+      server,
+      `/api/vocab/occurrences?subject=chinese&lessonId=${ids.zh5Lesson1}`
+    );
+    assert.deepEqual(
+      listed.data.items.map((item) => [
+        item.word,
+        item.pinyin,
+        item.meaning,
+        item.listType
+      ]),
+      [
+        ["高山", "shàn", "测试释义", "会认"],
+        ["水", "shuǐ", "", "会认"]
+      ]
+    );
+
+    const duplicate = await api(
+      server,
+      `/api/vocab/occurrences/${ids.zh5ShanOccurrence}`,
+      { method: "PATCH", body: { subject: "chinese", word: "水" } }
+    );
+    assert.equal(duplicate.status, 400);
+
+    const english = await api(
+      server,
+      `/api/vocab/occurrences/${ids.appleOccurrence}`,
+      {
+        method: "PATCH",
+        body: {
+          subject: "english",
+          phonetic: "ˈæpəl",
+          meaning: "苹果（改）"
+        }
+      }
+    );
+    assert.equal(english.status, 200);
+    assert.equal(english.data.phonetic, "ˈæpəl");
+    assert.equal(english.data.meaning, "苹果（改）");
+    assert.equal(english.data.pinyin, "");
+
+    assert.equal(
+      (
+        await api(server, `/api/vocab/occurrences/${ids.appleOccurrence}`, {
+          method: "PATCH",
+          body: { subject: "english" }
+        })
+      ).status,
+      400
+    );
+    assert.equal(
+      (
+        await api(server, "/api/vocab/occurrences/999999", {
+          method: "PATCH",
+          body: { subject: "chinese", meaning: "x" }
+        })
+      ).status,
+      404
+    );
+    assert.equal(
+      (
+        await api(server, `/api/vocab/occurrences/${ids.appleOccurrence}`, {
+          method: "PATCH",
+          body: { subject: "math", meaning: "x" }
+        })
+      ).status,
+      400
+    );
+  });
+});
+
+test("删除教材词条：仅删本册挂载，最后一处删除清理主词条与复习条目", async () => {
+  await withModuleServer(async (server) => {
+    const { ids } = server;
+    const enrolled = await api(server, "/api/vocab/items", {
+      method: "POST",
+      body: {
+        subject: "chinese",
+        termId: ids.shanTermId,
+        sourceOccurrenceId: ids.zh5ShanOccurrence,
+        dueAt: TODAY
+      }
+    });
+    assert.equal(enrolled.status, 201);
+
+    const firstDelete = await api(
+      server,
+      `/api/vocab/occurrences/${ids.zh5ShanOccurrence}?subject=chinese`,
+      { method: "DELETE" }
+    );
+    assert.equal(firstDelete.status, 200);
+    assert.deepEqual(firstDelete.data, { deleted: true, removedItems: 0 });
+    const remainingItems = await api(server, "/api/vocab/items?subject=chinese");
+    assert.deepEqual(
+      remainingItems.data.items.map((item) => item.term),
+      ["山"]
+    );
+    const zh5Words = await api(
+      server,
+      `/api/vocab/occurrences?subject=chinese&lessonId=${ids.zh5Lesson1}`
+    );
+    assert.deepEqual(
+      zh5Words.data.items.map((item) => item.word),
+      ["水"]
+    );
+
+    const lastDelete = await api(
+      server,
+      `/api/vocab/occurrences/${ids.zh6ShanOccurrence}?subject=chinese`,
+      { method: "DELETE" }
+    );
+    assert.equal(lastDelete.status, 200);
+    assert.deepEqual(lastDelete.data, { deleted: true, removedItems: 0 });
+    const stillEnrolled = await api(server, "/api/vocab/items?subject=chinese");
+    assert.deepEqual(
+      stillEnrolled.data.items.map((item) => item.term),
+      ["山"]
+    );
+
+    const termDelete = await api(
+      server,
+      `/api/vocab/occurrences/${ids.zh6ShanWrittenOccurrence}?subject=chinese`,
+      { method: "DELETE" }
+    );
+    assert.equal(termDelete.status, 200);
+    assert.deepEqual(termDelete.data, { deleted: true, removedItems: 1 });
+    const clearedItems = await api(server, "/api/vocab/items?subject=chinese");
+    assert.deepEqual(clearedItems.data.items, []);
+    assert.equal(
+      (
+        await api(
+          server,
+          `/api/vocab/occurrences/${ids.zh6ShanWrittenOccurrence}?subject=chinese`,
+          { method: "DELETE" }
+        )
+      ).status,
+      404
+    );
+
+    const appleDelete = await api(
+      server,
+      `/api/vocab/occurrences/${ids.appleOccurrence}?subject=english`,
+      { method: "DELETE" }
+    );
+    assert.equal(appleDelete.status, 200);
+    assert.deepEqual(appleDelete.data, { deleted: true, removedItems: 0 });
+    const enWords = await api(
+      server,
+      `/api/vocab/occurrences?subject=english&unitId=${ids.en5Unit}`
+    );
+    assert.equal(enWords.status, 200);
+    assert.deepEqual(enWords.data.items, []);
   });
 });
