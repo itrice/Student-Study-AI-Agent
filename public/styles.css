@@ -6608,6 +6608,17 @@ body.review-focus-mode #view-review .review-attachments img {
   gap: 8px;
 }
 
+.vocab-status-select {
+  min-width: 118px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--ink);
+  background: #fff;
+  font-size: var(--text-label);
+}
+
 .tag.is-mastered {
   color: var(--green-dark);
   background: var(--green-pale);
@@ -7445,6 +7456,33 @@ body.garden-drawer-open {
 .vocab-learn-selectors {
   flex: 1 1 380px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.vocab-training-controls {
+  display: grid;
+  width: 100%;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.vocab-training-controls[hidden] {
+  display: none;
+}
+
+.vocab-training-controls .field {
+  max-width: 480px;
+}
+
+.vocab-training-controls .vocab-note {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.vocab-training-controls .garden-actions {
+  margin: 0;
 }
 
 .vocab-learn-banner {

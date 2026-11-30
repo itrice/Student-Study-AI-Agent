@@ -2131,7 +2131,7 @@ const vocabItemSchema = {
     meaning: { type: "string" },
     intervalIndex: { type: "integer", minimum: 0, maximum: 4 },
     dueAt: anyOfNullable({ type: "string", format: "date" }),
-    status: { type: "string", enum: ["active", "mastered"] },
+    status: { type: "string", enum: ["active", "mastered", "unknown"] },
     consecutiveCorrect: { type: "integer", minimum: 0 },
     lapses: { type: "integer", minimum: 0 },
     sourceOccurrenceId: anyOfNullable({ type: "integer", minimum: 1 }),
@@ -2238,7 +2238,7 @@ const vocabItemsCreatedSchema = {
 const vocabItemPatchSchema = {
   type: "object",
   properties: {
-    status: { type: "string", enum: ["active", "mastered"] },
+    status: { type: "string", enum: ["active", "mastered", "unknown"] },
     dueAt: anyOfNullable({ type: "string", format: "date" })
   },
   additionalProperties: false
@@ -2402,6 +2402,73 @@ const vocabSettingsInputSchema = {
   additionalProperties: false
 };
 
+const vocabTrainingPlanInputSchema = {
+  type: "object",
+  required: ["textbookId", "durationDays"],
+  properties: {
+    textbookId: { type: "integer", minimum: 1 },
+    durationDays: { type: "integer", minimum: 1, maximum: 3650 }
+  },
+  additionalProperties: false
+};
+
+const vocabTrainingPlanSchema = {
+  type: "object",
+  required: [
+    "textbookId",
+    "textbookName",
+    "totalWords",
+    "remainingNewWords",
+    "durationDays",
+    "startedOn",
+    "targetDate",
+    "daysRemaining",
+    "recommendedDays",
+    "dailyLimit",
+    "todayNewCount",
+    "todayNewWords",
+    "dueReviewCount",
+    "todayReviewCount",
+    "deferredReviewCount"
+  ],
+  properties: {
+    textbookId: { type: "integer", minimum: 1 },
+    textbookName: { type: "string" },
+    totalWords: { type: "integer", minimum: 0 },
+    remainingNewWords: { type: "integer", minimum: 0 },
+    durationDays: anyOfNullable({ type: "integer", minimum: 1, maximum: 3650 }),
+    startedOn: anyOfNullable({ type: "string", format: "date" }),
+    targetDate: anyOfNullable({ type: "string", format: "date" }),
+    daysRemaining: anyOfNullable({ type: "integer", minimum: 1 }),
+    recommendedDays: { type: "integer", minimum: 1 },
+    dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
+    todayNewCount: { type: "integer", minimum: 0 },
+    todayNewWords: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["itemId", "termId", "word", "phonetic", "meaning", "listType"],
+        properties: {
+          itemId: anyOfNullable({ type: "integer", minimum: 1 }),
+          termId: { type: "integer", minimum: 1 },
+          occurrenceId: anyOfNullable({ type: "integer", minimum: 1 }),
+          word: { type: "string" },
+          phonetic: { type: "string" },
+          meaning: { type: "string" },
+          listType: anyOfNullable({ type: "string" }),
+          unitId: anyOfNullable({ type: "integer", minimum: 1 }),
+          lessonId: anyOfNullable({ type: "integer", minimum: 1 })
+        },
+        additionalProperties: false
+      }
+    },
+    dueReviewCount: { type: "integer", minimum: 0 },
+    todayReviewCount: { type: "integer", minimum: 0 },
+    deferredReviewCount: { type: "integer", minimum: 0 }
+  },
+  additionalProperties: false
+};
+
 const vocabDictationItemSchema = {
   type: "object",
   required: ["prompt"],
@@ -2417,9 +2484,9 @@ const vocabDictationItemSchema = {
     dueAt: anyOfNullable({ type: "string", format: "date" }),
     prompt: {
       type: "string",
-      description: "听写提示；今日听写不下发答案，scope=review 时答案由 answer 字段返回。"
+      description: "听写提示；今日听写不下发答案，scope=review 或 new 时由 answer 字段返回。"
     },
-    answer: { type: "string", description: "复习模式用于前端核对的标准答案。" },
+    answer: { type: "string", description: "训练或复习模式用于前端核对的标准答案。" },
     detail: { type: "string", description: "拼音或音标等细节。" },
     meaning: { type: "string", description: "释义。" }
   },
@@ -2829,6 +2896,8 @@ const components = {
     VocabReviewsResult: vocabReviewsResultSchema,
     VocabSettings: vocabSettingsSchema,
     VocabSettingsInput: vocabSettingsInputSchema,
+    VocabTrainingPlan: vocabTrainingPlanSchema,
+    VocabTrainingPlanInput: vocabTrainingPlanInputSchema,
     VocabTextbookSummary: vocabTextbookSummarySchema,
     VocabTextbooks: vocabTextbooksSchema,
     VocabDictationItem: vocabDictationItemSchema,
@@ -4782,7 +4851,10 @@ Object.assign(paths, {
           in: "query",
           required: false,
           description: "状态；缺省或 all 返回全部",
-          schema: { type: "string", enum: ["active", "mastered", "all"] }
+          schema: {
+            type: "string",
+            enum: ["active", "mastered", "unknown", "all"]
+          }
         },
         {
           name: "scope",
@@ -4829,7 +4901,7 @@ Object.assign(paths, {
     patch: {
       tags: ["字词"],
       summary: "调整字词条目状态或到期日",
-      description: "可手动标记 mastered 停排、恢复 active（按第 1 档重新开始）或指定到期日。",
+      description: "可手动设为 active、mastered 或 unknown；unknown 暂停进入复习队列。",
       operationId: "updateVocabItem",
       parameters: [idParameter("字词条目编号")],
       requestBody: requestBody(ref("VocabItemPatch"), {
@@ -5162,7 +5234,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "更新字词复习设置",
       description:
-        "每日复习上限 5～100；英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
+        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
       operationId: "updateVocabSettings",
       requestBody: requestBody(ref("VocabSettingsInput"), {
         example: {
@@ -5177,12 +5249,50 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/vocab/training-plan": {
+    get: {
+      tags: ["字词"],
+      summary: "读取英语单词训练计划",
+      description:
+        "按词书返回未复习新词、计划剩余天数和今日新词；推荐完成天数按每日上限折算。",
+      operationId: "getVocabTrainingPlan",
+      parameters: [
+        {
+          name: "textbookId",
+          in: "query",
+          required: true,
+          description: "英语词书或教材编号",
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      responses: {
+        200: jsonResponse("单词训练计划", ref("VocabTrainingPlan")),
+        400: errorResponse("词书编号无效"),
+        404: errorResponse("没有找到英语词书")
+      }
+    },
+    put: {
+      tags: ["字词"],
+      summary: "设置英语单词训练计划",
+      description:
+        "保存所选英语词书的完成天数；每日新词根据尚未复习词数和剩余天数动态均分。每日到期复习继续使用既有间隔排期和每日上限。",
+      operationId: "saveVocabTrainingPlan",
+      requestBody: requestBody(ref("VocabTrainingPlanInput"), {
+        example: { textbookId: 1, durationDays: 60 }
+      }),
+      responses: {
+        200: jsonResponse("更新后的单词训练计划", ref("VocabTrainingPlan")),
+        400: errorResponse("完成天数无效"),
+        404: errorResponse("没有找到英语词书")
+      }
+    }
+  },
   "/api/vocab/dictation": {
     get: {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 时返回该分类全部归属条目，不受每日上限截断。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 返回该分类全部归属条目，scope=new 返回训练计划中的今日新词。",
       operationId: "getVocabDictation",
       parameters: [
         {
@@ -5204,8 +5314,8 @@ Object.assign(paths, {
           in: "query",
           required: false,
           description:
-            "传 review 时按 status 返回复习听写队列（含答案/拼音/释义），不应用每日上限。",
-          schema: { type: "string", enum: ["review"] }
+            "review 按 status 返回复习队列；new 返回英语训练计划的今日新词。",
+          schema: { type: "string", enum: ["review", "new"] }
         },
         {
           name: "status",
