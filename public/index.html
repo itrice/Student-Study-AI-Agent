@@ -1218,7 +1218,7 @@
               </div>
             </section>
 
-            <section class="settings-entry" aria-labelledby="settings-entry-vocab-title">
+            <section class="settings-entry" aria-labelledby="settings-entry-vocab-chinese-title">
               <div class="settings-entry-head">
                 <span class="settings-entry-icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -1226,18 +1226,44 @@
                     <path d="M14 4.5V8h3M8 12h6M8 15.5h4" />
                   </svg>
                 </span>
-                <h2 id="settings-entry-vocab-title">字词库管理</h2>
+                <h2 id="settings-entry-vocab-chinese-title">语文字词</h2>
                 <a
                   class="secondary-button settings-entry-action"
-                  href="#settings/vocab-library"
-                >管理字词库</a>
+                  href="#settings/vocab-chinese"
+                  aria-label="管理语文字词"
+                >管理字词</a>
               </div>
               <div class="settings-entry-body">
                 <p class="settings-entry-desc">
-                  按教材维护生字词与复习参数。
+                  按教材维护生字、词语与拼音。
                 </p>
                 <p class="settings-entry-current">
-                  当前：<span class="tag" id="settings-vocab-status">加载中…</span>
+                  当前：<span class="tag" id="settings-vocab-chinese-status">加载中…</span>
+                </p>
+              </div>
+            </section>
+
+            <section class="settings-entry" aria-labelledby="settings-entry-vocab-english-title">
+              <div class="settings-entry-head">
+                <span class="settings-entry-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 5h9M8.5 3v2M11.5 5c0 4-3 7-7 8" />
+                    <path d="m13 21 4-9 4 9M14.5 18h5" />
+                  </svg>
+                </span>
+                <h2 id="settings-entry-vocab-english-title">英语单词</h2>
+                <a
+                  class="secondary-button settings-entry-action"
+                  href="#settings/vocab-english"
+                  aria-label="管理英语单词"
+                >管理单词</a>
+              </div>
+              <div class="settings-entry-body">
+                <p class="settings-entry-desc">
+                  按教材维护单词、短语与音标。
+                </p>
+                <p class="settings-entry-current">
+                  当前：<span class="tag" id="settings-vocab-english-status">加载中…</span>
                 </p>
               </div>
             </section>
@@ -1392,7 +1418,7 @@
                 <section class="panel vocab-panel" aria-labelledby="vocab-library-title">
                   <div class="panel-heading">
                     <div>
-                      <span class="section-kicker">字词库</span>
+                      <span class="section-kicker" id="vocab-library-kicker">语文字词</span>
                       <h2 id="vocab-library-title">按教材查看字词</h2>
                     </div>
                     <span class="tag" id="vocab-library-count">0 条</span>
@@ -1409,7 +1435,7 @@
                     <label class="field">
                       <span>
                         批量粘贴录入
-                        <small>每行：词 拼音 释义</small>
+                        <small id="vocab-paste-hint">每行：词 拼音 释义</small>
                       </span>
                       <textarea
                         id="vocab-paste-text"
@@ -1845,7 +1871,7 @@
       <form id="vocab-edit-form">
         <div class="dialog-header">
           <div>
-            <span class="section-kicker">字词库</span>
+            <span class="section-kicker" id="vocab-edit-kicker">字词库</span>
             <h2 id="vocab-edit-title">修改词条</h2>
           </div>
           <button

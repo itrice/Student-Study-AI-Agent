@@ -2410,10 +2410,15 @@ const settingsSubpageMeta = {
     title: "审计日志",
     description: "只读教材切换记录。"
   },
-  "vocab-library": {
+  "vocab-chinese": {
     kicker: "系统配置",
-    title: "字词库管理",
-    description: "按教材维护生字词。"
+    title: "语文字词",
+    description: "按教材维护生字、词语与拼音。"
+  },
+  "vocab-english": {
+    kicker: "系统配置",
+    title: "英语单词",
+    description: "按教材维护单词、短语与音标。"
   }
 };
 
@@ -2430,10 +2435,20 @@ function showSettingsSubpage(subpage, { updateHash = true } = {}) {
   if (textbooks) textbooks.hidden = normalized !== "textbooks";
   const audit = $("#curriculum-history");
   if (audit) audit.hidden = normalized !== "audit";
+  const vocabSubject =
+    normalized === "vocab-chinese"
+      ? "chinese"
+      : normalized === "vocab-english"
+        ? "english"
+        : null;
   const vocabLibrary = $("#settings-vocab-library");
-  if (vocabLibrary) vocabLibrary.hidden = normalized !== "vocab-library";
+  if (vocabLibrary) vocabLibrary.hidden = !vocabSubject;
   const vocabReview = $("#settings-vocab-review");
   if (vocabReview) vocabReview.hidden = Boolean(normalized);
+  if (vocabSubject) {
+    state.vocab.library.subject = vocabSubject;
+    renderVocabLibraryHeading(vocabSubject);
+  }
   if (normalized) {
     const meta = settingsSubpageMeta[normalized];
     const kicker = $("#settings-subpage-kicker");
@@ -2456,7 +2471,10 @@ function applySettingsRoute(route) {
     history.replaceState(null, "", "#settings");
   }
   showSettingsSubpage(route.settingsSubpage, { updateHash: false });
-  if (route.settingsSubpage === "vocab-library") {
+  if (
+    route.settingsSubpage === "vocab-chinese" ||
+    route.settingsSubpage === "vocab-english"
+  ) {
     loadVocabLibrary().catch((error) => showToast(error.message, true));
   }
 }
@@ -3446,6 +3464,7 @@ function renderSettings() {
     indexLabel.textContent =
       state.curriculum?.currentTextbook?.displayName || "未设置";
   }
+  renderVocabLibraryCards();
   list.replaceChildren();
   if (subject === "math") renderMathTextbookCards(list);
   else renderVocabTextbookCards(list, subject);
@@ -7055,17 +7074,69 @@ async function loadVocabModule(subject) {
 }
 
 const VOCAB_LIBRARY_BOOK_KEY = "vocab-library:textbook";
+const VOCAB_LIBRARY_LABELS = Object.freeze({
+  chinese: {
+    kicker: "语文字词",
+    title: "按教材查看字词",
+    subjectLabel: "语文",
+    termLabel: "字词",
+    pasteHint: "每行：词 拼音 释义",
+    placeholder: "春风 chūn fēng 春天的风\n词语 cí yǔ 词和短语",
+    empty: "尚未导入语文教材。"
+  },
+  english: {
+    kicker: "英语单词",
+    title: "按教材查看单词",
+    subjectLabel: "英语",
+    termLabel: "单词",
+    pasteHint: "每行：单词 音标 释义",
+    placeholder: "apple ˈæpəl 苹果\ngood morning 早上好",
+    empty: "尚未导入英语教材。"
+  }
+});
 
-function writeVocabLibraryBook(textbookId) {
+function vocabLibraryBookKey(subject) {
+  return `${VOCAB_LIBRARY_BOOK_KEY}:${subject}`;
+}
+
+function readVocabLibraryBook(subject, textbooks) {
+  try {
+    const stored = Number(window.localStorage.getItem(vocabLibraryBookKey(subject)));
+    if (textbooks.some((book) => book.id === stored)) return stored;
+    const legacy = Number(window.localStorage.getItem(VOCAB_LIBRARY_BOOK_KEY));
+    if (textbooks.some((book) => book.id === legacy)) return legacy;
+  } catch (error) {
+    return null;
+  }
+  return null;
+}
+
+function writeVocabLibraryBook(subject, textbookId) {
+  if (!subject) return;
   try {
     if (textbookId) {
-      window.localStorage.setItem(VOCAB_LIBRARY_BOOK_KEY, String(textbookId));
+      window.localStorage.setItem(vocabLibraryBookKey(subject), String(textbookId));
     } else {
-      window.localStorage.removeItem(VOCAB_LIBRARY_BOOK_KEY);
+      window.localStorage.removeItem(vocabLibraryBookKey(subject));
     }
   } catch (error) {
     // localStorage 可能被禁用，忽略即可
   }
+}
+
+function renderVocabLibraryHeading(subject) {
+  const config = VOCAB_LIBRARY_LABELS[subject];
+  if (!config) return;
+  const kicker = $("#vocab-library-kicker");
+  if (kicker) kicker.textContent = config.kicker;
+  const title = $("#vocab-library-title");
+  if (title) title.textContent = config.title;
+  const hint = $("#vocab-paste-hint");
+  if (hint) hint.textContent = config.pasteHint;
+  const textarea = $("#vocab-paste-text");
+  if (textarea) textarea.placeholder = config.placeholder;
+  const empty = $("#vocab-empty");
+  if (empty) empty.textContent = config.empty;
 }
 
 function renderVocabLibraryBookSelect() {
@@ -7073,20 +7144,16 @@ function renderVocabLibraryBookSelect() {
   const select = $("#vocab-library-textbook-select");
   if (!select) return;
   select.replaceChildren();
-  for (const subject of ["chinese", "english"]) {
-    const books = lib.textbooks.filter((book) => book.subject === subject);
-    if (!books.length) continue;
-    const group = document.createElement("optgroup");
-    group.label = VOCAB_SUBJECT_LABELS[subject];
-    for (const book of books) {
-      const option = createElement("option", "", book.name);
-      option.value = String(book.id);
-      option.title = book.name;
-      group.append(option);
-    }
-    select.append(group);
+  const books = lib.textbooks.filter(
+    (book) => !lib.subject || book.subject === lib.subject
+  );
+  for (const book of books) {
+    const option = createElement("option", "", book.name);
+    option.value = String(book.id);
+    option.title = book.name;
+    select.append(option);
   }
-  select.disabled = lib.textbooks.length === 0;
+  select.disabled = books.length === 0;
   if (lib.textbookId) select.value = String(lib.textbookId);
 }
 
@@ -7124,11 +7191,12 @@ function renderVocabOccurrences() {
   const list = $("#vocab-word-list");
   list.replaceChildren();
   if (!rows.length) {
+    const config = VOCAB_LIBRARY_LABELS[lib.subject] || {};
     const message = !lib.loaded
       ? "正在加载教材目录…"
       : lib.textbooks.length
-        ? "还没有词条，可在下方录入。"
-        : "尚未导入教材。";
+        ? `还没有${config.termLabel || "词条"}，可在下方录入。`
+        : config.empty || "尚未导入教材。";
     list.append(createElement("p", "vocab-note", message));
     return;
   }
@@ -7184,32 +7252,26 @@ function renderVocabOccurrences() {
 
 async function loadVocabLibrary() {
   const lib = state.vocab.library;
+  const subject = VOCAB_LIBRARY_LABELS[lib.subject] ? lib.subject : "chinese";
   const requestId = ++lib.request;
-  const [chinese, english] = await Promise.all([
-    api("/api/vocab/textbooks?subject=chinese"),
-    api("/api/vocab/textbooks?subject=english")
-  ]);
+  const catalog = await api(`/api/vocab/textbooks?subject=${subject}`);
   if (requestId !== lib.request) return;
-  lib.textbooks = [
-    ...(chinese.textbooks || []).map((book) => ({
-      ...book,
-      subject: "chinese"
-    })),
-    ...(english.textbooks || []).map((book) => ({
-      ...book,
-      subject: "english"
-    }))
-  ];
-  const stored = Number(window.localStorage.getItem(VOCAB_LIBRARY_BOOK_KEY));
+  lib.subject = subject;
+  lib.textbooks = (catalog.textbooks || []).map((book) => ({
+    ...book,
+    subject
+  }));
+  const stored = readVocabLibraryBook(subject, lib.textbooks);
   const book =
     lib.textbooks.find((entry) => entry.id === stored) ||
+    lib.textbooks.find((entry) => entry.id === catalog.currentTextbookId) ||
     lib.textbooks[0] ||
     null;
   lib.textbookId = book ? book.id : null;
-  lib.subject = book ? book.subject : null;
   lib.pasteUnitId = null;
   lib.loaded = true;
-  writeVocabLibraryBook(lib.textbookId);
+  writeVocabLibraryBook(subject, lib.textbookId);
+  renderVocabLibraryHeading(subject);
   renderVocabLibraryBookSelect();
   await loadVocabLibraryData();
 }
@@ -7275,11 +7337,27 @@ function renderVocabSettings() {
   if (mode && settings && document.activeElement !== mode) {
     mode.value = settings.englishMode;
   }
-  const status = $("#settings-vocab-status");
-  if (status && settings) {
-    status.textContent = `每日 ${settings.dailyLimit} 条 · ${
-      settings.englishMode === "zh_to_en" ? "中→英" : "英→中"
-    }`;
+}
+
+function renderVocabLibraryCards() {
+  const entries = [
+    ["chinese", "settings-vocab-chinese-status"],
+    ["english", "settings-vocab-english-status"]
+  ];
+  for (const [subject, id] of entries) {
+    const label = $(`#${id}`);
+    if (!label) continue;
+    const options = state.vocab.textbookOptions?.[subject];
+    if (!options) {
+      label.textContent = "加载中…";
+      continue;
+    }
+    const current = (options.textbooks || []).find(
+      (book) => book.id === options.currentTextbookId
+    );
+    label.textContent = current
+      ? `${current.name}${options.isDefault ? "（自动）" : ""}`
+      : "暂无教材";
   }
 }
 
@@ -7359,6 +7437,11 @@ const vocabEditConfig = {
 
 function openVocabEditDialog(occurrence) {
   const config = vocabEditConfig[state.vocab.library.subject];
+  const kicker = $("#vocab-edit-kicker");
+  if (kicker) {
+    kicker.textContent =
+      VOCAB_LIBRARY_LABELS[state.vocab.library.subject]?.kicker || "字词库";
+  }
   const dialog = $("#vocab-edit-dialog");
   if (!config || !dialog) return;
   state.vocab.editOccurrenceId = occurrence.occurrenceId;
@@ -7861,7 +7944,7 @@ function bindVocabLibraryControls() {
       lib.textbookId = book ? book.id : null;
       lib.subject = book ? book.subject : null;
       lib.pasteUnitId = null;
-      writeVocabLibraryBook(lib.textbookId);
+      writeVocabLibraryBook(lib.subject, lib.textbookId);
       loadVocabLibraryData().catch((error) => showToast(error.message, true));
     });
   }
