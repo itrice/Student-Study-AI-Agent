@@ -6449,6 +6449,21 @@ body.review-focus-mode #view-review .review-attachments img {
   min-height: 44px;
 }
 
+.vocab-library-book {
+  max-width: 360px;
+}
+
+.vocab-paste-target {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px;
+}
+
+.settings-vocab-review {
+  margin-top: 18px;
+}
+
 .vocab-word-list,
 .vocab-grading-list {
   display: flex;
@@ -6596,6 +6611,7 @@ body.review-focus-mode #view-review .review-attachments img {
 
 @media (max-width: 560px) {
   .vocab-selectors,
+  .vocab-paste-target,
   .vocab-settings-form {
     grid-template-columns: minmax(0, 1fr);
   }

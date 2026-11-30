@@ -2275,6 +2275,14 @@ async function handleApi(request, response, url) {
 
   if (request.method === "GET" && url.pathname === "/api/vocab/occurrences") {
     const studentId = currentVocabStudentId();
+    const textbookId = parseVocabOptionalId(url.searchParams.get("textbookId"));
+    if (textbookId) {
+      return sendJson(
+        response,
+        200,
+        vocabStore.listTextbookOccurrences({ studentId, textbookId })
+      );
+    }
     const subject = parseVocabSubject(url.searchParams.get("subject"));
     const unitId = parseVocabOptionalId(url.searchParams.get("unitId"));
     const lessonId = parseVocabOptionalId(url.searchParams.get("lessonId"));
