@@ -125,6 +125,16 @@ test("独立词书不展示教材单元且表格导入不指定单元", () => {
   assert.match(dialog, /id="vocab-wordbook-name"/);
   assert.match(dialog, /id="vocab-wordbook-grade"/);
   assert.match(dialog, /id="vocab-wordbook-semester"/);
+
+  const editDialog = html.slice(
+    html.indexOf('id="vocab-edit-dialog"'),
+    html.indexOf('id="vocab-wordbook-dialog"')
+  );
+  assert.match(
+    editDialog,
+    /<textarea[\s\S]*class="vocab-edit-meaning"[\s\S]*id="vocab-edit-meaning"[\s\S]*rows="4"/
+  );
+  assert.doesNotMatch(editDialog, /<input id="vocab-edit-meaning"/);
 });
 
 test("英语词书使用三态选择并按计划天数实时估算每日新词", () => {

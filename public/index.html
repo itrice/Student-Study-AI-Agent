@@ -1990,16 +1990,19 @@
               <select id="vocab-edit-list-type"></select>
             </label>
           </div>
-          <div class="form-row">
-            <label class="field">
-              <span id="vocab-edit-pinyin-label">拼音</span>
-              <input id="vocab-edit-pinyin" maxlength="100" />
-            </label>
-            <label class="field">
-              <span>释义</span>
-              <input id="vocab-edit-meaning" maxlength="200" />
-            </label>
-          </div>
+          <label class="field">
+            <span id="vocab-edit-pinyin-label">拼音</span>
+            <input id="vocab-edit-pinyin" maxlength="100" />
+          </label>
+          <label class="field">
+            <span>释义</span>
+            <textarea
+              class="vocab-edit-meaning"
+              id="vocab-edit-meaning"
+              maxlength="200"
+              rows="4"
+            ></textarea>
+          </label>
           <div class="vocab-edit-promote" id="vocab-edit-promote-wrap" hidden>
             <p class="vocab-note">
               主释义：<span id="vocab-edit-main-meaning"></span>
