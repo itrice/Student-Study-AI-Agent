@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { EINK_FONT_FAMILY } from "./fonts.js";
 import {
   EINK_HEIGHT,
+  EINK_SVG_SCALE,
   EINK_WIDTH,
   rasterizeSvg
 } from "./render.js";
 
-export const EINK_DASHBOARD_LAYOUT_VERSION = "eink-dashboard-v1";
+export const EINK_DASHBOARD_LAYOUT_VERSION = "eink-dashboard-v2";
 export const EINK_QUOTE_VERSION = "eink-quotes-v1";
 
 export const EINK_QUOTES = Object.freeze([
@@ -57,7 +58,8 @@ function textElement({
 function svgDocument(elements) {
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" ` +
-    `width="${EINK_WIDTH}" height="${EINK_HEIGHT}" ` +
+    `width="${EINK_WIDTH * EINK_SVG_SCALE}" ` +
+    `height="${EINK_HEIGHT * EINK_SVG_SCALE}" ` +
     `viewBox="0 0 ${EINK_WIDTH} ${EINK_HEIGHT}" ` +
     `font-family="${escapeXml(FONT_STACK)}" fill="black">` +
     `${elements.join("")}</svg>`

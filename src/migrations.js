@@ -2028,6 +2028,206 @@ const VOCAB_MIGRATION_CHECKSUM_SOURCE = JSON.stringify({
   schema: VOCAB_SCHEMA_SQL
 });
 
+const VOCAB_TEXTBOOK_SETTINGS_SCHEMA_SQL = `
+  ALTER TABLE vocab_settings
+  ADD COLUMN chinese_textbook_id INTEGER
+    REFERENCES textbooks(id) ON DELETE SET NULL;
+
+  ALTER TABLE vocab_settings
+  ADD COLUMN english_textbook_id INTEGER
+    REFERENCES textbooks(id) ON DELETE SET NULL;
+`;
+
+const VOCAB_TEXTBOOK_SETTINGS_REQUIRED_COLUMNS = {
+  vocab_settings: [
+    "student_id",
+    "daily_limit",
+    "english_mode",
+    "chinese_textbook_id",
+    "english_textbook_id",
+    "updated_at"
+  ]
+};
+
+const VOCAB_TEXTBOOK_SETTINGS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_TEXTBOOK_SETTINGS_SCHEMA_SQL
+});
+
+const VOCAB_WORDBOOK_IMPORT_SCHEMA_SQL = `
+  ALTER TABLE en_terms ADD COLUMN example_en TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_terms ADD COLUMN example_zh TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE en_occurrences ADD COLUMN meaning_zh TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_occurrences ADD COLUMN phonetic_in_book TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_occurrences ADD COLUMN pos_in_book TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_occurrences ADD COLUMN example_en_in_book TEXT NOT NULL DEFAULT '';
+  ALTER TABLE en_occurrences ADD COLUMN example_zh_in_book TEXT NOT NULL DEFAULT '';
+`;
+
+const VOCAB_WORDBOOK_IMPORT_REQUIRED_COLUMNS = {
+  en_terms: [
+    "id",
+    "term",
+    "phonetic",
+    "pos",
+    "meaning_zh",
+    "example_en",
+    "example_zh",
+    "created_at",
+    "updated_at"
+  ],
+  en_occurrences: [
+    "id",
+    "term_id",
+    "textbook_id",
+    "unit_id",
+    "lesson_id",
+    "list_type",
+    "position",
+    "meaning_zh",
+    "phonetic_in_book",
+    "pos_in_book",
+    "example_en_in_book",
+    "example_zh_in_book",
+    "review_status",
+    "source_key",
+    "created_at",
+    "updated_at"
+  ]
+};
+
+const VOCAB_WORDBOOK_IMPORT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_WORDBOOK_IMPORT_SCHEMA_SQL
+});
+
+const VOCAB_TRAINING_PLAN_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS vocab_training_plans (
+    student_id INTEGER NOT NULL,
+    textbook_id INTEGER NOT NULL,
+    started_on TEXT NOT NULL,
+    duration_days INTEGER NOT NULL CHECK (duration_days BETWEEN 1 AND 3650),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (student_id, textbook_id),
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(textbook_id) REFERENCES textbooks(id) ON DELETE CASCADE
+  );
+`;
+
+const VOCAB_TRAINING_PLAN_REQUIRED_COLUMNS = {
+  vocab_training_plans: [
+    "student_id",
+    "textbook_id",
+    "started_on",
+    "duration_days",
+    "created_at",
+    "updated_at"
+  ]
+};
+
+const VOCAB_TRAINING_PLAN_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_TRAINING_PLAN_SCHEMA_SQL
+});
+
+const VOCAB_UNKNOWN_STATUS_SCHEMA_SQL = `
+  CREATE TABLE vocab_review_events_v21_backup AS
+  SELECT * FROM vocab_review_events;
+
+  DROP TABLE vocab_review_events;
+
+  CREATE TABLE vocab_items_v21 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('chinese', 'english')),
+    term_id INTEGER NOT NULL,
+    interval_index INTEGER NOT NULL DEFAULT 0
+      CHECK (interval_index BETWEEN 0 AND 4),
+    due_at TEXT,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'mastered', 'unknown')),
+    consecutive_correct INTEGER NOT NULL DEFAULT 0,
+    lapses INTEGER NOT NULL DEFAULT 0,
+    source_occurrence_id INTEGER,
+    last_reviewed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    UNIQUE(student_id, subject, term_id)
+  );
+
+  INSERT INTO vocab_items_v21 (
+    id, student_id, subject, term_id, interval_index, due_at, status,
+    consecutive_correct, lapses, source_occurrence_id, last_reviewed_at,
+    created_at, updated_at
+  )
+  SELECT
+    id, student_id, subject, term_id, interval_index, due_at, status,
+    consecutive_correct, lapses, source_occurrence_id, last_reviewed_at,
+    created_at, updated_at
+  FROM vocab_items;
+
+  DROP TABLE vocab_items;
+  ALTER TABLE vocab_items_v21 RENAME TO vocab_items;
+
+  CREATE INDEX idx_vocab_items_due
+  ON vocab_items(student_id, status, due_at);
+
+  CREATE TABLE vocab_review_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL,
+    result TEXT NOT NULL CHECK (result IN ('correct', 'incorrect')),
+    surface TEXT NOT NULL DEFAULT 'web'
+      CHECK (surface IN ('web', 'eink')),
+    reviewed_at TEXT NOT NULL,
+    interval_before INTEGER NOT NULL,
+    interval_after INTEGER NOT NULL,
+    FOREIGN KEY(item_id) REFERENCES vocab_items(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX idx_vocab_review_events_item
+  ON vocab_review_events(item_id, reviewed_at, id);
+
+  INSERT INTO vocab_review_events (
+    id, item_id, result, surface, reviewed_at, interval_before, interval_after
+  )
+  SELECT
+    id, item_id, result, surface, reviewed_at, interval_before, interval_after
+  FROM vocab_review_events_v21_backup;
+
+  DROP TABLE vocab_review_events_v21_backup;
+`;
+
+const VOCAB_UNKNOWN_STATUS_REQUIRED_COLUMNS = {
+  vocab_items: [
+    "id",
+    "student_id",
+    "subject",
+    "term_id",
+    "interval_index",
+    "due_at",
+    "status",
+    "consecutive_correct",
+    "lapses",
+    "source_occurrence_id",
+    "last_reviewed_at",
+    "created_at",
+    "updated_at"
+  ],
+  vocab_review_events: [
+    "id",
+    "item_id",
+    "result",
+    "surface",
+    "reviewed_at",
+    "interval_before",
+    "interval_after"
+  ]
+};
+
+const VOCAB_UNKNOWN_STATUS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_UNKNOWN_STATUS_SCHEMA_SQL
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -2247,6 +2447,58 @@ export const SCHEMA_MIGRATIONS = [
       db.exec(VOCAB_SCHEMA_SQL);
       for (const [table, columns] of Object.entries(
         VOCAB_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 18,
+    name: "vocab_textbook_settings",
+    checksumSource: VOCAB_TEXTBOOK_SETTINGS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_TEXTBOOK_SETTINGS_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        VOCAB_TEXTBOOK_SETTINGS_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 19,
+    name: "vocab_wordbook_import",
+    checksumSource: VOCAB_WORDBOOK_IMPORT_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_WORDBOOK_IMPORT_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        VOCAB_WORDBOOK_IMPORT_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 20,
+    name: "vocab_wordbook_training_plan",
+    checksumSource: VOCAB_TRAINING_PLAN_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_TRAINING_PLAN_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        VOCAB_TRAINING_PLAN_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 21,
+    name: "vocab_item_unknown_status",
+    checksumSource: VOCAB_UNKNOWN_STATUS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_UNKNOWN_STATUS_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        VOCAB_UNKNOWN_STATUS_REQUIRED_COLUMNS
       )) {
         assertRequiredColumns(db, table, columns);
       }

@@ -7,6 +7,28 @@ export function vocabSpeechLang(subject) {
   return VOCAB_SPEECH_LANGS[subject] || "";
 }
 
+export const VOCAB_AUDIO_SUBJECTS = {
+  chinese: "zh",
+  english: "en"
+};
+
+export function vocabAudioKey(subject, word) {
+  const bucket = VOCAB_AUDIO_SUBJECTS[subject];
+  if (!bucket) return "";
+  const text = String(word ?? "").trim();
+  if (!text) return "";
+  return bucket === "en" ? text.toLowerCase() : text;
+}
+
+export function vocabAudioUrl(manifest, subject, word) {
+  const bucket = VOCAB_AUDIO_SUBJECTS[subject];
+  const key = vocabAudioKey(subject, word);
+  if (!bucket || !key) return "";
+  const hash = manifest?.[bucket]?.[key];
+  if (typeof hash !== "string" || !/^[0-9a-f]{12}$/.test(hash)) return "";
+  return `/vocab-audio/${bucket}/${hash}.mp3`;
+}
+
 export function matchVocabVoice(voices, lang) {
   if (!lang) return null;
   const list = Array.isArray(voices) ? voices : [];

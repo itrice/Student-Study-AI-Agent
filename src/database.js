@@ -371,6 +371,7 @@ function mapTextbook(row) {
     edition: row.edition,
     grade: row.grade,
     semester: row.semester,
+    subject: row.subject,
     displayName: row.display_name,
     selectable: row.selectable === 1,
     reviewStatus: row.review_status,
@@ -6328,6 +6329,20 @@ export class LearningRepository {
       deleted,
       total: Object.values(deleted).reduce((sum, value) => sum + value, 0)
     };
+  }
+
+  listAttemptDays({ studentId, sinceDateKey }) {
+    return this.db
+      .prepare(
+        `SELECT DISTINCT date(a.created_at, '+8 hours') AS day
+         FROM attempts a
+         JOIN mistakes m ON m.id = a.mistake_id
+         WHERE m.student_id = ? AND date(a.created_at, '+8 hours') >= ?
+         ORDER BY day`
+      )
+      .all(studentId, sinceDateKey)
+      .map((row) => row.day)
+      .filter(Boolean);
   }
 
   getDashboard() {

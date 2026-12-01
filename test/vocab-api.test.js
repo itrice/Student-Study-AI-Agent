@@ -508,6 +508,46 @@ test("字词条目支持调整到期日、归档掌握与删除", async () => {
   });
 });
 
+test("字词状态可设为未知待确认并暂停复习", async () => {
+  await withVocabServer(async (server) => {
+    const created = await api(server, "/api/vocab/items", {
+      method: "POST",
+      body: { subject: "english", term: "orange", meaning: "橙子" }
+    });
+    const itemId = created.data.items[0].id;
+    await api(server, `/api/vocab/items/${itemId}`, {
+      method: "PATCH",
+      body: { dueAt: TODAY }
+    });
+
+    const unknown = await api(server, `/api/vocab/items/${itemId}`, {
+      method: "PATCH",
+      body: { status: "unknown" }
+    });
+    assert.equal(unknown.status, 200);
+    assert.equal(unknown.data.status, "unknown");
+    const unknownList = await api(
+      server,
+      "/api/vocab/items?subject=english&status=unknown"
+    );
+    assert.equal(unknownList.data.count, 1);
+
+    const paused = await api(server, "/api/vocab/review/today");
+    assert.equal(
+      paused.data.items.some((entry) => entry.itemId === itemId),
+      false
+    );
+
+    const active = await api(server, `/api/vocab/items/${itemId}`, {
+      method: "PATCH",
+      body: { status: "active" }
+    });
+    assert.equal(active.status, 200);
+    assert.equal(active.data.status, "active");
+    assert.equal(active.data.dueAt, TODAY);
+  });
+});
+
 test("语文听写按课文出课本拼音且不下发汉字答案", async () => {
   await withVocabServer(
     async (server) => {

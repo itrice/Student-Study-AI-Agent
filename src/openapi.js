@@ -494,12 +494,13 @@ const textbookSchema = {
     edition: { type: "string" },
     grade: { type: "integer" },
     semester: { type: "string", enum: ["upper", "lower", "full"] },
+    subject: { type: "string", enum: ["math", "chinese", "english"] },
     displayName: { type: "string" },
     selectable: { type: "boolean" },
     reviewStatus: { type: "string" },
     sourceKey: { type: "string" },
-    createdAt: { type: "string", format: "date-time" },
-    updatedAt: { type: "string", format: "date-time" }
+    createdAt: anyOfNullable({ type: "string", format: "date-time" }),
+    updatedAt: anyOfNullable({ type: "string", format: "date-time" })
   },
   additionalProperties: true
 };
@@ -2118,8 +2119,9 @@ const vocabItemSchema = {
     "updatedAt"
   ],
   properties: {
-    id: { type: "integer", minimum: 1 },
-    studentId: { type: "integer", minimum: 1 },
+    id: anyOfNullable({ type: "integer", minimum: 1 }),
+    itemId: anyOfNullable({ type: "integer", minimum: 1 }),
+    studentId: anyOfNullable({ type: "integer", minimum: 1 }),
     subject: { type: "string", enum: ["chinese", "english"] },
     termId: { type: "integer", minimum: 1 },
     term: { type: "string" },
@@ -2130,11 +2132,16 @@ const vocabItemSchema = {
     meaning: { type: "string" },
     intervalIndex: { type: "integer", minimum: 0, maximum: 4 },
     dueAt: anyOfNullable({ type: "string", format: "date" }),
-    status: { type: "string", enum: ["active", "mastered"] },
+    status: { type: "string", enum: ["active", "mastered", "unknown"] },
     consecutiveCorrect: { type: "integer", minimum: 0 },
     lapses: { type: "integer", minimum: 0 },
     sourceOccurrenceId: anyOfNullable({ type: "integer", minimum: 1 }),
     occurrencePinyin: anyOfNullable({ type: "string" }),
+    unitId: anyOfNullable({ type: "integer", minimum: 1 }),
+    unitName: anyOfNullable({ type: "string" }),
+    lessonId: anyOfNullable({ type: "integer", minimum: 1 }),
+    lessonName: anyOfNullable({ type: "string" }),
+    listType: anyOfNullable({ type: "string" }),
     lastReviewedAt: anyOfNullable({ type: "string", format: "date-time" }),
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" }
@@ -2147,7 +2154,11 @@ const vocabItemsResponseSchema = {
   required: ["items", "count"],
   properties: {
     items: { type: "array", items: ref("VocabItem") },
-    count: { type: "integer", minimum: 0 }
+    count: { type: "integer", minimum: 0 },
+    total: { type: "integer", minimum: 0 },
+    page: { type: "integer", minimum: 1 },
+    pageSize: { type: "integer", minimum: 1, maximum: 100 },
+    hasNext: { type: "boolean" }
   },
   additionalProperties: false
 };
@@ -2232,8 +2243,48 @@ const vocabItemsCreatedSchema = {
 const vocabItemPatchSchema = {
   type: "object",
   properties: {
-    status: { type: "string", enum: ["active", "mastered"] },
+    status: { type: "string", enum: ["active", "mastered", "unknown"] },
     dueAt: anyOfNullable({ type: "string", format: "date" })
+  },
+  additionalProperties: false
+};
+
+const vocabOccurrencePatchSchema = {
+  type: "object",
+  required: ["subject"],
+  properties: {
+    subject: { type: "string", enum: ["chinese", "english"] },
+    word: { type: "string", minLength: 1, maxLength: 50 },
+    pinyin: {
+      type: "string",
+      description: "语文为拼音；英语可传音标（与 phonetic 等价）。"
+    },
+    phonetic: { type: "string", description: "英语本册音标。" },
+    meaning: {
+      type: "string",
+      description:
+        "语文更新主释义；英语更新本册 occurrence 释义，不覆盖主释义。"
+    },
+    pos: { type: "string", maxLength: 20, description: "英语本册词性原文。" },
+    exampleEn: {
+      type: "string",
+      maxLength: 500,
+      description: "英语本册英文例句。"
+    },
+    exampleZh: {
+      type: "string",
+      maxLength: 500,
+      description: "英语本册例句中文。"
+    },
+    promoteMainMeaning: {
+      type: "boolean",
+      description:
+        "英语专用；为 true 时把本册释义写回主词条释义，需显式传 true。"
+    },
+    listType: {
+      type: "string",
+      enum: ["会认", "会写", "词语", "单词", "短语"]
+    }
   },
   additionalProperties: false
 };
@@ -2325,10 +2376,20 @@ const vocabReviewsResultSchema = {
 
 const vocabSettingsSchema = {
   type: "object",
-  required: ["dailyLimit", "englishMode"],
+  required: ["dailyLimit", "englishMode", "textbooks"],
   properties: {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
     englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
+    textbooks: {
+      type: "object",
+      required: ["chinese", "english"],
+      properties: {
+        chinese: anyOfNullable({ type: "integer", minimum: 1 }),
+        english: anyOfNullable({ type: "integer", minimum: 1 })
+      },
+      additionalProperties: false,
+      description: "显式设置的教材编号；null 表示未设置（读取时回退第一本有词教材）。"
+    },
     updatedAt: { type: "string", format: "date-time" }
   },
   additionalProperties: false
@@ -2338,9 +2399,82 @@ const vocabSettingsInputSchema = {
   type: "object",
   properties: {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
-    englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] }
+    englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
+    chineseTextbookId: anyOfNullable({ type: "integer", minimum: 1 }),
+    englishTextbookId: anyOfNullable({ type: "integer", minimum: 1 })
   },
   minProperties: 1,
+  additionalProperties: false
+};
+
+const vocabTrainingPlanInputSchema = {
+  type: "object",
+  required: ["textbookId", "durationDays"],
+  properties: {
+    textbookId: { type: "integer", minimum: 1 },
+    durationDays: { type: "integer", minimum: 1, maximum: 3650 }
+  },
+  additionalProperties: false
+};
+
+const vocabTrainingPlanSchema = {
+  type: "object",
+  required: [
+    "textbookId",
+    "textbookName",
+    "totalWords",
+    "remainingNewWords",
+    "durationDays",
+    "startedOn",
+    "targetDate",
+    "daysRemaining",
+    "recommendedDays",
+    "dailyLimit",
+    "todayNewCount",
+    "todayNewWords",
+    "dueReviewCount",
+    "todayReviewCount",
+    "deferredReviewCount",
+    "activeReviewCount",
+    "masteredReviewCount"
+  ],
+  properties: {
+    textbookId: { type: "integer", minimum: 1 },
+    textbookName: { type: "string" },
+    totalWords: { type: "integer", minimum: 0 },
+    remainingNewWords: { type: "integer", minimum: 0 },
+    durationDays: anyOfNullable({ type: "integer", minimum: 1, maximum: 3650 }),
+    startedOn: anyOfNullable({ type: "string", format: "date" }),
+    targetDate: anyOfNullable({ type: "string", format: "date" }),
+    daysRemaining: anyOfNullable({ type: "integer", minimum: 1 }),
+    recommendedDays: { type: "integer", minimum: 1 },
+    dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
+    todayNewCount: { type: "integer", minimum: 0 },
+    todayNewWords: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["itemId", "termId", "word", "phonetic", "meaning", "listType"],
+        properties: {
+          itemId: anyOfNullable({ type: "integer", minimum: 1 }),
+          termId: { type: "integer", minimum: 1 },
+          occurrenceId: anyOfNullable({ type: "integer", minimum: 1 }),
+          word: { type: "string" },
+          phonetic: { type: "string" },
+          meaning: { type: "string" },
+          listType: anyOfNullable({ type: "string" }),
+          unitId: anyOfNullable({ type: "integer", minimum: 1 }),
+          lessonId: anyOfNullable({ type: "integer", minimum: 1 })
+        },
+        additionalProperties: false
+      }
+    },
+    dueReviewCount: { type: "integer", minimum: 0 },
+    todayReviewCount: { type: "integer", minimum: 0 },
+    deferredReviewCount: { type: "integer", minimum: 0 },
+    activeReviewCount: { type: "integer", minimum: 0 },
+    masteredReviewCount: { type: "integer", minimum: 0 }
+  },
   additionalProperties: false
 };
 
@@ -2359,8 +2493,11 @@ const vocabDictationItemSchema = {
     dueAt: anyOfNullable({ type: "string", format: "date" }),
     prompt: {
       type: "string",
-      description: "听写提示；答案字段始终不下发。"
-    }
+      description: "听写提示；今日听写不下发答案，scope=review 或 new 时由 answer 字段返回。"
+    },
+    answer: { type: "string", description: "训练或复习模式用于前端核对的标准答案。" },
+    detail: { type: "string", description: "拼音或音标等细节。" },
+    meaning: { type: "string", description: "释义。" }
   },
   additionalProperties: false
 };
@@ -2374,7 +2511,49 @@ const vocabDictationSchema = {
       type: "string",
       enum: ["pinyin_to_hanzi", "zh_to_en", "en_to_zh"]
     },
+    status: {
+      type: "string",
+      enum: ["active", "mastered"],
+      description: "scope=review 时返回的复习分类。"
+    },
     items: { type: "array", items: ref("VocabDictationItem") }
+  },
+  additionalProperties: false
+};
+
+const vocabTextbookSummarySchema = {
+  type: "object",
+  required: ["id", "name", "kind", "grade", "semester"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    name: { type: "string" },
+    kind: {
+      type: "string",
+      enum: ["textbook", "wordbook"],
+      description: "textbook 为教材；wordbook 为不绑定教材的独立词书。"
+    },
+    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
+    semester: anyOfNullable({
+      type: "string",
+      enum: ["full", "upper", "lower"]
+    })
+  },
+  additionalProperties: false
+};
+
+const vocabTextbooksSchema = {
+  type: "object",
+  required: ["currentTextbookId", "isDefault", "textbooks"],
+  properties: {
+    currentTextbookId: anyOfNullable({ type: "integer", minimum: 1 }),
+    isDefault: {
+      type: "boolean",
+      description: "是否因未设置或设置失效而回退第一本有词教材。"
+    },
+    textbooks: {
+      type: "array",
+      items: ref("VocabTextbookSummary")
+    }
   },
   additionalProperties: false
 };
@@ -2437,6 +2616,10 @@ const vocabOccurrenceSchema = {
     "meaning",
     "listType",
     "position",
+    "unitId",
+    "unitName",
+    "lessonId",
+    "lessonName",
     "itemId"
   ],
   properties: {
@@ -2449,15 +2632,44 @@ const vocabOccurrenceSchema = {
     },
     phonetic: {
       type: "string",
-      description: "英语为音标（可能为空串）；语文为空串。"
+      description: "英语本册音标（缺省回退主音标）；语文为空串。"
     },
+    pos: anyOfNullable({
+      type: "string",
+      description: "英语本册词性原文（不拆分）；语文为 null。"
+    }),
     meaning: {
       type: "string",
-      description: "语文为释义；英语为中文释义。"
+      description:
+        "语文为释义；英语优先本册 occurrence 释义，缺省回退主释义。"
+    },
+    mainMeaning: {
+      type: "string",
+      description: "词条主释义；语文与 meaning 相同，英语可用于设为主释义。"
+    },
+    exampleEn: { type: "string", description: "英语英文例句。" },
+    exampleZh: { type: "string", description: "英语例句中文。" },
+    usesOccurrenceMeaning: {
+      type: "boolean",
+      description: "英语当前展示是否使用了本册 occurrence 释义。"
     },
     listType: { type: "string", enum: ["会认", "会写", "词语", "单词", "短语"] },
     position: { type: "integer", minimum: 0 },
+    unitId: { type: "integer", minimum: 1 },
+    unitName: anyOfNullable({ type: "string" }),
+    lessonId: anyOfNullable({ type: "integer", minimum: 1 }),
+    lessonName: anyOfNullable({ type: "string" }),
     itemId: anyOfNullable({ type: "integer", minimum: 1 })
+  },
+  additionalProperties: false
+};
+
+const vocabOccurrenceUnitSchema = {
+  type: "object",
+  required: ["id", "name"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    name: { type: "string" }
   },
   additionalProperties: false
 };
@@ -2466,7 +2678,132 @@ const vocabOccurrencesSchema = {
   type: "object",
   required: ["items"],
   properties: {
+    subject: { type: "string", enum: ["chinese", "english"] },
+    textbookId: { type: "integer", minimum: 1 },
+    page: { type: "integer", minimum: 1 },
+    pageSize: { type: "integer", minimum: 1, maximum: 100 },
+    total: { type: "integer", minimum: 0 },
+    units: {
+      type: "array",
+      items: ref("VocabOccurrenceUnit")
+    },
     items: { type: "array", items: ref("VocabOccurrence") }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookInputSchema = {
+  type: "object",
+  required: ["name"],
+  properties: {
+    name: { type: "string", minLength: 1, maxLength: 80 },
+    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
+    semester: anyOfNullable({
+      type: "string",
+      enum: ["full", "upper", "lower"]
+    }),
+    subject: {
+      type: "string",
+      enum: ["english"],
+      description: "本期只支持英语词书，缺省为 english。"
+    }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookCreatedSchema = {
+  type: "object",
+  required: [
+    "id",
+    "name",
+    "kind",
+    "subject",
+    "grade",
+    "semester",
+    "unitId",
+    "unitName"
+  ],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    name: { type: "string" },
+    kind: { type: "string", enum: ["wordbook"] },
+    subject: { type: "string", enum: ["english"] },
+    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
+    semester: anyOfNullable({
+      type: "string",
+      enum: ["full", "upper", "lower"]
+    }),
+    unitId: { type: "integer", minimum: 1 },
+    unitName: { type: "string" }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookImportInputSchema = {
+  type: "object",
+  required: ["text"],
+  properties: {
+    text: {
+      type: "string",
+      maxLength: 8000000,
+      description:
+        "Markdown/TSV/CSV 表格；表头：单词、音标、中文含义、英文例句、例句中文、词性。"
+    },
+    unitId: {
+      type: "integer",
+      minimum: 1,
+      description: "放入教材单元；独立词书无需选择，缺省使用内部「全书」容器。"
+    },
+    listType: {
+      type: "string",
+      enum: ["单词", "短语"],
+      description: "强制类别；缺省含空格自动判为短语，否则单词。"
+    }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookImportRowSchema = {
+  type: "object",
+  required: ["line", "status", "word"],
+  properties: {
+    line: { type: "integer", minimum: 1 },
+    status: {
+      type: "string",
+      enum: ["imported", "skipped", "failed"]
+    },
+    word: { type: "string" },
+    reason: { type: "string" }
+  },
+  additionalProperties: false
+};
+
+const vocabWordbookImportSchema = {
+  type: "object",
+  required: [
+    "textbookId",
+    "textbookName",
+    "unitId",
+    "unitName",
+    "imported",
+    "skipped",
+    "failed",
+    "total",
+    "rows"
+  ],
+  properties: {
+    textbookId: { type: "integer", minimum: 1 },
+    textbookName: { type: "string" },
+    unitId: { type: "integer", minimum: 1 },
+    unitName: { type: "string" },
+    imported: { type: "integer", minimum: 0 },
+    skipped: { type: "integer", minimum: 0 },
+    failed: { type: "integer", minimum: 0 },
+    total: { type: "integer", minimum: 0 },
+    rows: {
+      type: "array",
+      items: ref("VocabWordbookImportRow")
+    }
   },
   additionalProperties: false
 };
@@ -2568,6 +2905,10 @@ const components = {
     VocabReviewsResult: vocabReviewsResultSchema,
     VocabSettings: vocabSettingsSchema,
     VocabSettingsInput: vocabSettingsInputSchema,
+    VocabTrainingPlan: vocabTrainingPlanSchema,
+    VocabTrainingPlanInput: vocabTrainingPlanInputSchema,
+    VocabTextbookSummary: vocabTextbookSummarySchema,
+    VocabTextbooks: vocabTextbooksSchema,
     VocabDictationItem: vocabDictationItemSchema,
     VocabDictation: vocabDictationSchema,
     VocabCatalogLesson: vocabCatalogLessonSchema,
@@ -2575,7 +2916,14 @@ const components = {
     VocabCatalogTextbook: vocabCatalogTextbookSchema,
     VocabCatalog: vocabCatalogSchema,
     VocabOccurrence: vocabOccurrenceSchema,
-    VocabOccurrences: vocabOccurrencesSchema
+    VocabOccurrenceUnit: vocabOccurrenceUnitSchema,
+    VocabOccurrences: vocabOccurrencesSchema,
+    VocabOccurrencePatch: vocabOccurrencePatchSchema,
+    VocabWordbookInput: vocabWordbookInputSchema,
+    VocabWordbookCreated: vocabWordbookCreatedSchema,
+    VocabWordbookImportInput: vocabWordbookImportInputSchema,
+    VocabWordbookImportRow: vocabWordbookImportRowSchema,
+    VocabWordbookImport: vocabWordbookImportSchema
   }
 };
 
@@ -3603,6 +3951,18 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/home/summary": {
+    get: {
+      tags: ["运维"],
+      summary: "读取今日学习首页摘要",
+      description:
+        "返回每日一句、累计学习天数、近 7 天打卡与语文/英语/数学今日任务计数。",
+      operationId: "getHomeSummary",
+      responses: {
+        200: jsonResponse("今日学习摘要")
+      }
+    }
+  },
   "/api/eink/queue": {
     get: {
       tags: ["墨水屏"],
@@ -3717,6 +4077,164 @@ Object.assign(paths, {
           }
         },
         304: { description: "看板内容未变化，无响应体" }
+      }
+    }
+  },
+  "/api/eink/bundle": {
+    get: {
+      tags: ["墨水屏"],
+      summary: "读取今日学习包清单",
+      description:
+        "返回终端本地播放所需的今日学习包清单（数学/语文/英语），包含逐张帧的下载地址、总数与生成时间，不内嵌 48000 字节帧。数学取排除不适配后的可见到期队列，mathLimit 限制条目数；语文/英语取今日到期字词队列并遵守每日上限，英语模式取字词设置。响应为 JSON、不得压缩，支持强 ETag 与 If-None-Match 304；数据读取失败返回 503，不伪造 0。",
+      operationId: "getEinkBundle",
+      parameters: [
+        {
+          name: "mathLimit",
+          in: "query",
+          required: false,
+          description: "数学播放列表最多条目数，缺省 20",
+          schema: {
+            type: "integer",
+            minimum: 1,
+            maximum: 20,
+            default: 20
+          }
+        },
+        {
+          name: "If-None-Match",
+          in: "header",
+          required: false,
+          description: "上一次学习包响应的强 ETag",
+          schema: { type: "string" }
+        }
+      ],
+      responses: {
+        200: jsonResponse(
+          "今日学习包清单",
+          {
+            type: "object",
+            required: [
+              "version",
+              "date",
+              "generatedAt",
+              "dashboardUrl",
+              "playlist"
+            ],
+            properties: {
+              version: { type: "integer", enum: [1] },
+              date: { type: "string", format: "date" },
+              generatedAt: { type: "string", format: "date-time" },
+              dashboardUrl: {
+                type: "string",
+                enum: ["/api/eink/dashboard"]
+              },
+              playlist: {
+                type: "array",
+                minItems: 3,
+                maxItems: 3,
+                items: {
+                  type: "object",
+                  required: ["subject", "label", "total", "items"],
+                  properties: {
+                    subject: {
+                      type: "string",
+                      enum: ["math", "chinese", "english"]
+                    },
+                    label: { type: "string" },
+                    mode: {
+                      type: "string",
+                      enum: [
+                        "pinyin_to_hanzi",
+                        "zh_to_en",
+                        "en_to_zh"
+                      ]
+                    },
+                    total: { type: "integer", minimum: 0 },
+                    items: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        required: ["index", "questionUrl", "answerUrl"],
+                        properties: {
+                          index: { type: "integer", minimum: 1 },
+                          id: { type: "integer", minimum: 1 },
+                          hasPhoto: { type: "boolean" },
+                          questionUrl: { type: "string" },
+                          answerUrl: { type: "string" }
+                        },
+                        additionalProperties: false
+                      }
+                    }
+                  },
+                  additionalProperties: false
+                }
+              }
+            },
+            additionalProperties: false
+          },
+          {
+            version: 1,
+            date: "2026-11-30",
+            generatedAt: "2026-11-30T01:00:00.000Z",
+            dashboardUrl: "/api/eink/dashboard",
+            playlist: [
+              {
+                subject: "math",
+                label: "数学",
+                total: 1,
+                items: [
+                  {
+                    index: 1,
+                    id: 12,
+                    hasPhoto: false,
+                    questionUrl: "/api/eink/page?id=12&mode=question",
+                    answerUrl: "/api/eink/page?id=12&mode=answer"
+                  }
+                ]
+              },
+              {
+                subject: "chinese",
+                label: "语文",
+                mode: "pinyin_to_hanzi",
+                total: 1,
+                items: [
+                  {
+                    index: 1,
+                    questionUrl:
+                      "/api/eink/vocab/page?subject=chinese" +
+                      "&index=1&view=question",
+                    answerUrl:
+                      "/api/eink/vocab/page?subject=chinese" +
+                      "&index=1&view=answer"
+                  }
+                ]
+              },
+              {
+                subject: "english",
+                label: "英语",
+                mode: "zh_to_en",
+                total: 1,
+                items: [
+                  {
+                    index: 1,
+                    questionUrl:
+                      "/api/eink/vocab/page?subject=english" +
+                      "&index=1&mode=zh_to_en&view=question",
+                    answerUrl:
+                      "/api/eink/vocab/page?subject=english" +
+                      "&index=1&mode=zh_to_en&view=answer"
+                  }
+                ]
+              }
+            ]
+          }
+        ),
+        304: { description: "学习包未变化，无响应体" },
+        400: errorResponse("mathLimit 不是 1～20 的整数"),
+        503: errorResponse("学习数据读取失败，未返回伪造数据", {
+          error: "学习包数据暂不可用，请稍后重试",
+          code: "EINK_BUNDLE_UNAVAILABLE"
+        })
       }
     }
   },
@@ -3846,9 +4364,9 @@ Object.assign(paths, {
   "/api/eink/vocab/page": {
     get: {
       tags: ["墨水屏"],
-      summary: "读取字词听写提示帧",
+      summary: "读取字词听写提示帧或答案帧",
       description:
-        "按今日到期字词队列返回 800×480、48000 字节 1bpp 提示帧，一次一题。语文提示为课本拼音，英语按模式提示中文释义或英文单词；不返回、不渲染任何答案。空队列返回“今天没有到期字词”提示帧。带 If-None-Match 命中时返回 304。",
+        "按今日到期字词队列返回 800×480、48000 字节 1bpp 帧，一次一题。view=question（缺省）为提示帧：语文提示为课本拼音，英语按模式提示中文释义或英文单词，不渲染答案。view=answer 为答案帧：语文大字显示汉字词条与拼音，英语显示英文单词、音标（如有）与中文释义。空队列返回“今天没有到期字词”提示帧。view 参与 ETag，带 If-None-Match 命中时返回 304。",
       operationId: "getEinkVocabPage",
       parameters: [
         {
@@ -3875,6 +4393,18 @@ Object.assign(paths, {
           schema: { type: "string", enum: ["zh_to_en", "en_to_zh"] }
         },
         {
+          name: "view",
+          in: "query",
+          required: false,
+          description:
+            "帧视图：question 提示帧（缺省）或 answer 答案帧；其他值返回 400",
+          schema: {
+            type: "string",
+            enum: ["question", "answer"],
+            default: "question"
+          }
+        },
+        {
           name: "If-None-Match",
           in: "header",
           required: false,
@@ -3884,7 +4414,7 @@ Object.assign(paths, {
       ],
       responses: {
         200: {
-          description: "48000 字节无压缩字词提示帧",
+          description: "48000 字节无压缩字词帧",
           headers: {
             "Content-Length": {
               description: "固定为 48000",
@@ -3908,8 +4438,8 @@ Object.assign(paths, {
             }
           }
         },
-        304: { description: "提示帧内容未变化，无响应体" },
-        400: errorResponse("subject、index 或 mode 非法", {
+        304: { description: "字词帧内容未变化，无响应体" },
+        400: errorResponse("subject、index、mode 或 view 非法", {
           error: "index 超出今日到期字词数量（共 1 条）",
           code: "EINK_VOCAB_INDEX_OUT_OF_RANGE"
         })
@@ -3919,9 +4449,9 @@ Object.assign(paths, {
   "/api/eink/vocab/preview": {
     get: {
       tags: ["墨水屏"],
-      summary: "读取字词提示帧的 PNG 预览",
+      summary: "读取字词帧的 PNG 预览",
       description:
-        "返回 800×480 PNG，与同参数 vocab/page 帧逐像素一致；仅供人工查看和验收。参数与错误行为同 vocab/page。",
+        "返回 800×480 PNG，与同参数 vocab/page 帧逐像素一致；仅供人工查看和验收。参数（含 view）与错误行为同 vocab/page。",
       operationId: "getEinkVocabPreview",
       parameters: [
         {
@@ -3946,6 +4476,18 @@ Object.assign(paths, {
           description:
             "英语听写模式；缺省跟随字词设置 englishMode。语文不接受该参数",
           schema: { type: "string", enum: ["zh_to_en", "en_to_zh"] }
+        },
+        {
+          name: "view",
+          in: "query",
+          required: false,
+          description:
+            "帧视图：question 提示帧（缺省）或 answer 答案帧；其他值返回 400",
+          schema: {
+            type: "string",
+            enum: ["question", "answer"],
+            default: "question"
+          }
         }
       ],
       responses: {
@@ -3953,7 +4495,7 @@ Object.assign(paths, {
           "与设备帧逐像素一致的 800×480 PNG 预览",
           "image/png"
         ),
-        400: errorResponse("subject、index 或 mode 非法", {
+        400: errorResponse("subject、index、mode 或 view 非法", {
           error: "index 超出今日到期字词数量（共 1 条）",
           code: "EINK_VOCAB_INDEX_OUT_OF_RANGE"
         })
@@ -4318,7 +4860,40 @@ Object.assign(paths, {
           in: "query",
           required: false,
           description: "状态；缺省或 all 返回全部",
-          schema: { type: "string", enum: ["active", "mastered", "all"] }
+          schema: {
+            type: "string",
+            enum: ["active", "mastered", "unknown", "all"]
+          }
+        },
+        {
+          name: "scope",
+          in: "query",
+          required: false,
+          description:
+            "传 textbook 时只返回归属生效教材的条目，并补充 unitId/unitName/lessonId/lessonName/listType 定位字段；缺省保持旧行为。",
+          schema: { type: "string", enum: ["textbook"] }
+        },
+        {
+          name: "includeUnstarted",
+          in: "query",
+          required: false,
+          description:
+            "仅英语；为 true 时按显式 english_textbook_id 返回词书内全部唯一词。未入册词 itemId 为 null。不得回退默认词书。",
+          schema: { type: "boolean" }
+        },
+        {
+          name: "page",
+          in: "query",
+          required: false,
+          description: "从 1 开始的页码；传 page/pageSize 时返回分页元数据。",
+          schema: { type: "integer", minimum: 1, maximum: 100000, default: 1 }
+        },
+        {
+          name: "pageSize",
+          in: "query",
+          required: false,
+          description: "每页条数；单词训练营固定使用 20。",
+          schema: { type: "integer", minimum: 1, maximum: 100, default: 20 }
         }
       ],
       responses: {
@@ -4357,7 +4932,7 @@ Object.assign(paths, {
     patch: {
       tags: ["字词"],
       summary: "调整字词条目状态或到期日",
-      description: "可手动标记 mastered 停排、恢复 active（按第 1 档重新开始）或指定到期日。",
+      description: "可手动设为 active、mastered 或 unknown；unknown 暂停进入复习队列。",
       operationId: "updateVocabItem",
       parameters: [idParameter("字词条目编号")],
       requestBody: requestBody(ref("VocabItemPatch"), {
@@ -4391,7 +4966,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "读取学科教材目录",
       description:
-        "按学科返回已有字词数据的教材、单元与课文三级目录，仅用于浏览选词；无数据的层级不返回。",
+        "按学科返回生效教材及其有词单元与课文目录；教材在系统配置选择，未设置时回退第一本有词教材。",
       operationId: "getVocabCatalog",
       parameters: [
         {
@@ -4410,19 +4985,131 @@ Object.assign(paths, {
       }
     }
   },
-  "/api/vocab/occurrences": {
+  "/api/vocab/textbooks": {
     get: {
       tags: ["字词"],
-      summary: "读取单元或课文的词条列表",
+      summary: "读取学科教材与独立词书列表及当前选择",
       description:
-        "按单元或课文返回该学科的词条出现位置，含当前学生是否已入册（itemId 为 null 表示未入册）。语文返回字/词、课本拼音与释义；英语返回单词与中文释义。",
-      operationId: "listVocabOccurrences",
+        "返回该学科教材与独立词书列表、当前学习源编号及是否为回退默认值；kind 区分 textbook/wordbook，无任何学习源时 currentTextbookId 为 null。",
+      operationId: "listVocabTextbooks",
       parameters: [
         {
           name: "subject",
           in: "query",
           required: true,
           description: "学科",
+          schema: { type: "string", enum: ["chinese", "english"] }
+        }
+      ],
+      responses: {
+        200: jsonResponse("教材与词书列表", ref("VocabTextbooks"), {
+          currentTextbookId: null,
+          isDefault: true,
+          textbooks: []
+        }),
+        400: errorResponse("subject 不是 chinese 或 english")
+      }
+    },
+    post: {
+      tags: ["字词"],
+      summary: "新建英语词书",
+      description:
+        "新建不绑定教材的英语词书，自动创建内部「全书」容器；年级与学期可选，空词书也会出现在英语单词页。本期只支持英语。",
+      operationId: "createVocabWordbook",
+      requestBody: requestBody(ref("VocabWordbookInput"), {
+        example: {
+          name: "PET 词汇"
+        }
+      }),
+      responses: {
+        201: jsonResponse("新建的词书与默认单元", ref("VocabWordbookCreated"), {
+          id: 1,
+          name: "PET 词汇",
+          kind: "wordbook",
+          subject: "english",
+          grade: null,
+          semester: null,
+          unitId: 1,
+          unitName: "全书"
+        }),
+        400: errorResponse("词书名称或学科无效；年级、学期可选")
+      }
+    }
+  },
+  "/api/vocab/textbooks/{id}/import": {
+    post: {
+      tags: ["字词"],
+      summary: "导入英语词书表格",
+      description:
+        "支持最多 10000 行、800 万字符的 Markdown、TSV、CSV 表格，表头含单词、音标、中文含义、英文例句、例句中文、词性；额外列忽略，词性原文保留。按行部分成功：失败行返回行号和原因；同一词书重复单词不重复挂载。新词首次导入写入主释义，已有词只写本册 occurrence 释义，不覆盖主释义。",
+      operationId: "importVocabWordbook",
+      parameters: [idParameter("英语词书编号")],
+      requestBody: requestBody(ref("VocabWordbookImportInput"), {
+        example: {
+          text:
+            "| 单词 | 音标 | 中文含义 | 英文例句 | 例句中文 | 词性 |\n| --- | --- | --- | --- | --- | --- |\n| apple | ˈæpəl | 苹果 | I eat an apple. | 我吃一个苹果。 | n. |"
+        }
+      }),
+      responses: {
+        200: jsonResponse("逐行导入结果", ref("VocabWordbookImport"), {
+          textbookId: 1,
+          textbookName: "六年级英语词书",
+          unitId: 1,
+          unitName: "全书",
+          imported: 1,
+          skipped: 0,
+          failed: 0,
+          total: 1,
+          rows: [{ line: 3, status: "imported", word: "apple" }]
+        }),
+        400: errorResponse("表格格式无效、缺少单词表头或单元格过长"),
+        413: errorResponse("导入表格请求内容超过 10 MB"),
+        404: errorResponse("词书不存在或不是英语词书")
+      }
+    }
+  },
+  "/api/vocab/occurrences": {
+    get: {
+      tags: ["字词"],
+      summary: "读取教材词条列表",
+      description:
+        "按教材返回全书词条（textbookId），或按单元/课文返回该学科词条（subject + unitId/lessonId）；含单元与课文名及当前学生是否已入册（itemId 为 null 表示未入册）。语文返回字/词、课本拼音与释义；英语返回单词与中文释义。",
+      operationId: "listVocabOccurrences",
+      parameters: [
+        {
+          name: "textbookId",
+          in: "query",
+          required: false,
+          description:
+            "教材编号；提供时返回该书分页词条并忽略 subject/unitId/lessonId",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "page",
+          in: "query",
+          required: false,
+          description: "配合 textbookId 使用；默认第 1 页",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "pageSize",
+          in: "query",
+          required: false,
+          description: "配合 textbookId 使用；默认 20，最大 100",
+          schema: { type: "integer", minimum: 1, maximum: 100 }
+        },
+        {
+          name: "query",
+          in: "query",
+          required: false,
+          description: "按单词或中文含义搜索；英语优先匹配本册释义",
+          schema: { type: "string", maxLength: 100 }
+        },
+        {
+          name: "subject",
+          in: "query",
+          required: false,
+          description: "学科；按教材查询时可省略",
           schema: { type: "string", enum: ["chinese", "english"] }
         },
         {
@@ -4445,7 +5132,59 @@ Object.assign(paths, {
           items: []
         }),
         400: errorResponse("参数无效或缺少 unitId/lessonId"),
-        404: errorResponse("没有找到对应学科的教材单元或课文")
+        404: errorResponse("教材不是语文/英语，或没有找到对应学科的教材单元或课文")
+      }
+    }
+  },
+  "/api/vocab/occurrences/{id}": {
+    patch: {
+      tags: ["字词"],
+      summary: "修改教材词条",
+      description:
+        "修改该出现位置的词条文字、拼音/音标、释义或类别；语文拼音同时更新词条主拼音。",
+      operationId: "updateVocabOccurrence",
+      requestBody: requestBody(ref("VocabOccurrencePatch"), {
+        example: { subject: "chinese", pinyin: "báo" }
+      }),
+      parameters: [idParameter("词条出现位置编号")],
+      responses: {
+        200: jsonResponse("更新后的词条", ref("VocabOccurrence")),
+        400: errorResponse("参数无效或词条重复"),
+        404: errorResponse("没有找到对应学科的词条")
+      }
+    },
+    delete: {
+      tags: ["字词"],
+      summary: "删除教材词条",
+      description:
+        "删除该出现位置；词条在其他位置无挂载时一并删除主词条及其复习条目。",
+      operationId: "deleteVocabOccurrence",
+      parameters: [
+        idParameter("词条出现位置编号"),
+        {
+          name: "subject",
+          in: "query",
+          required: true,
+          description: "学科",
+          schema: { type: "string", enum: ["chinese", "english"] }
+        }
+      ],
+      responses: {
+        200: jsonResponse("删除成功", {
+          type: "object",
+          required: ["deleted", "removedItems"],
+          properties: {
+            deleted: { type: "boolean", const: true },
+            removedItems: {
+              type: "integer",
+              minimum: 0,
+              description: "一并删除的复习条目数"
+            }
+          },
+          additionalProperties: false
+        }),
+        400: errorResponse("参数无效"),
+        404: errorResponse("没有找到对应学科的词条")
       }
     }
   },
@@ -4517,21 +5256,65 @@ Object.assign(paths, {
       responses: {
         200: jsonResponse("字词设置", ref("VocabSettings"), {
           dailyLimit: 25,
-          englishMode: "zh_to_en"
+          englishMode: "zh_to_en",
+          textbooks: { chinese: null, english: null }
         })
       }
     },
     put: {
       tags: ["字词"],
       summary: "更新字词复习设置",
-      description: "每日复习上限 5～100；英语听写模式 zh_to_en（默认）或 en_to_zh。",
+      description:
+        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号。英语训练营只使用显式 englishTextbookId，不自动回退默认词书。",
       operationId: "updateVocabSettings",
       requestBody: requestBody(ref("VocabSettingsInput"), {
-        example: { dailyLimit: 30, englishMode: "en_to_zh" }
+        example: {
+          dailyLimit: 30,
+          englishMode: "en_to_zh",
+          chineseTextbookId: 1
+        }
       }),
       responses: {
         200: jsonResponse("更新后的字词设置", ref("VocabSettings")),
         400: errorResponse("设置值无效")
+      }
+    }
+  },
+  "/api/vocab/training-plan": {
+    get: {
+      tags: ["字词"],
+      summary: "读取英语单词训练计划",
+      description:
+        "按词书返回未复习新词、计划剩余天数和今日新词；推荐完成天数按每日上限折算。",
+      operationId: "getVocabTrainingPlan",
+      parameters: [
+        {
+          name: "textbookId",
+          in: "query",
+          required: true,
+          description: "英语词书或教材编号",
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      responses: {
+        200: jsonResponse("单词训练计划", ref("VocabTrainingPlan")),
+        400: errorResponse("词书编号无效"),
+        404: errorResponse("没有找到英语词书")
+      }
+    },
+    put: {
+      tags: ["字词"],
+      summary: "设置英语单词训练计划",
+      description:
+        "保存所选英语词书的完成天数；每日新词根据尚未复习词数和剩余天数动态均分。每日到期复习继续使用既有间隔排期和每日上限。",
+      operationId: "saveVocabTrainingPlan",
+      requestBody: requestBody(ref("VocabTrainingPlanInput"), {
+        example: { textbookId: 1, durationDays: 60 }
+      }),
+      responses: {
+        200: jsonResponse("更新后的单词训练计划", ref("VocabTrainingPlan")),
+        400: errorResponse("完成天数无效"),
+        404: errorResponse("没有找到英语词书")
       }
     }
   },
@@ -4540,7 +5323,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；答案始终不下发。缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 返回该分类完整队列，英语未开始词会在进入听写时入册但仅在提交后写复习事件；scope=new 返回显式英语词书训练计划中的今日新词，不回退默认词书。",
       operationId: "getVocabDictation",
       parameters: [
         {
@@ -4556,6 +5339,21 @@ Object.assign(paths, {
           required: false,
           description: "英语听写模式；缺省读系统设置",
           schema: { type: "string", enum: ["zh_to_en", "en_to_zh"] }
+        },
+        {
+          name: "scope",
+          in: "query",
+          required: false,
+          description:
+            "review 按 status 返回复习队列；new 返回英语训练计划的今日新词。",
+          schema: { type: "string", enum: ["review", "new"] }
+        },
+        {
+          name: "status",
+          in: "query",
+          required: false,
+          description: "配合 scope=review；缺省 active",
+          schema: { type: "string", enum: ["active", "mastered"] }
         },
         {
           name: "unitId",
@@ -4609,7 +5407,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.23.0"
+  version = "0.24.0"
 } = {}) {
   return {
     openapi: "3.1.0",
