@@ -74,6 +74,7 @@
         name="语文字词"
         summary="词语积累 · 朗读与理解"
         progress={68}
+        href="/chinese"
       />
       <SubjectCard
         kind="math"
@@ -81,6 +82,7 @@
         name="数学口算"
         summary="口算速度 · 竖式准确率"
         progress={52}
+        href="/practice"
       />
       <SubjectCard
         kind="english"
@@ -88,6 +90,7 @@
         name="英语单词"
         summary="单词复习 · 听写巩固"
         progress={74}
+        href="/practice"
       />
     </div>
   </section>

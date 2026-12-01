@@ -5,6 +5,7 @@ const APP_SHELL = [
   "/mistakes",
   "/profile",
   "/parent",
+  "/chinese",
   "/manifest.webmanifest",
   "/favicon.svg",
   "/icons/icon-192.png",
@@ -39,6 +40,9 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || url.origin !== self.location.origin) {
     return;
   }
+  if (url.pathname.startsWith("/api/")) {
+    return;
+  }
 
   if (request.mode === "navigate") {
     event.respondWith(
@@ -52,6 +56,13 @@ self.addEventListener("fetch", (event) => {
     );
     return;
   }
+
+  const cacheable =
+    url.pathname.startsWith("/_app/") ||
+    url.pathname.startsWith("/icons/") ||
+    url.pathname === "/favicon.svg" ||
+    url.pathname === "/manifest.webmanifest";
+  if (!cacheable) return;
 
   event.respondWith(
     caches.match(request).then(

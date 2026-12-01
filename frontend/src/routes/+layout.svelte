@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#FFFBF0" />
 </svelte:head>
 
-<div class="site-shell">
+<div class="site-shell" class:is-chinese={pathname === "/chinese"}>
   <header class="topbar">
     <a class="brand" href="/" aria-label="学习中心首页">
       <span class="brand-mark" aria-hidden="true">

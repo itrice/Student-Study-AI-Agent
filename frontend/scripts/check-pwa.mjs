@@ -40,6 +40,7 @@ for (const icon of manifest.icons) {
 for (const asset of [
   "static/service-worker.js",
   "build/index.html",
+  "build/chinese.html",
   "build/manifest.webmanifest",
   "build/service-worker.js",
   "build/favicon.svg"

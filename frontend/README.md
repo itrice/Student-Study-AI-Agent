@@ -1,6 +1,6 @@
 # 学生端 Web
 
-面向学生的新版前端，当前只实现 UI、导航和 PWA 外壳，不接后端 API，也不包含登录或题库业务。
+面向学生的新版前端，当前已接入语文字词训练营 API；数学和英语页面仍为占位。
 
 ## 技术栈
 
@@ -24,6 +24,13 @@ pnpm --filter student-web check:pwa
 静态产物位于 `frontend/build`，Capacitor 的 `webDir`（相对 `frontend/` 为 `build`）
 指向同一目录。
 
+## 环境变量
+
+- `VITE_API_BASE_URL`：API 基址，默认同源 `/api`。
+- `VITE_API_PROXY_TARGET`：仅开发服务器使用的 `/api` 代理目标，默认
+  `http://127.0.0.1:3000`。
+- `VITE_LEGACY_APP_URL`：旧版系统配置入口。未配置时页面只显示文字提示，不生成链接。
+
 ## 路由
 
 - `/`：学生首页
@@ -31,6 +38,7 @@ pnpm --filter student-web check:pwa
 - `/mistakes`：错题占位页
 - `/profile`：我的占位页
 - `/parent`：家长入口占位页
+- `/chinese`：语文字词训练营
 
 ## 与旧版关系
 

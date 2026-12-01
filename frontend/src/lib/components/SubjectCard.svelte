@@ -7,9 +7,10 @@
     name: string;
     summary: string;
     progress: number;
+    href: string;
   }
 
-  let { kind, label, name, summary, progress }: Props = $props();
+  let { kind, label, name, summary, progress, href }: Props = $props();
 </script>
 
 <article class={`subject-card subject-card-${kind}`}>
@@ -48,7 +49,7 @@
   </div>
   <div class="subject-card-foot">
     <span>本周进度 {progress}%</span>
-    <a href="/practice" aria-label={`进入${name}练习`}>
+    <a {href} aria-label={`进入${name}练习`}>
       查看安排
       <svg viewBox="0 0 20 20" aria-hidden="true">
         <path d="m7.5 4.5 5 5.5-5 5.5" />
