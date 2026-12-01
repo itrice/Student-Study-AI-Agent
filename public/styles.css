@@ -6558,6 +6558,10 @@ body.review-focus-mode #view-review .review-attachments img {
   justify-content: flex-end;
 }
 
+.vocab-edit-meaning {
+  min-height: 116px;
+}
+
 .vocab-word,
 .vocab-grade-row {
   display: flex;
