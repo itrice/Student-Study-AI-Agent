@@ -617,6 +617,12 @@ export function createVocabStore(db) {
       todayKey,
       dailyLimit: settings.dailyLimit
     });
+    const activeReviewCount = words.filter(
+      ({ item }) => !item || item.status !== "mastered"
+    ).length;
+    const masteredReviewCount = words.filter(
+      ({ item }) => item?.status === "mastered"
+    ).length;
 
     const mapTrainingItem = (candidate) => {
       const mapped = mapBookWord(candidate);
@@ -1932,6 +1938,14 @@ export function createVocabStore(db) {
             : "家长尚未选择英语词书"
         );
       }
+      const textbookId = explicitTextbookId(studentId, "english");
+      if (!textbookId) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_ENGLISH_TEXTBOOK_REQUIRED",
+          "还没有选择英语词书"
+        );
+      }
       const plan = trainingPlanData({
         studentId,
         subject,
@@ -1998,6 +2012,53 @@ export function createVocabStore(db) {
     }
     if (scope === "review") {
       const reviewStatus = status || "active";
+      if (subject === "english") {
+        const textbookId = explicitTextbookId(studentId, "english");
+        if (!textbookId) {
+          throw new VocabStoreError(
+            400,
+            "VOCAB_ENGLISH_TEXTBOOK_REQUIRED",
+            "还没有选择英语词书"
+          );
+        }
+        const reviewWords = englishBookWords(studentId, textbookId).filter(
+          (entry) => matchesEnglishStatus(entry, reviewStatus)
+        );
+        for (const candidate of reviewWords) {
+          const { row, location } = candidate;
+          const item =
+            candidate.item ||
+            createItem({
+              studentId,
+              subject: "english",
+              termId: row.term_id,
+              sourceOccurrenceId: location.occurrenceId
+            }).item;
+          const prompt = resolveDictationPrompt({
+            subject: "english",
+            mode: resolvedMode,
+            term: {
+              term: row.word,
+              meaningZh: row.occurrence_meaning_zh || row.meaning_zh
+            }
+          });
+          items.push({
+            itemId: item.id,
+            termId: item.termId,
+            occurrenceId: location.occurrenceId,
+            unitId: location.unitId,
+            lessonId: location.lessonId,
+            listType: location.listType,
+            intervalIndex: item.intervalIndex,
+            dueAt: item.dueAt,
+            prompt: prompt.prompt,
+            answer: row.word,
+            detail: row.occurrence_phonetic || row.phonetic || "",
+            meaning: row.occurrence_meaning_zh || row.meaning_zh || ""
+          });
+        }
+        return { subject, mode: resolvedMode, status: reviewStatus, items };
+      }
       const resolved = resolveTextbook(studentId, subject);
       const reviewItems = listItems({
         studentId,

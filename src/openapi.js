@@ -499,8 +499,8 @@ const textbookSchema = {
     selectable: { type: "boolean" },
     reviewStatus: { type: "string" },
     sourceKey: { type: "string" },
-    createdAt: { type: "string", format: "date-time" },
-    updatedAt: { type: "string", format: "date-time" }
+    createdAt: anyOfNullable({ type: "string", format: "date-time" }),
+    updatedAt: anyOfNullable({ type: "string", format: "date-time" })
   },
   additionalProperties: true
 };
@@ -5281,7 +5281,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "更新字词复习设置",
       description:
-        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
+        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号。英语训练营只使用显式 englishTextbookId，不自动回退默认词书。",
       operationId: "updateVocabSettings",
       requestBody: requestBody(ref("VocabSettingsInput"), {
         example: {
@@ -5346,7 +5346,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 返回该分类全部归属条目，scope=new 返回训练计划中的今日新词。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 返回该分类完整队列，英语未开始词会在进入听写时入册但仅在提交后写复习事件；scope=new 返回显式英语词书训练计划中的今日新词，不回退默认词书。",
       operationId: "getVocabDictation",
       parameters: [
         {
