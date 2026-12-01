@@ -21,7 +21,8 @@ pnpm --filter student-web build
 pnpm --filter student-web check:pwa
 ```
 
-静态产物位于 `apps/student-web/build`，Capacitor 的 `webDir` 同样指向该目录。
+静态产物位于 `frontend/build`，Capacitor 的 `webDir`（相对 `frontend/` 为 `build`）
+指向同一目录。
 
 ## 路由
 

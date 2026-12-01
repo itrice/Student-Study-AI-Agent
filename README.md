@@ -26,7 +26,7 @@
 
 ## 学生端前端（建设中的新版本）
 
-新的学生端位于 `apps/student-web`，使用 SvelteKit、TypeScript、Vite、静态适配器、
+新的学生端位于 `frontend`，使用 SvelteKit、TypeScript、Vite、静态适配器、
 PWA 和 Capacitor 基础配置。当前阶段只提供可响应式的学生界面与占位路由，不连接后端 API。
 
 现有根目录 `public/` 继续作为旧版前端，由当前 Node 服务原样提供，未迁移、未修改。
@@ -41,9 +41,9 @@ pnpm --filter student-web build
 pnpm --filter student-web check:pwa
 ```
 
-Capacitor 只保留基础配置，目标 `webDir` 为 `apps/student-web/build`；本阶段不生成
+Capacitor 只保留基础配置，目标 `webDir` 为 `frontend/build`；本阶段不生成
 `android/` 或 `ios/` 原生平台目录。详见
-[学生端说明](apps/student-web/README.md)。
+[学生端说明](frontend/README.md)。
 
 M3 已接入 OpenAI-compatible LLM 网关、知识检索工具和结构化诊断，真实 DeepSeek 模型 30/30 题自测已通过并完成验收；
 本地规则继续作为模型未配置或调用失败时的降级方案。
