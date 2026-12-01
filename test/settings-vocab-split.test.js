@@ -137,30 +137,41 @@ test("独立词书不展示教材单元且表格导入不指定单元", () => {
   assert.doesNotMatch(editDialog, /<input id="vocab-edit-meaning"/);
 });
 
-test("英语词书使用三态选择并按计划天数实时估算每日新词", () => {
+test("英语训练配置集中在英语单词子页且训练营不再编辑计划", () => {
   assert.match(app, /\["unknown", "未知（待确认）"\]/);
   assert.match(app, /data-vocab-status/);
-  assert.match(app, /renderVocabTrainingPlanEstimate/);
-  assert.match(app, /每日约 \$\{Math\.ceil\(/);
-  assert.match(
-    app,
-    /#vocab-training-days"\)\.addEventListener\("input"/
-  );
-  assert.doesNotMatch(app, /"归档"/);
+  assert.doesNotMatch(app, /renderVocabTrainingPlanEstimate/);
+  assert.doesNotMatch(app, /vocab-training-plan-dialog/);
+  assert.doesNotMatch(html, /id="vocab-training-plan-dialog"/);
+  assert.doesNotMatch(html, /id="vocab-training-book"/);
+  assert.doesNotMatch(html, /id="vocab-training-plan-edit"/);
 
-  const trainingDialog = html.slice(
-    html.indexOf('id="vocab-training-plan-dialog"'),
-    html.indexOf('id="vocab-edit-dialog"')
+  const settingsForm = html.slice(
+    html.indexOf('id="vocab-settings-form"'),
+    html.indexOf('id="settings-vocab-library"')
   );
-  assert.match(trainingDialog, /计划天数/);
-  assert.match(trainingDialog, /class="vocab-training-days-row"/);
+  assert.match(settingsForm, /id="vocab-settings-english-book"/);
+  assert.match(settingsForm, /id="vocab-settings-training-days"/);
+  assert.match(settingsForm, /id="vocab-settings-limit"/);
+  assert.match(settingsForm, /id="vocab-settings-mode"/);
+  assert.match(settingsForm, /保存英语配置/);
   assert.match(
-    trainingDialog,
-    /<output[\s\S]*id="vocab-training-plan-recommendation"[\s\S]*for="vocab-training-days"/
+    settingsForm,
+    /id="vocab-settings-training-days"[\s\S]*?min="1"[\s\S]*?max="3650"/
   );
-  assert.doesNotMatch(trainingDialog, /vocab-training-plan-note/);
   assert.match(html, /id="vocab-paste-label">导入内容/);
-  assert.match(html, /<h2 id="vocab-review-settings-title">听写设置<\/h2>/);
+  assert.match(html, /id="vocab-wordbook-create"/);
+
+  const training = app.slice(
+    app.indexOf("function renderVocabTrainingCamp"),
+    app.indexOf("async function loadVocabLearnData")
+  );
+  assert.match(training, /还没有选择英语词书/);
+  assert.match(training, /#settings\/vocab-english/);
+  assert.match(training, /plan\.todayNewCount/);
+  assert.match(training, /plan\.dueReviewCount/);
+  assert.match(training, /plan\.activeReviewCount/);
+  assert.match(html, /id="vocab-training-settings"[\s\S]*?去系统配置选择词书/);
 });
 
 test("进入子页只请求并展示当前科目的教材", () => {

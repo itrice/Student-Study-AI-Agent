@@ -259,6 +259,110 @@ export function createVocabStore(db) {
     return items.filter((item) => ids.has(item.id));
   }
 
+  function explicitTextbookId(studentId, subject) {
+    return getSettings(studentId).textbooks[subject] ?? null;
+  }
+
+  function englishBookWords(studentId, textbookId) {
+    if (!textbookId) return [];
+    const itemsByTerm = new Map(
+      db
+        .prepare(
+          `${ITEM_SELECT}
+           WHERE i.student_id = ? AND i.subject = 'english'
+           ORDER BY i.id`
+        )
+        .all(studentId)
+        .map(mapItem)
+        .map((item) => [item.termId, item])
+    );
+    const seen = new Set();
+    const words = [];
+    for (const row of occurrenceRows({ subject: "english", textbookId })) {
+      if (seen.has(row.term_id)) continue;
+      seen.add(row.term_id);
+      words.push({
+        row,
+        item: itemsByTerm.get(row.term_id) || null,
+        location: {
+          occurrenceId: row.occurrence_id,
+          unitId: row.unit_id,
+          unitName: row.unit_name ?? null,
+          lessonId: row.lesson_id,
+          lessonName: row.lesson_name ?? null,
+          listType: row.list_type,
+          unitPosition: row.unit_position,
+          lessonPosition: row.lesson_position,
+          position: row.position
+        }
+      });
+    }
+    return words;
+  }
+
+  function mapEnglishBookWord({ row, item, location }, { includeItemId = true } = {}) {
+    const itemId = item?.id ?? null;
+    return {
+      itemId: includeItemId ? itemId : undefined,
+      id: itemId,
+      studentId: item?.studentId ?? null,
+      subject: "english",
+      termId: row.term_id,
+      term: item?.term || row.word,
+      kind: null,
+      pinyin: null,
+      phonetic:
+        item?.phonetic ||
+        row.occurrence_phonetic ||
+        row.phonetic ||
+        null,
+      pos: item?.pos || row.occurrence_pos || row.pos || null,
+      meaning:
+        item?.meaning ||
+        row.occurrence_meaning_zh ||
+        row.meaning_zh ||
+        "",
+      intervalIndex: item?.intervalIndex ?? 0,
+      dueAt: item?.dueAt ?? null,
+      status: item?.status ?? "active",
+      consecutiveCorrect: item?.consecutiveCorrect ?? 0,
+      lapses: item?.lapses ?? 0,
+      sourceOccurrenceId: item?.sourceOccurrenceId ?? row.occurrence_id,
+      lastReviewedAt: item?.lastReviewedAt ?? null,
+      createdAt: item?.createdAt ?? null,
+      updatedAt: item?.updatedAt ?? null,
+      occurrencePinyin: null,
+      unitId: location.unitId,
+      unitName: location.unitName,
+      lessonId: location.lessonId,
+      lessonName: location.lessonName,
+      listType: location.listType
+    };
+  }
+
+  function matchesEnglishStatus(candidate, status) {
+    if (!status) return true;
+    const current = candidate.item?.status;
+    if (status === "active") {
+      return !candidate.item || current === "active" || current === "unknown";
+    }
+    return current === status;
+  }
+
+  function paginateRows(rows, page, pageSize) {
+    const total = rows.length;
+    const pageCount = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(Math.max(1, page), pageCount);
+    const offset = (safePage - 1) * pageSize;
+    return {
+      page: safePage,
+      pageSize,
+      total,
+      hasNext: offset + pageSize < total,
+      rows: rows.slice(offset, offset + pageSize)
+    };
+  }
+
   function assertTextbookSelectable(subject, textbookId) {
     if (textbookId === null) return;
     const exists = textbookRows(subject).some(
@@ -304,7 +408,37 @@ export function createVocabStore(db) {
     return getSettings(studentId);
   }
 
-  function listItems({ studentId, subject = null, status = null, scope = null }) {
+  function listItems({
+    studentId,
+    subject = null,
+    status = null,
+    scope = null,
+    includeUnstarted = false,
+    paginate = false,
+    page = 1,
+    pageSize = 20
+  }) {
+    if (includeUnstarted) {
+      if (subject !== "english") {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_UNSTARTED_SUBJECT_INVALID",
+          "包含未开始词的分页查询只支持英语"
+        );
+      }
+      const textbookId = explicitTextbookId(studentId, "english");
+      const rows = englishBookWords(studentId, textbookId).filter((entry) =>
+        matchesEnglishStatus(entry, status)
+      );
+      const result = paginateRows(rows, page, pageSize);
+      return {
+        items: result.rows.map((entry) => mapEnglishBookWord(entry)),
+        total: result.total,
+        page: result.page,
+        pageSize: result.pageSize,
+        hasNext: result.hasNext
+      };
+    }
     const clauses = ["i.student_id = ?"];
     const params = [studentId];
     if (subject) {
@@ -322,7 +456,17 @@ export function createVocabStore(db) {
       )
       .all(...params)
       .map(mapItem);
-    if (scope !== "textbook") return items;
+    if (scope !== "textbook") {
+      if (!paginate) return items;
+      const result = paginateRows(items, page, pageSize);
+      return {
+        items: result.rows,
+        total: result.total,
+        page: result.page,
+        pageSize: result.pageSize,
+        hasNext: result.hasNext
+      };
+    }
     if (!subject) {
       throw new VocabStoreError(
         400,
@@ -343,7 +487,7 @@ export function createVocabStore(db) {
       if (right[key] === null) return -1;
       return left[key] - right[key];
     };
-    return scoped
+    const ordered = scoped
       .map((item) => ({
         item,
         location: attribution?.get(item.id) || null
@@ -367,6 +511,15 @@ export function createVocabStore(db) {
         lessonName: location?.lessonName ?? null,
         listType: location?.listType ?? null
       }));
+    if (!paginate) return ordered;
+    const result = paginateRows(ordered, page, pageSize);
+    return {
+      items: result.rows,
+      total: result.total,
+      page: result.page,
+      pageSize: result.pageSize,
+      hasNext: result.hasNext
+    };
   }
 
   function trainingPlanData({ studentId, textbookId, todayKey = toDateKey() }) {
@@ -381,46 +534,10 @@ export function createVocabStore(db) {
       );
     }
 
-    const allItems = db
-      .prepare(
-        `${ITEM_SELECT}
-         WHERE i.student_id = ? AND i.subject = 'english'
-         ORDER BY i.id`
-      )
-      .all(studentId)
-      .map(mapItem);
-    const itemsByTerm = new Map(allItems.map((item) => [item.termId, item]));
-    const wordsByTerm = new Map();
-    for (const row of occurrenceRows({ subject: "english", textbookId })) {
-      if (wordsByTerm.has(row.term_id)) continue;
-      const item = itemsByTerm.get(row.term_id) || null;
-      wordsByTerm.set(row.term_id, {
-        item,
-        row,
-        location: {
-          occurrenceId: row.occurrence_id,
-          unitId: row.unit_id,
-          lessonId: row.lesson_id,
-          listType: row.list_type,
-          unitPosition: row.unit_position,
-          lessonPosition: row.lesson_position,
-          position: row.position
-        }
-      });
-    }
-    const words = [...wordsByTerm.values()].sort((left, right) => {
-      const keys = ["unitPosition", "lessonPosition", "position"];
-      for (const key of keys) {
-        const a = left.location[key];
-        const b = right.location[key];
-        if (a !== b) {
-          if (a === null) return 1;
-          if (b === null) return -1;
-          return a - b;
-        }
-      }
-      return left.row.occurrence_id - right.row.occurrence_id;
-    });
+    const words = englishBookWords(studentId, textbookId);
+    const allItems = words
+      .map(({ item }) => item)
+      .filter(Boolean);
     const newItems = words.filter(
       ({ item }) => !item || (item.status === "active" && !item.lastReviewedAt)
     );
@@ -486,6 +603,12 @@ export function createVocabStore(db) {
       todayKey,
       dailyLimit: settings.dailyLimit
     });
+    const activeReviewCount = words.filter(
+      ({ item }) => !item || item.status !== "mastered"
+    ).length;
+    const masteredReviewCount = words.filter(
+      ({ item }) => item?.status === "mastered"
+    ).length;
 
     const mapTrainingItem = ({ item, row, location }) => ({
       itemId: item?.id ?? null,
@@ -518,6 +641,8 @@ export function createVocabStore(db) {
       dueReviewCount: reviewQueue.dueCount,
       todayReviewCount: reviewQueue.items.length,
       deferredReviewCount: reviewQueue.deferredCount,
+      activeReviewCount,
+      masteredReviewCount,
       todayItems
     };
   }
@@ -557,7 +682,6 @@ export function createVocabStore(db) {
          (student_id, textbook_id, started_on, duration_days, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(student_id, textbook_id) DO UPDATE SET
-         started_on = excluded.started_on,
          duration_days = excluded.duration_days,
          updated_at = excluded.updated_at`
     ).run(studentId, textbookId, todayKey, durationDays, timestamp, timestamp);
@@ -1775,9 +1899,17 @@ export function createVocabStore(db) {
           "今日新词队列只支持英语"
         );
       }
+      const textbookId = explicitTextbookId(studentId, "english");
+      if (!textbookId) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_ENGLISH_TEXTBOOK_REQUIRED",
+          "还没有选择英语词书"
+        );
+      }
       const plan = trainingPlanData({
         studentId,
-        textbookId: resolveTextbook(studentId, "english").textbookId,
+        textbookId,
         todayKey
       });
       if (!plan.durationDays) {
@@ -1824,6 +1956,53 @@ export function createVocabStore(db) {
     }
     if (scope === "review") {
       const reviewStatus = status || "active";
+      if (subject === "english") {
+        const textbookId = explicitTextbookId(studentId, "english");
+        if (!textbookId) {
+          throw new VocabStoreError(
+            400,
+            "VOCAB_ENGLISH_TEXTBOOK_REQUIRED",
+            "还没有选择英语词书"
+          );
+        }
+        const reviewWords = englishBookWords(studentId, textbookId).filter(
+          (entry) => matchesEnglishStatus(entry, reviewStatus)
+        );
+        for (const candidate of reviewWords) {
+          const { row, location } = candidate;
+          const item =
+            candidate.item ||
+            createItem({
+              studentId,
+              subject: "english",
+              termId: row.term_id,
+              sourceOccurrenceId: location.occurrenceId
+            }).item;
+          const prompt = resolveDictationPrompt({
+            subject: "english",
+            mode: resolvedMode,
+            term: {
+              term: row.word,
+              meaningZh: row.occurrence_meaning_zh || row.meaning_zh
+            }
+          });
+          items.push({
+            itemId: item.id,
+            termId: item.termId,
+            occurrenceId: location.occurrenceId,
+            unitId: location.unitId,
+            lessonId: location.lessonId,
+            listType: location.listType,
+            intervalIndex: item.intervalIndex,
+            dueAt: item.dueAt,
+            prompt: prompt.prompt,
+            answer: row.word,
+            detail: row.occurrence_phonetic || row.phonetic || "",
+            meaning: row.occurrence_meaning_zh || row.meaning_zh || ""
+          });
+        }
+        return { subject, mode: resolvedMode, status: reviewStatus, items };
+      }
       const resolved = resolveTextbook(studentId, subject);
       const attribution = resolved.textbookId
         ? attributionFor(studentId, subject, resolved.textbookId)

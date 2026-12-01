@@ -1050,3 +1050,275 @@ test("删除教材词条：仅删本册挂载，最后一处删除清理主词�
     assert.deepEqual(enWords.data.items, []);
   });
 });
+
+test("英语训练营只认显式词书，不自动回退默认词书", async () => {
+  await withModuleServer(async (server) => {
+    const unconfigured = await api(
+      server,
+      "/api/vocab/items?subject=english&status=active&scope=textbook&includeUnstarted=true&page=1&pageSize=20"
+    );
+    assert.equal(unconfigured.status, 200);
+    assert.equal(unconfigured.data.total, 0);
+    assert.deepEqual(unconfigured.data.items, []);
+
+    const newWords = await api(
+      server,
+      "/api/vocab/dictation?subject=english&scope=new"
+    );
+    assert.equal(newWords.status, 400);
+    assert.equal(newWords.data.code, "VOCAB_ENGLISH_TEXTBOOK_REQUIRED");
+
+    const legacyBooks = await api(
+      server,
+      "/api/vocab/textbooks?subject=english"
+    );
+    assert.equal(legacyBooks.status, 200);
+    assert.equal(legacyBooks.data.currentTextbookId, server.ids.en5Id);
+    assert.equal(legacyBooks.data.isDefault, true);
+  });
+});
+
+test("英语未开始词分页按单元顺序去重且旧条目接口响应不变", async () => {
+  await withModuleServer(async (server) => {
+    const book = await api(server, "/api/vocab/textbooks", {
+      method: "POST",
+      body: { name: "分页去重测试词书" }
+    });
+    const textbookId = book.data.id;
+    const rows = Array.from(
+      { length: 21 },
+      (_, index) => `word${index + 1},/w${index + 1}/,释义${index + 1}`
+    );
+    const imported = await api(
+      server,
+      `/api/vocab/textbooks/${textbookId}/import`,
+      {
+        method: "POST",
+        body: {
+          text: ["单词,音标,中文含义", ...rows].join("\n")
+        }
+      }
+    );
+    assert.equal(imported.status, 200);
+    assert.equal(imported.data.imported, 21);
+    const unitId = imported.data.unitId;
+
+    const db = new DatabaseSync(server.databasePath);
+    try {
+      const now = new Date().toISOString();
+      const secondUnitId = Number(
+        db
+          .prepare(
+            `INSERT INTO textbook_units
+             (textbook_id, unit_no, title, position, review_status, source_key,
+              note, created_at, updated_at)
+             VALUES (?, 2, 'Unit 2', 2, 'unreviewed', '', '', ?, ?)`
+          )
+          .run(textbookId, now, now).lastInsertRowid
+      );
+      const firstTermId = db
+        .prepare("SELECT id FROM en_terms WHERE term = 'word1'")
+        .get().id;
+      db.prepare(
+        `INSERT INTO en_occurrences
+         (term_id, textbook_id, unit_id, lesson_id, list_type, position,
+          meaning_zh, phonetic_in_book, pos_in_book, example_en_in_book,
+          example_zh_in_book, review_status, source_key, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, '单词', 1, '释义1', '/w1/', '', '', '',
+                 'unreviewed', '', ?, ?)`
+      ).run(firstTermId, textbookId, secondUnitId, now, now);
+      db.prepare(
+        "DELETE FROM vocab_items WHERE subject = 'english'"
+      ).run();
+    } finally {
+      db.close();
+    }
+
+    await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { englishTextbookId: textbookId, dailyLimit: 5 }
+    });
+    const first = await api(
+      server,
+      "/api/vocab/items?subject=english&status=active&scope=textbook&includeUnstarted=true&page=1&pageSize=20"
+    );
+    assert.equal(first.status, 200);
+    assert.equal(first.data.total, 21);
+    assert.equal(first.data.page, 1);
+    assert.equal(first.data.pageSize, 20);
+    assert.equal(first.data.hasNext, true);
+    assert.equal(first.data.count, 20);
+    assert.deepEqual(
+      first.data.items.map((item) => item.term),
+      Array.from({ length: 20 }, (_, index) => `word${index + 1}`)
+    );
+    assert.ok(first.data.items.every((item) => item.itemId === null));
+    assert.equal(first.data.items[0].unitName, "全书");
+    assert.equal(first.data.items[0].listType, "单词");
+
+    const second = await api(
+      server,
+      "/api/vocab/items?subject=english&status=active&scope=textbook&includeUnstarted=true&page=2&pageSize=20"
+    );
+    assert.equal(second.data.page, 2);
+    assert.equal(second.data.hasNext, false);
+    assert.deepEqual(
+      second.data.items.map((item) => item.term),
+      ["word21"]
+    );
+
+    const clamped = await api(
+      server,
+      "/api/vocab/items?subject=english&status=active&scope=textbook&includeUnstarted=true&page=99&pageSize=20"
+    );
+    assert.equal(clamped.data.page, 2);
+    assert.deepEqual(
+      clamped.data.items.map((item) => item.term),
+      ["word21"]
+    );
+
+    const legacy = await api(
+      server,
+      "/api/vocab/items?subject=english&status=active&scope=textbook"
+    );
+    assert.deepEqual(legacy.data, { items: [], count: 0 });
+    assert.equal("total" in legacy.data, false);
+    assert.equal("page" in legacy.data, false);
+  });
+});
+
+test("英语完整复习队列包含未入册词且仅在提交结果时写事件", async () => {
+  await withModuleServer(async (server) => {
+    const book = await api(server, "/api/vocab/textbooks", {
+      method: "POST",
+      body: { name: "完整复习队列词书" }
+    });
+    const textbookId = book.data.id;
+    const imported = await api(
+      server,
+      `/api/vocab/textbooks/${textbookId}/import`,
+      {
+        method: "POST",
+        body: {
+          text: [
+            "单词,音标,中文含义",
+            ...Array.from(
+              { length: 25 },
+              (_, index) =>
+                `review${index + 1},/r${index + 1}/,复习${index + 1}`
+            )
+          ].join("\n")
+        }
+      }
+    );
+    assert.equal(imported.status, 200);
+
+    const db = new DatabaseSync(server.databasePath);
+    try {
+      db.prepare(
+        "DELETE FROM vocab_items WHERE subject = 'english'"
+      ).run();
+    } finally {
+      db.close();
+    }
+
+    await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { englishTextbookId: textbookId, dailyLimit: 5 }
+    });
+    const plan = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: { textbookId, durationDays: 5 }
+    });
+    assert.equal(plan.status, 200);
+    assert.equal(plan.data.activeReviewCount, 25);
+    assert.equal(plan.data.masteredReviewCount, 0);
+
+    const review = await api(
+      server,
+      "/api/vocab/dictation?subject=english&scope=review&status=active"
+    );
+    assert.equal(review.status, 200);
+    assert.equal(review.data.items.length, 25);
+    assert.ok(review.data.items.every((item) => Number.isInteger(item.itemId)));
+
+    const beforeSubmit = new DatabaseSync(server.databasePath);
+    try {
+      assert.equal(
+        beforeSubmit
+          .prepare(
+            `SELECT COUNT(*) AS total
+             FROM vocab_review_events e
+             JOIN vocab_items i ON i.id = e.item_id
+             WHERE i.subject = 'english'`
+          )
+          .get().total,
+        0
+      );
+      assert.equal(
+        beforeSubmit
+          .prepare(
+            "SELECT COUNT(*) AS total FROM vocab_items WHERE subject = 'english'"
+          )
+          .get().total,
+        25
+      );
+    } finally {
+      beforeSubmit.close();
+    }
+
+    const submitted = await api(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: {
+        reviews: [
+          { itemId: review.data.items[0].itemId, result: "incorrect" }
+        ]
+      }
+    });
+    assert.equal(submitted.status, 200);
+
+    const afterSubmit = new DatabaseSync(server.databasePath);
+    try {
+      assert.equal(
+        afterSubmit
+          .prepare(
+            `SELECT COUNT(*) AS total
+             FROM vocab_review_events e
+             JOIN vocab_items i ON i.id = e.item_id
+             WHERE i.subject = 'english'`
+          )
+          .get().total,
+        1
+      );
+    } finally {
+      afterSubmit.close();
+    }
+
+    const todayBatch = await api(
+      server,
+      "/api/vocab/dictation?subject=english&scope=new"
+    );
+    assert.equal(todayBatch.status, 200);
+    assert.equal(todayBatch.data.items.length, 4);
+    await api(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: {
+        reviews: todayBatch.data.items.map((item) => ({
+          itemId: item.itemId,
+          result: "correct"
+        }))
+      }
+    });
+    const afterBatch = await api(
+      server,
+      "/api/vocab/dictation?subject=english&scope=new"
+    );
+    assert.equal(afterBatch.status, 200);
+    assert.deepEqual(afterBatch.data.items, []);
+    const refreshedPlan = await api(
+      server,
+      `/api/vocab/training-plan?textbookId=${textbookId}`
+    );
+    assert.equal(refreshedPlan.data.todayNewCount, 0);
+  });
+});

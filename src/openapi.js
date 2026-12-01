@@ -499,8 +499,8 @@ const textbookSchema = {
     selectable: { type: "boolean" },
     reviewStatus: { type: "string" },
     sourceKey: { type: "string" },
-    createdAt: { type: "string", format: "date-time" },
-    updatedAt: { type: "string", format: "date-time" }
+    createdAt: anyOfNullable({ type: "string", format: "date-time" }),
+    updatedAt: anyOfNullable({ type: "string", format: "date-time" })
   },
   additionalProperties: true
 };
@@ -2119,8 +2119,9 @@ const vocabItemSchema = {
     "updatedAt"
   ],
   properties: {
-    id: { type: "integer", minimum: 1 },
-    studentId: { type: "integer", minimum: 1 },
+    id: anyOfNullable({ type: "integer", minimum: 1 }),
+    itemId: anyOfNullable({ type: "integer", minimum: 1 }),
+    studentId: anyOfNullable({ type: "integer", minimum: 1 }),
     subject: { type: "string", enum: ["chinese", "english"] },
     termId: { type: "integer", minimum: 1 },
     term: { type: "string" },
@@ -2153,7 +2154,11 @@ const vocabItemsResponseSchema = {
   required: ["items", "count"],
   properties: {
     items: { type: "array", items: ref("VocabItem") },
-    count: { type: "integer", minimum: 0 }
+    count: { type: "integer", minimum: 0 },
+    total: { type: "integer", minimum: 0 },
+    page: { type: "integer", minimum: 1 },
+    pageSize: { type: "integer", minimum: 1, maximum: 100 },
+    hasNext: { type: "boolean" }
   },
   additionalProperties: false
 };
@@ -2429,7 +2434,9 @@ const vocabTrainingPlanSchema = {
     "todayNewWords",
     "dueReviewCount",
     "todayReviewCount",
-    "deferredReviewCount"
+    "deferredReviewCount",
+    "activeReviewCount",
+    "masteredReviewCount"
   ],
   properties: {
     textbookId: { type: "integer", minimum: 1 },
@@ -2464,7 +2471,9 @@ const vocabTrainingPlanSchema = {
     },
     dueReviewCount: { type: "integer", minimum: 0 },
     todayReviewCount: { type: "integer", minimum: 0 },
-    deferredReviewCount: { type: "integer", minimum: 0 }
+    deferredReviewCount: { type: "integer", minimum: 0 },
+    activeReviewCount: { type: "integer", minimum: 0 },
+    masteredReviewCount: { type: "integer", minimum: 0 }
   },
   additionalProperties: false
 };
@@ -4863,6 +4872,28 @@ Object.assign(paths, {
           description:
             "传 textbook 时只返回归属生效教材的条目，并补充 unitId/unitName/lessonId/lessonName/listType 定位字段；缺省保持旧行为。",
           schema: { type: "string", enum: ["textbook"] }
+        },
+        {
+          name: "includeUnstarted",
+          in: "query",
+          required: false,
+          description:
+            "仅英语；为 true 时按显式 english_textbook_id 返回词书内全部唯一词。未入册词 itemId 为 null。不得回退默认词书。",
+          schema: { type: "boolean" }
+        },
+        {
+          name: "page",
+          in: "query",
+          required: false,
+          description: "从 1 开始的页码；传 page/pageSize 时返回分页元数据。",
+          schema: { type: "integer", minimum: 1, maximum: 100000, default: 1 }
+        },
+        {
+          name: "pageSize",
+          in: "query",
+          required: false,
+          description: "每页条数；单词训练营固定使用 20。",
+          schema: { type: "integer", minimum: 1, maximum: 100, default: 20 }
         }
       ],
       responses: {
@@ -5234,7 +5265,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "更新字词复习设置",
       description:
-        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
+        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号。英语训练营只使用显式 englishTextbookId，不自动回退默认词书。",
       operationId: "updateVocabSettings",
       requestBody: requestBody(ref("VocabSettingsInput"), {
         example: {
@@ -5292,7 +5323,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 返回该分类全部归属条目，scope=new 返回训练计划中的今日新词。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 返回该分类完整队列，英语未开始词会在进入听写时入册但仅在提交后写复习事件；scope=new 返回显式英语词书训练计划中的今日新词，不回退默认词书。",
       operationId: "getVocabDictation",
       parameters: [
         {

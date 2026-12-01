@@ -2126,6 +2126,21 @@ async function handleApi(request, response, url) {
     const subjectParam = url.searchParams.get("subject");
     const statusParam = url.searchParams.get("status");
     const scopeParam = url.searchParams.get("scope");
+    const includeUnstartedParam = url.searchParams.get("includeUnstarted");
+    if (
+      includeUnstartedParam !== null &&
+      includeUnstartedParam !== "true" &&
+      includeUnstartedParam !== "false"
+    ) {
+      throw new HttpError(400, "includeUnstarted 必须是布尔值");
+    }
+    const includeUnstarted = includeUnstartedParam === "true";
+    const paginate =
+      includeUnstarted ||
+      url.searchParams.has("page") ||
+      url.searchParams.has("pageSize");
+    const page = parseVocabPageNumber(url.searchParams.get("page"));
+    const pageSize = parseVocabPageSize(url.searchParams.get("pageSize"));
     if (scopeParam && scopeParam !== "textbook") {
       throw new HttpError(400, "scope 只支持 textbook");
     }
@@ -2139,8 +2154,18 @@ async function handleApi(request, response, url) {
         statusParam && statusParam !== "all"
           ? parseVocabStatus(statusParam)
           : null,
-      scope: scopeParam
+      scope: scopeParam,
+      includeUnstarted,
+      paginate,
+      page,
+      pageSize
     });
+    if (!Array.isArray(items)) {
+      return sendJson(response, 200, {
+        ...items,
+        count: items.items.length
+      });
+    }
     return sendJson(response, 200, { items, count: items.length });
   }
 
