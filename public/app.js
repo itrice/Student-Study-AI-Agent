@@ -2486,18 +2486,6 @@ function applySettingsRoute(route) {
   }
 }
 
-function scrollVocabPageToTop() {
-  const root = document.documentElement;
-  const previousBehavior = root.style.scrollBehavior;
-  root.style.scrollBehavior = "auto";
-  const reset = () => window.scrollTo(0, 0);
-  reset();
-  window.requestAnimationFrame(() => {
-    reset();
-    root.style.scrollBehavior = previousBehavior;
-  });
-}
-
 function navigateTo(name) {
   showView(name);
   if (name === "review") {
@@ -2515,7 +2503,6 @@ function navigateTo(name) {
     loadFeedback();
   } else if (name === "chinese" || name === "english") {
     loadVocabModule(name).catch((error) => showToast(error.message, true));
-    if (name === "english") scrollVocabPageToTop();
   } else if (name === "settings") {
     showSettingsSubpage(null, { updateHash: false });
     loadSettings().catch((error) => showToast(error.message, true));
@@ -8540,7 +8527,6 @@ function bindVocabModuleEvents() {
     if (!entry) return;
     entry.correct = mark.dataset.gradeResult === "correct";
     renderVocabGrading();
-    scrollVocabPageToTop();
   });
   $("#vocab-grade-all-correct").addEventListener("click", () => {
     markAllVocabCorrect();

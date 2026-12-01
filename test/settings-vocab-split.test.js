@@ -163,32 +163,6 @@ test("英语词书使用三态选择并按计划天数实时估算每日新词",
   assert.match(html, /<h2 id="vocab-review-settings-title">听写设置<\/h2>/);
 });
 
-test("进入单词训练营时立即将页面滚动到顶部", () => {
-  const navigation = appSection(
-    "function scrollVocabPageToTop",
-    "async function loadBootstrap"
-  );
-  assert.match(
-    navigation,
-    /root\.style\.scrollBehavior = "auto"[\s\S]*window\.scrollTo\(0, 0\)[\s\S]*requestAnimationFrame/
-  );
-  assert.match(
-    navigation,
-    /name === "chinese" \|\| name === "english"[\s\S]*name === "english"[\s\S]*scrollVocabPageToTop\(\)/
-  );
-});
-
-test("批改点击对错后滚动到页面顶部", () => {
-  const grading = appSection(
-    '$("#vocab-grading-list").addEventListener',
-    '$("#vocab-grade-all-correct").addEventListener'
-  );
-  assert.match(
-    grading,
-    /entry\.correct = mark\.dataset\.gradeResult === "correct"[\s\S]*renderVocabGrading\(\)[\s\S]*scrollVocabPageToTop\(\)/
-  );
-});
-
 test("进入子页只请求并展示当前科目的教材", () => {
   const show = appSection(
     "function showSettingsSubpage",
