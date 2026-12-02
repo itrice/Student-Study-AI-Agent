@@ -1050,3 +1050,146 @@ test("删除教材词条：仅删本册挂载，最后一处删除清理主词�
     assert.deepEqual(enWords.data.items, []);
   });
 });
+
+test("语文训练计划、未开始分页、新词听写与完整复习队列", async () => {
+  await withModuleServer(async (server) => {
+    const { ids } = server;
+    await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { chineseTextbookId: ids.zh5Id, dailyLimit: 5 }
+    });
+
+    const saved = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: {
+        subject: "chinese",
+        textbookId: ids.zh5Id,
+        durationDays: 3
+      }
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.subject, "chinese");
+    assert.equal(saved.data.totalWords, 3);
+    assert.equal(saved.data.todayNewCount, 1);
+    assert.deepEqual(saved.data.todayNewWords.map((item) => item.word), ["山"]);
+    assert.equal(saved.data.todayNewWords[0].pinyin, "shān");
+    assert.equal(saved.data.todayNewWords[0].kind, "char");
+
+    const firstPage = await api(
+      server,
+      "/api/vocab/items?subject=chinese&status=active&scope=textbook&includeUnstarted=true&page=1&pageSize=2"
+    );
+    assert.equal(firstPage.status, 200);
+    assert.equal(firstPage.data.total, 3);
+    assert.equal(firstPage.data.page, 1);
+    assert.equal(firstPage.data.pageSize, 2);
+    assert.equal(firstPage.data.hasNext, true);
+    assert.deepEqual(
+      firstPage.data.items.map((item) => item.term),
+      ["山", "水"]
+    );
+    assert.ok(firstPage.data.items.every((item) => item.itemId === null));
+    assert.deepEqual(
+      firstPage.data.items.map((item) => item.kind),
+      ["char", "char"]
+    );
+
+    const secondPage = await api(
+      server,
+      "/api/vocab/items?subject=chinese&status=active&scope=textbook&includeUnstarted=true&page=2&pageSize=2"
+    );
+    assert.equal(secondPage.data.page, 2);
+    assert.equal(secondPage.data.hasNext, false);
+    assert.deepEqual(
+      secondPage.data.items.map((item) => item.term),
+      ["月亮"]
+    );
+
+    const legacy = await api(server, "/api/vocab/items?subject=chinese");
+    assert.deepEqual(legacy.data, { items: [], count: 0 });
+    assert.equal("total" in legacy.data, false);
+
+    const newWords = await api(
+      server,
+      "/api/vocab/dictation?subject=chinese&scope=new"
+    );
+    assert.equal(newWords.status, 200);
+    assert.equal(newWords.data.items.length, 1);
+    assert.equal(newWords.data.items[0].prompt, "shān");
+    assert.equal(newWords.data.items[0].answer, "山");
+
+    const submitted = await api(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: {
+        reviews: [
+          { itemId: newWords.data.items[0].itemId, result: "correct" }
+        ]
+      }
+    });
+    assert.equal(submitted.status, 200);
+    const refreshed = await api(
+      server,
+      `/api/vocab/training-plan?subject=chinese&textbookId=${ids.zh5Id}`
+    );
+    assert.equal(refreshed.data.todayNewCount, 0);
+
+    const review = await api(
+      server,
+      "/api/vocab/dictation?subject=chinese&scope=review&status=active"
+    );
+    assert.equal(review.status, 200);
+    assert.equal(review.data.items.length, 3);
+    assert.deepEqual(
+      review.data.items.map((item) => item.answer),
+      ["山", "水", "月亮"]
+    );
+    assert.ok(review.data.items.every((item) => Number.isInteger(item.itemId)));
+
+    const db = new DatabaseSync(server.databasePath);
+    try {
+      assert.equal(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS total
+             FROM vocab_review_events e
+             JOIN vocab_items i ON i.id = e.item_id
+             WHERE i.subject = 'chinese'`
+          )
+          .get().total,
+        1
+      );
+    } finally {
+      db.close();
+    }
+
+    await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { chineseTextbookId: null }
+    });
+    const noExplicit = await api(
+      server,
+      "/api/vocab/items?subject=chinese&status=active&scope=textbook&includeUnstarted=true&page=1&pageSize=10"
+    );
+    assert.equal(noExplicit.data.total, 0);
+    const noExplicitNew = await api(
+      server,
+      "/api/vocab/dictation?subject=chinese&scope=new"
+    );
+    assert.equal(noExplicitNew.status, 400);
+    assert.equal(noExplicitNew.data.code, "VOCAB_TEXTBOOK_REQUIRED");
+
+    assert.equal(
+      (
+        await api(server, "/api/vocab/training-plan", {
+          method: "PUT",
+          body: {
+            subject: "chinese",
+            textbookId: ids.en5Id,
+            durationDays: 3
+          }
+        })
+      ).status,
+      404
+    );
+  });
+});
