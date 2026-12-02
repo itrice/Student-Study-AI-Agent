@@ -193,3 +193,32 @@ test("两个入口卡片分别展示各自当前教材", () => {
   assert.match(cards, /state\.vocab\.textbookOptions\?\.\[subject\]/);
   assert.match(cards, /options\.isDefault \? "（自动）"/);
 });
+
+test("旧版语文字词页可保存显式教材的训练完成天数", () => {
+  const planPanel = html.slice(
+    html.indexOf('id="settings-vocab-chinese-training"'),
+    html.indexOf('aria-labelledby="vocab-library-title"')
+  );
+  assert.match(
+    planPanel,
+    /id="vocab-chinese-training-days"[\s\S]*?min="1"[\s\S]*?max="3650"/
+  );
+  assert.match(planPanel, /保存语文训练计划/);
+
+  const render = appSection(
+    "function renderVocabChineseTraining",
+    "async function loadSettings"
+  );
+  assert.match(render, /textbooks\?\.chinese/);
+  assert.match(render, /尚未显式选择语文教材/);
+  assert.match(render, /plan\?\.recommendedDays/);
+
+  const submit = appSection(
+    '$("#vocab-chinese-plan-form")',
+    'document.addEventListener("click"'
+  );
+  assert.match(submit, /subject: "chinese"/);
+  assert.match(submit, /method: "PUT"/);
+  assert.match(submit, /textbookId/);
+  assert.match(submit, /durationDays/);
+});
