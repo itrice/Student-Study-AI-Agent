@@ -6543,6 +6543,19 @@ body.review-focus-mode #view-review .review-attachments img {
   margin-top: 18px;
 }
 
+.settings-vocab-chinese-training {
+  margin-bottom: 18px;
+}
+
+.settings-vocab-chinese-training .vocab-note {
+  margin: 0 0 12px;
+}
+
+.settings-vocab-chinese-training .vocab-settings-form > .vocab-note {
+  align-self: center;
+  margin: 0;
+}
+
 .vocab-word-list,
 .vocab-grading-list {
   display: flex;
@@ -6556,6 +6569,10 @@ body.review-focus-mode #view-review .review-attachments img {
 
 .vocab-edit-dialog .dialog-footer {
   justify-content: flex-end;
+}
+
+.vocab-edit-meaning {
+  min-height: 116px;
 }
 
 .vocab-word,

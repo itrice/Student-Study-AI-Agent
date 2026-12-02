@@ -125,6 +125,16 @@ test("独立词书不展示教材单元且表格导入不指定单元", () => {
   assert.match(dialog, /id="vocab-wordbook-name"/);
   assert.match(dialog, /id="vocab-wordbook-grade"/);
   assert.match(dialog, /id="vocab-wordbook-semester"/);
+
+  const editDialog = html.slice(
+    html.indexOf('id="vocab-edit-dialog"'),
+    html.indexOf('id="vocab-wordbook-dialog"')
+  );
+  assert.match(
+    editDialog,
+    /<textarea[\s\S]*class="vocab-edit-meaning"[\s\S]*id="vocab-edit-meaning"[\s\S]*rows="4"/
+  );
+  assert.doesNotMatch(editDialog, /<input id="vocab-edit-meaning"/);
 });
 
 test("英语词书使用三态选择并按计划天数实时估算每日新词", () => {
@@ -182,4 +192,33 @@ test("两个入口卡片分别展示各自当前教材", () => {
   assert.match(cards, /\["english", "settings-vocab-english-status"\]/);
   assert.match(cards, /state\.vocab\.textbookOptions\?\.\[subject\]/);
   assert.match(cards, /options\.isDefault \? "（自动）"/);
+});
+
+test("旧版语文字词页可保存显式教材的训练完成天数", () => {
+  const planPanel = html.slice(
+    html.indexOf('id="settings-vocab-chinese-training"'),
+    html.indexOf('aria-labelledby="vocab-library-title"')
+  );
+  assert.match(
+    planPanel,
+    /id="vocab-chinese-training-days"[\s\S]*?min="1"[\s\S]*?max="3650"/
+  );
+  assert.match(planPanel, /保存语文训练计划/);
+
+  const render = appSection(
+    "function renderVocabChineseTraining",
+    "async function loadSettings"
+  );
+  assert.match(render, /textbooks\?\.chinese/);
+  assert.match(render, /尚未显式选择语文教材/);
+  assert.match(render, /plan\?\.recommendedDays/);
+
+  const submit = appSection(
+    '$("#vocab-chinese-plan-form")',
+    'document.addEventListener("click"'
+  );
+  assert.match(submit, /subject: "chinese"/);
+  assert.match(submit, /method: "PUT"/);
+  assert.match(submit, /textbookId/);
+  assert.match(submit, /durationDays/);
 });

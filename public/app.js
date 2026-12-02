@@ -85,6 +85,7 @@ const state = {
     textbookOptions: { chinese: null, english: null },
     trainingBooks: null,
     trainingPlan: null,
+    chineseTrainingPlan: null,
     selection: { unitId: null, lessonId: null },
     library: {
       request: 0,
@@ -2450,11 +2451,16 @@ function showSettingsSubpage(subpage, { updateHash = true } = {}) {
         : null;
   const vocabLibrary = $("#settings-vocab-library");
   if (vocabLibrary) vocabLibrary.hidden = !vocabSubject;
+  const chineseTraining = $("#settings-vocab-chinese-training");
+  if (chineseTraining) {
+    chineseTraining.hidden = normalized !== "vocab-chinese";
+  }
   const vocabReview = $("#settings-vocab-review");
   if (vocabReview) vocabReview.hidden = Boolean(normalized);
   if (vocabSubject) {
     state.vocab.library.subject = vocabSubject;
     renderVocabLibraryHeading(vocabSubject);
+    renderVocabSettings();
   }
   if (normalized) {
     const meta = settingsSubpageMeta[normalized];
@@ -3480,6 +3486,50 @@ function renderSettings() {
   else renderVocabTextbookCards(list, subject);
 }
 
+function renderVocabChineseTraining() {
+  const plan = state.vocab.chineseTrainingPlan;
+  const explicitId = state.vocab.settings?.textbooks?.chinese ?? null;
+  const options = state.vocab.textbookOptions?.chinese;
+  const textbook = options?.textbooks?.find((book) => book.id === explicitId);
+  const label = $("#vocab-chinese-plan-book");
+  const days = $("#vocab-chinese-training-days");
+  const submit = $("#vocab-chinese-plan-form button[type='submit']");
+  if (label) {
+    if (!explicitId) {
+      label.textContent = "尚未显式选择语文教材，请先在上方教材管理中设置。";
+    } else if (!textbook) {
+      label.textContent = "当前语文教材已失效，请重新选择。";
+    } else {
+      label.textContent = `当前教材：${textbook.name}`;
+    }
+  }
+  const enabled = Boolean(explicitId && textbook);
+  if (days) {
+    days.disabled = !enabled;
+    if (enabled && document.activeElement !== days) {
+      days.value = String(plan?.durationDays || plan?.recommendedDays || 1);
+    }
+  }
+  if (submit) submit.disabled = !enabled;
+}
+
+async function loadVocabChineseTrainingPlan() {
+  const textbookId = state.vocab.settings?.textbooks?.chinese ?? null;
+  if (!textbookId) {
+    state.vocab.chineseTrainingPlan = null;
+    renderVocabChineseTraining();
+    return;
+  }
+  try {
+    state.vocab.chineseTrainingPlan = await api(
+      `/api/vocab/training-plan?subject=chinese&textbookId=${textbookId}`
+    );
+  } catch {
+    state.vocab.chineseTrainingPlan = null;
+  }
+  renderVocabChineseTraining();
+}
+
 async function loadSettings() {
   const historyInput = $("#curriculum-history-mistake");
   if (historyInput) historyInput.value = "";
@@ -3518,6 +3568,7 @@ async function loadSettings() {
         : state.vocab.textbookOptions.english
   };
   state.vocab.textbookOptions = textbookOptions;
+  await loadVocabChineseTrainingPlan();
   renderSettings();
   renderCurriculumHistory();
   const failures = [
@@ -7650,6 +7701,7 @@ function renderVocabSettings() {
   if (mode && settings && document.activeElement !== mode) {
     mode.value = settings.englishMode;
   }
+  renderVocabChineseTraining();
 }
 
 function renderVocabLibraryCards() {
@@ -7698,6 +7750,9 @@ async function applyVocabTextbook(subject, textbookId) {
     state.vocab.settings = settings;
     renderVocabSettings();
     await loadVocabTextbookOptions();
+    if (subject === "chinese") {
+      await loadVocabChineseTrainingPlan();
+    }
     showToast(textbookId ? "已切换字词教材" : "已恢复自动教材");
     if (state.vocab.catalog) {
       state.vocab.learnKey = "";
@@ -8697,6 +8752,48 @@ function bindEvents() {
       showToast("字词设置已保存");
     } catch (error) {
       showToast(error.message, true);
+    }
+  });
+  $("#vocab-chinese-plan-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const textbookId = state.vocab.settings?.textbooks?.chinese ?? null;
+    const durationDays = Number($("#vocab-chinese-training-days").value);
+    const status = $("#vocab-chinese-plan-status");
+    if (!textbookId) {
+      showToast("请先显式选择语文教材", true);
+      return;
+    }
+    if (
+      !Number.isInteger(durationDays) ||
+      durationDays < 1 ||
+      durationDays > 3650
+    ) {
+      showToast("完成天数必须是 1～3650 的整数", true);
+      return;
+    }
+    const submit = event.currentTarget.querySelector('button[type="submit"]');
+    setBusy(submit, true, "保存中…");
+    if (status) status.textContent = "";
+    try {
+      state.vocab.chineseTrainingPlan = await api(
+        "/api/vocab/training-plan",
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            subject: "chinese",
+            textbookId,
+            durationDays
+          })
+        }
+      );
+      renderVocabChineseTraining();
+      if (status) status.textContent = "已保存，新学生端将读取此计划。";
+      showToast("语文训练计划已保存");
+    } catch (error) {
+      showToast(error.message, true);
+    } finally {
+      setBusy(submit, false);
+      renderVocabChineseTraining();
     }
   });
 
