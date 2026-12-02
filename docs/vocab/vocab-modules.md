@@ -196,4 +196,23 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 - 每本词书按学生保存 `started_on` 与 `duration_days`。推荐完成天数为 `ceil(未复习词条数 / dailyLimit)`，`dailyLimit` 继续控制每日到期复习队列。
 - 每日新词数为 `ceil((当前未复习词条数 + 今日已完成首次听写数) / 剩余计划天数) - 今日已完成首次听写数`，词条按词书中的单元、课、词条顺序排列；同一词书重复单词按一个词计算。这样当天完成计划批次后，不会因刷新页面继续下发额外新词。
 - “未复习新词”包括尚无复习条目的词，以及 `last_reviewed_at` 为空且状态为 active 的词。新词听写按需创建复习条目，已提交的结果沿用现有间隔排期；未提交的词保留在新词计划中。
-- `GET /api/vocab/training-plan?textbookId=` 读取计划、今日新词列表与数量、到期复习数、未掌握/已掌握总数；`PUT /api/vocab/training-plan` 更新完成天数，同一词书调整天数保留原开始日期。`GET /api/vocab/dictation?subject=english&scope=new` 只返回显式词书今日新词，「开始复习已学单词」独立请求 `scope=review&status=active`。
+- `GET /api/vocab/training-plan?textbookId=` 读取计划、今日新词及到期复习计数；`PUT /api/vocab/training-plan` 更新完成天数。`GET /api/vocab/dictation?subject=english&scope=new` 返回今日新词听写队列。
+
+## 11. 新版学生端语文“字词训练营”（2026-12-01）
+
+- 新版 `frontend/` 新增 `/chinese`；首页语文卡进入该页，数学和英语仍进入占位页。
+- 页面只读取旧版 `vocab_settings.chinese_textbook_id` 和对应训练计划，不提供教材或计划编辑。
+  未配置、教材失效、教材无词或未设置完成天数时，引导家长前往旧版
+  `#settings/vocab-chinese`；旧版入口通过 `VITE_LEGACY_APP_URL` 配置，缺失时只显示文字提示。
+- 训练计划接口 `GET/PUT /api/vocab/training-plan` 增加 `subject=chinese|english`，
+  缺省仍为 English。计划仍保存在 `vocab_training_plans`，不新增迁移；调整同一教材天数时
+  保留原 `started_on`。
+- `GET /api/vocab/items` 的 `includeUnstarted/page/pageSize` 支持语文和英语，按显式教材
+  返回整册唯一字词。未入册词 `itemId=null`；响应增加 `total/page/pageSize/hasNext`。
+  不传这些新参数时保持旧 `{items,count}` 行为。
+- `GET /api/vocab/dictation?scope=new` 支持语文：提示为课本拼音，答案为学生应写的汉字或词语。
+  `scope=review` 返回当前分类完整队列，已有条目保持旧排序，再补当前教材中尚未建条目的词。
+- 新版分页固定为手机 6 条、平板/桌面 10 条；总数和前后页由服务端分页结果提供，不截断或隐藏。
+- API 基址由 `VITE_API_BASE_URL` 配置，默认同源 `/api`；Vite 开发代理通过
+  `VITE_API_PROXY_TARGET` 配置。Service worker 只缓存静态应用外壳，不缓存 `/api/` 学习数据。
+- 旧版“语文字词”子页增加完成天数表单，保存时携带显式语文教材编号；教材选择与每日上限沿用现有设置。

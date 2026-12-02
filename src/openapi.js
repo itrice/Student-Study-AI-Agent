@@ -2143,8 +2143,8 @@ const vocabItemSchema = {
     lessonName: anyOfNullable({ type: "string" }),
     listType: anyOfNullable({ type: "string" }),
     lastReviewedAt: anyOfNullable({ type: "string", format: "date-time" }),
-    createdAt: { type: "string", format: "date-time" },
-    updatedAt: { type: "string", format: "date-time" }
+    createdAt: anyOfNullable({ type: "string", format: "date-time" }),
+    updatedAt: anyOfNullable({ type: "string", format: "date-time" })
   },
   additionalProperties: false
 };
@@ -2411,6 +2411,7 @@ const vocabTrainingPlanInputSchema = {
   type: "object",
   required: ["textbookId", "durationDays"],
   properties: {
+    subject: { type: "string", enum: ["chinese", "english"], default: "english" },
     textbookId: { type: "integer", minimum: 1 },
     durationDays: { type: "integer", minimum: 1, maximum: 3650 }
   },
@@ -2420,6 +2421,7 @@ const vocabTrainingPlanInputSchema = {
 const vocabTrainingPlanSchema = {
   type: "object",
   required: [
+    "subject",
     "textbookId",
     "textbookName",
     "totalWords",
@@ -2439,6 +2441,7 @@ const vocabTrainingPlanSchema = {
     "masteredReviewCount"
   ],
   properties: {
+    subject: { type: "string", enum: ["chinese", "english"] },
     textbookId: { type: "integer", minimum: 1 },
     textbookName: { type: "string" },
     totalWords: { type: "integer", minimum: 0 },
@@ -2454,17 +2457,30 @@ const vocabTrainingPlanSchema = {
       type: "array",
       items: {
         type: "object",
-        required: ["itemId", "termId", "word", "phonetic", "meaning", "listType"],
+        required: [
+          "itemId",
+          "termId",
+          "word",
+          "pinyin",
+          "phonetic",
+          "meaning",
+          "kind",
+          "listType"
+        ],
         properties: {
           itemId: anyOfNullable({ type: "integer", minimum: 1 }),
           termId: { type: "integer", minimum: 1 },
           occurrenceId: anyOfNullable({ type: "integer", minimum: 1 }),
           word: { type: "string" },
+          pinyin: { type: "string" },
           phonetic: { type: "string" },
           meaning: { type: "string" },
+          kind: anyOfNullable({ type: "string", enum: ["char", "word"] }),
           listType: anyOfNullable({ type: "string" }),
           unitId: anyOfNullable({ type: "integer", minimum: 1 }),
-          lessonId: anyOfNullable({ type: "integer", minimum: 1 })
+          unitName: anyOfNullable({ type: "string" }),
+          lessonId: anyOfNullable({ type: "integer", minimum: 1 }),
+          lessonName: anyOfNullable({ type: "string" })
         },
         additionalProperties: false
       }
@@ -4878,7 +4894,7 @@ Object.assign(paths, {
           in: "query",
           required: false,
           description:
-            "仅英语；为 true 时按显式 english_textbook_id 返回词书内全部唯一词。未入册词 itemId 为 null。不得回退默认词书。",
+            "语文或英语；为 true 时按显式教材设置返回整册全部唯一字词。未入册词 itemId 为 null，不回退默认教材。",
           schema: { type: "boolean" }
         },
         {
@@ -4892,7 +4908,7 @@ Object.assign(paths, {
           name: "pageSize",
           in: "query",
           required: false,
-          description: "每页条数；单词训练营固定使用 20。",
+          description: "每页条数；学生端手机为 6，平板/桌面为 10。",
           schema: { type: "integer", minimum: 1, maximum: 100, default: 20 }
         }
       ],
@@ -5283,38 +5299,45 @@ Object.assign(paths, {
   "/api/vocab/training-plan": {
     get: {
       tags: ["字词"],
-      summary: "读取英语单词训练计划",
+      summary: "读取字词训练计划",
       description:
-        "按词书返回未复习新词、计划剩余天数和今日新词；推荐完成天数按每日上限折算。",
+        "按学科和显式教材返回未复习新词、计划剩余天数、今日新词及复习数量；subject 缺省 english，兼容旧调用。",
       operationId: "getVocabTrainingPlan",
       parameters: [
+        {
+          name: "subject",
+          in: "query",
+          required: false,
+          description: "学科；缺省 english",
+          schema: { type: "string", enum: ["chinese", "english"], default: "english" }
+        },
         {
           name: "textbookId",
           in: "query",
           required: true,
-          description: "英语词书或教材编号",
+          description: "对应学科的教材或英语词书编号",
           schema: { type: "integer", minimum: 1 }
         }
       ],
       responses: {
-        200: jsonResponse("单词训练计划", ref("VocabTrainingPlan")),
-        400: errorResponse("词书编号无效"),
-        404: errorResponse("没有找到英语词书")
+        200: jsonResponse("字词训练计划", ref("VocabTrainingPlan")),
+        400: errorResponse("学科或教材编号无效"),
+        404: errorResponse("没有找到对应学科教材")
       }
     },
     put: {
       tags: ["字词"],
-      summary: "设置英语单词训练计划",
+      summary: "设置字词训练计划",
       description:
-        "保存所选英语词书的完成天数；每日新词根据尚未复习词数和剩余天数动态均分。每日到期复习继续使用既有间隔排期和每日上限。",
+        "保存所选语文或英语教材的完成天数；subject 缺省 english。调整同一教材天数时保留原开始日期。",
       operationId: "saveVocabTrainingPlan",
       requestBody: requestBody(ref("VocabTrainingPlanInput"), {
-        example: { textbookId: 1, durationDays: 60 }
+        example: { subject: "chinese", textbookId: 1, durationDays: 60 }
       }),
       responses: {
-        200: jsonResponse("更新后的单词训练计划", ref("VocabTrainingPlan")),
-        400: errorResponse("完成天数无效"),
-        404: errorResponse("没有找到英语词书")
+        200: jsonResponse("更新后的字词训练计划", ref("VocabTrainingPlan")),
+        400: errorResponse("学科或完成天数无效"),
+        404: errorResponse("没有找到对应学科教材")
       }
     }
   },
@@ -5345,7 +5368,7 @@ Object.assign(paths, {
           in: "query",
           required: false,
           description:
-            "review 按 status 返回复习队列；new 返回英语训练计划的今日新词。",
+            "review 按 status 返回完整复习队列；new 返回语文或英语训练计划的今日新词。",
           schema: { type: "string", enum: ["review", "new"] }
         },
         {

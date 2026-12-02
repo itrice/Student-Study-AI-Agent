@@ -2733,6 +2733,8 @@ async function handleApi(request, response, url) {
     request.method === "GET" &&
     url.pathname === "/api/vocab/training-plan"
   ) {
+    const subjectParam = url.searchParams.get("subject");
+    const subject = subjectParam ? parseVocabSubject(subjectParam) : "english";
     const textbookId = parseVocabItemId(
       url.searchParams.get("textbookId"),
       "词书编号"
@@ -2742,6 +2744,7 @@ async function handleApi(request, response, url) {
       200,
       vocabStore.getTrainingPlan({
         studentId: currentVocabStudentId(),
+        subject,
         textbookId
       })
     );
@@ -2752,11 +2755,16 @@ async function handleApi(request, response, url) {
     url.pathname === "/api/vocab/training-plan"
   ) {
     const body = await readJson(request);
+    const subject =
+      body.subject === undefined || body.subject === null
+        ? "english"
+        : parseVocabSubject(body.subject);
     return sendJson(
       response,
       200,
       vocabStore.saveTrainingPlan({
         studentId: currentVocabStudentId(),
+        subject,
         textbookId: parseVocabItemId(body.textbookId, "词书编号"),
         durationDays: parseVocabTrainingDuration(body.durationDays)
       })
