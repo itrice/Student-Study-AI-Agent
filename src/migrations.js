@@ -2228,6 +2228,15 @@ const VOCAB_UNKNOWN_STATUS_CHECKSUM_SOURCE = JSON.stringify({
   schema: VOCAB_UNKNOWN_STATUS_SCHEMA_SQL
 });
 
+const QUESTION_TAGS_NORMALIZED_INDEX_SCHEMA_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_question_tags_normalized
+  ON question_tags(normalized_tag, question_id);
+`;
+
+const QUESTION_TAGS_NORMALIZED_INDEX_CHECKSUM_SOURCE = JSON.stringify({
+  schema: QUESTION_TAGS_NORMALIZED_INDEX_SCHEMA_SQL
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -2502,6 +2511,14 @@ export const SCHEMA_MIGRATIONS = [
       )) {
         assertRequiredColumns(db, table, columns);
       }
+    }
+  },
+  {
+    version: 22,
+    name: "question_tags_normalized_index",
+    checksumSource: QUESTION_TAGS_NORMALIZED_INDEX_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(QUESTION_TAGS_NORMALIZED_INDEX_SCHEMA_SQL);
     }
   }
 ];

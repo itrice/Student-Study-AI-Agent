@@ -1,6 +1,10 @@
 import sharp from "sharp";
 import { LearningValidationError } from "../domain/errors.js";
 import { readAttachmentContent } from "../attachment-crop.js";
+import {
+  MAX_SCAN_IMPORT_TAGS,
+  normalizeQuestionTags
+} from "./tags.js";
 
 function failedScan(
   repository,
@@ -741,7 +745,8 @@ export async function importQuestionScan({
   attachmentStore,
   scanId,
   candidateIds,
-  confirmIncomplete = false
+  confirmIncomplete = false,
+  tags = []
 }) {
   const scan = repository.getQuestionScan(scanId);
   if (!scan) {
@@ -767,6 +772,9 @@ export async function importQuestionScan({
   if (!ids.length) {
     throw scanImportError("SCAN_SELECTION_REQUIRED", "请先选择要导入的题目");
   }
+  const preparedTags = normalizeQuestionTags(tags, {
+    maxTags: MAX_SCAN_IMPORT_TAGS
+  });
   const selected = scan.candidates.filter((candidate) =>
     ids.includes(candidate.id)
   );
@@ -776,7 +784,11 @@ export async function importQuestionScan({
       "部分候选题不属于这次扫描"
     );
   }
-  if (selected.some((candidate) => !candidate.selected)) {
+  if (
+    selected.some(
+      (candidate) => !candidate.selected && !candidate.importedQuestionId
+    )
+  ) {
     throw scanImportError(
       "SCAN_CANDIDATE_NOT_SELECTED",
       "只能导入当前已选择的候选题"
@@ -785,8 +797,8 @@ export async function importQuestionScan({
   if (
     selected.some(
       (candidate) =>
-        candidate.analysisStage !== "analyzed" ||
-        candidate.importedQuestionId
+        !candidate.importedQuestionId &&
+        candidate.analysisStage !== "analyzed"
     )
   ) {
     throw scanImportError(
@@ -796,7 +808,11 @@ export async function importQuestionScan({
     );
   }
   if (
-    selected.some((candidate) => candidate.completenessStatus !== "complete") &&
+    selected.some(
+      (candidate) =>
+        !candidate.importedQuestionId &&
+        candidate.completenessStatus !== "complete"
+    ) &&
     confirmIncomplete !== true
   ) {
     throw scanImportError(
@@ -808,10 +824,17 @@ export async function importQuestionScan({
   const results = [];
   for (const candidate of selected) {
     if (candidate.importedQuestionId) {
+      const question = preparedTags.length
+        ? repository.mergeNormalizedQuestionTags(
+            candidate.importedQuestionId,
+            preparedTags
+          )
+        : repository.getQuestion(candidate.importedQuestionId);
       results.push({
         candidateId: candidate.id,
         status: "already_imported",
-        questionId: candidate.importedQuestionId
+        questionId: candidate.importedQuestionId,
+        tags: question?.tags || []
       });
       continue;
     }
@@ -819,7 +842,8 @@ export async function importQuestionScan({
       results.push({
         candidateId: candidate.id,
         status: "failed",
-        error: "题干为空"
+        error: "题干为空",
+        tags: []
       });
       continue;
     }
@@ -894,7 +918,8 @@ export async function importQuestionScan({
               !part.suggestedAnswer
           ),
         suspectedWrong: candidate.suspectedWrong,
-        options: candidate.options
+        options: candidate.options,
+        normalizedTags: preparedTags
       });
       if (imported.alreadyImported) {
         const removed = repository.deleteUnboundAttachment(attachment.id);
@@ -906,14 +931,16 @@ export async function importQuestionScan({
         results.push({
           candidateId: candidate.id,
           status: "already_imported",
-          questionId: imported.question.id
+          questionId: imported.question.id,
+          tags: imported.question.tags || []
         });
         continue;
       }
       results.push({
         candidateId: candidate.id,
         status: "imported",
-        questionId: imported.question.id
+        questionId: imported.question.id,
+        tags: imported.question.tags || []
       });
     } catch (error) {
       if (attachment) {
@@ -931,7 +958,8 @@ export async function importQuestionScan({
       results.push({
         candidateId: candidate.id,
         status: "failed",
-        error: error.message || "导入失败"
+        error: error.message || "导入失败",
+        tags: []
       });
     }
   }

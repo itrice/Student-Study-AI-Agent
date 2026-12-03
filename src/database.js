@@ -50,6 +50,12 @@ import {
   shanghaiDayBounds,
   shanghaiMonthBounds
 } from "./feedback-calendar.js";
+import {
+  MAX_QUESTION_TAGS,
+  MAX_SCAN_IMPORT_TAGS,
+  normalizeQuestionTag,
+  normalizeQuestionTags
+} from "./question-bank/tags.js";
 
 const nowIso = () => new Date().toISOString();
 const toolWriteLeaseStorage = new AsyncLocalStorage();
@@ -3986,6 +3992,138 @@ export class LearningRepository {
       .map((row) => row.tag);
   }
 
+  insertQuestionTagRecords(questionId, tags, timestamp) {
+    const insert = this.db.prepare(
+      `INSERT OR IGNORE INTO question_tags
+       (question_id, tag, normalized_tag, created_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    for (const tag of tags) {
+      insert.run(questionId, tag.name, tag.normalizedTag, timestamp);
+    }
+  }
+
+  replaceQuestionTags(questionId, values) {
+    assertToolWriteAllowed();
+    const tags = normalizeQuestionTags(values, {
+      maxTags: MAX_QUESTION_TAGS
+    });
+    const id = Number(questionId);
+    const student = this.getStudent();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const question = student
+        ? this.db
+            .prepare(
+              "SELECT id FROM mistakes WHERE id = ? AND student_id = ?"
+            )
+            .get(id, student.id)
+        : null;
+      if (!question) {
+        const error = new LearningValidationError(
+          "QUESTION_NOT_FOUND",
+          "没有找到这道题目"
+        );
+        error.status = 404;
+        throw error;
+      }
+      this.db
+        .prepare("DELETE FROM question_tags WHERE question_id = ?")
+        .run(id);
+      this.insertQuestionTagRecords(id, tags, nowIso());
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestion(id);
+  }
+
+  mergeNormalizedQuestionTags(questionId, tags) {
+    const id = Number(questionId);
+    const student = this.getStudent();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const question = student
+        ? this.db
+            .prepare(
+              "SELECT id FROM mistakes WHERE id = ? AND student_id = ?"
+            )
+            .get(id, student.id)
+        : null;
+      if (!question) {
+        const error = new LearningValidationError(
+          "QUESTION_NOT_FOUND",
+          "没有找到这道题目"
+        );
+        error.status = 404;
+        throw error;
+      }
+      this.insertQuestionTagRecords(id, tags, nowIso());
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestion(id);
+  }
+
+  mergeQuestionTags(questionId, values) {
+    assertToolWriteAllowed();
+    return this.mergeNormalizedQuestionTags(
+      questionId,
+      normalizeQuestionTags(values, { maxTags: MAX_SCAN_IMPORT_TAGS })
+    );
+  }
+
+  listQuestionTagSuggestions({ query = null, limit = 20 } = {}) {
+    const student = this.getStudent();
+    if (!student) return { total: 0, tags: [] };
+    const clauses = ["m.student_id = ?"];
+    const parameters = [student.id, student.id];
+    if (query !== null && query !== undefined) {
+      const normalizedQuery = normalizeQuestionTag(query).normalizedTag;
+      clauses.push("qt.normalized_tag LIKE ? ESCAPE '\\'");
+      parameters.push(
+        `%${normalizedQuery.replace(/[\\%_]/g, "\\$&")}%`
+      );
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT qt.normalized_tag,
+                (
+                  SELECT first_tag.tag
+                  FROM question_tags first_tag
+                  JOIN mistakes first_mistake
+                    ON first_mistake.id = first_tag.question_id
+                  WHERE first_tag.normalized_tag = qt.normalized_tag
+                    AND first_mistake.student_id = ?
+                  ORDER BY first_tag.created_at, first_tag.id
+                  LIMIT 1
+                ) AS name,
+                COUNT(*) AS question_count,
+                MAX(qt.created_at) AS last_used_at
+         FROM question_tags qt
+         JOIN mistakes m ON m.id = qt.question_id
+         WHERE ${clauses.join(" AND ")}
+         GROUP BY qt.normalized_tag
+         ORDER BY question_count DESC, name COLLATE NOCASE ASC`
+      )
+      .all(...parameters);
+    const safeLimit = Math.max(
+      1,
+      Math.min(50, Number.isInteger(Number(limit)) ? Number(limit) : 20)
+    );
+    return {
+      total: rows.length,
+      tags: rows.slice(0, safeLimit).map((row) => ({
+        name: row.name,
+        questionCount: row.question_count,
+        lastUsedAt: row.last_used_at
+      }))
+    };
+  }
+
   listQuestionContentUnits(questionId) {
     return this.db
       .prepare(
@@ -4055,11 +4193,15 @@ export class LearningRepository {
     };
   }
 
-  listQuestions({ status = "all", category = null } = {}) {
+  listQuestions({ status = "all", category = null, tag = null } = {}) {
     const validStatus = ["new", "practicing", "mastered", "relearning"].includes(status)
       ? status
       : "all";
     const normalizedCategory = String(category || "").trim() || null;
+    const normalizedTag =
+      tag === null || tag === undefined
+        ? null
+        : normalizeQuestionTag(tag).normalizedTag;
     const clauses = [];
     const parameters = [];
     if (validStatus !== "all") {
@@ -4076,6 +4218,15 @@ export class LearningRepository {
         )`
       );
       parameters.push(normalizedCategory);
+    }
+    if (normalizedTag) {
+      clauses.push(
+        `EXISTS (
+          SELECT 1 FROM question_tags qt
+          WHERE qt.question_id = m.id AND qt.normalized_tag = ?
+        )`
+      );
+      parameters.push(normalizedTag);
     }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.db
@@ -4096,24 +4247,39 @@ export class LearningRepository {
       )
       .all(...parameters);
     const partsByMistake = new Map();
+    const tagsByQuestion = new Map();
     if (rows.length) {
-      const placeholders = rows.map(() => "?").join(",");
+      const questionIds = rows.map((row) => row.id);
+      const placeholders = questionIds.map(() => "?").join(",");
       const partRows = this.db
         .prepare(
           `SELECT mistake_id, label, prompt FROM mistake_parts
            WHERE active = 1 AND mistake_id IN (${placeholders})
            ORDER BY mistake_id, part_no, id`
         )
-        .all(...rows.map((row) => row.id));
+        .all(...questionIds);
       for (const part of partRows) {
         const list = partsByMistake.get(part.mistake_id) || [];
         list.push({ label: part.label, prompt: part.prompt });
         partsByMistake.set(part.mistake_id, list);
       }
+      const tagRows = this.db
+        .prepare(
+          `SELECT question_id, tag FROM question_tags
+           WHERE question_id IN (${placeholders})
+           ORDER BY question_id, id`
+        )
+        .all(...questionIds);
+      for (const tagRow of tagRows) {
+        const list = tagsByQuestion.get(tagRow.question_id) || [];
+        list.push(tagRow.tag);
+        tagsByQuestion.set(tagRow.question_id, list);
+      }
     }
     return rows.map((row) => {
       const question = mapMistake(row);
       question.parts = partsByMistake.get(row.id) || [];
+      question.tags = tagsByQuestion.get(row.id) || [];
       question.attachments = this.listMistakeAttachments(question.id);
       const categories = this.listQuestionCategories(question.id);
       question.categories = categories.length ? categories : ["mistake"];
@@ -4840,6 +5006,7 @@ export class LearningRepository {
     answerPending,
     suspectedWrong,
     options = [],
+    tags = [],
     timestamp = nowIso()
   }) {
     this.db
@@ -4894,6 +5061,7 @@ export class LearningRepository {
         timestamp
       );
     });
+    this.insertQuestionTagRecords(Number(questionId), tags, timestamp);
     this.db
       .prepare(
         `UPDATE question_scan_candidates
@@ -4915,9 +5083,14 @@ export class LearningRepository {
     completenessStatus,
     answerPending,
     suspectedWrong,
-    options = []
+    options = [],
+    tags = [],
+    normalizedTags = null
   }) {
     assertToolWriteAllowed();
+    const preparedTags =
+      normalizedTags ||
+      normalizeQuestionTags(tags, { maxTags: MAX_SCAN_IMPORT_TAGS });
     const current = this.db
       .prepare(
         `SELECT * FROM question_scan_candidates
@@ -4933,7 +5106,10 @@ export class LearningRepository {
     if (current.imported_question_id) {
       return {
         alreadyImported: true,
-        question: this.getQuestion(current.imported_question_id)
+        question: this.mergeNormalizedQuestionTags(
+          current.imported_question_id,
+          preparedTags
+        )
       };
     }
 
@@ -4956,7 +5132,10 @@ export class LearningRepository {
         this.db.exec("ROLLBACK");
         return {
           alreadyImported: true,
-          question: this.getQuestion(lockedCandidate.imported_question_id)
+          question: this.mergeNormalizedQuestionTags(
+            lockedCandidate.imported_question_id,
+            preparedTags
+          )
         };
       }
       const { mistakeId, timestamp } = this.insertMistakeRecord(prepared);
@@ -4969,6 +5148,7 @@ export class LearningRepository {
         answerPending,
         suspectedWrong,
         options,
+        tags: preparedTags,
         timestamp
       });
       this.db.exec("COMMIT");
