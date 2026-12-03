@@ -1499,7 +1499,8 @@ const questionSchema = {
     "sourceStatus",
     "answerReviewStatus",
     "einkFitStatus",
-    "categories"
+    "categories",
+    "tags"
   ],
   properties: {
     id: { type: "integer", minimum: 1 },
@@ -1527,7 +1528,10 @@ const questionSchema = {
     updatedAt: { type: "string", format: "date-time" },
     lastReviewedAt: anyOfNullable({ type: "string", format: "date-time" }),
     categories: { type: "array", items: { type: "string" } },
-    tags: { type: "array", items: { type: "string" } },
+    tags: {
+      type: "array",
+      items: { type: "string", minLength: 1, maxLength: 20 }
+    },
     contentUnits: { type: "array", items: { type: "object", additionalProperties: true } },
     options: { type: "array", items: { type: "object", additionalProperties: true } },
     sources: { type: "array", items: { type: "object", additionalProperties: true } },
@@ -1841,6 +1845,41 @@ const questionListSchema = {
   additionalProperties: false
 };
 
+const tagSummarySchema = {
+  type: "object",
+  required: ["name", "questionCount", "lastUsedAt"],
+  properties: {
+    name: { type: "string", minLength: 1, maxLength: 20 },
+    questionCount: { type: "integer", minimum: 1 },
+    lastUsedAt: { type: "string", format: "date-time" }
+  },
+  additionalProperties: false
+};
+
+const tagListSchema = {
+  type: "object",
+  required: ["total", "tags"],
+  properties: {
+    total: { type: "integer", minimum: 0 },
+    tags: { type: "array", items: ref("TagSummary") }
+  },
+  additionalProperties: false
+};
+
+const setQuestionTagsInputSchema = {
+  type: "object",
+  required: ["tags"],
+  properties: {
+    tags: {
+      type: "array",
+      maxItems: 10,
+      items: { type: "string", minLength: 1, maxLength: 20 }
+    }
+  },
+  additionalProperties: false,
+  example: { tags: ["期末复习", "易错题"] }
+};
+
 const createQuestionScanInputSchema = {
   type: "object",
   required: ["attachmentIds"],
@@ -1937,7 +1976,13 @@ const importQuestionScanInputSchema = {
       maxItems: 20,
       items: { type: "integer", minimum: 1 }
     },
-    confirmIncomplete: { type: "boolean", default: false }
+    confirmIncomplete: { type: "boolean", default: false },
+    tags: {
+      type: "array",
+      maxItems: 5,
+      items: { type: "string", minLength: 1, maxLength: 20 },
+      description: "导入后合并到每道成功题目的自定义标签。"
+    }
   },
   additionalProperties: false
 };
@@ -2856,6 +2901,9 @@ const components = {
     QuestionScanOcrQuestion: questionScanOcrQuestionSchema,
     QuestionScanOcr: questionScanOcrSchema,
     QuestionList: questionListSchema,
+    TagSummary: tagSummarySchema,
+    TagList: tagListSchema,
+    SetQuestionTagsInput: setQuestionTagsInputSchema,
     Mistake: mistakeSchema,
     MistakePart: mistakePartSchema,
     MistakePartInput: mistakePartInputSchema,
@@ -4627,6 +4675,13 @@ Object.assign(paths, {
             maxLength: 40,
             default: "all"
           }
+        },
+        {
+          name: "tag",
+          in: "query",
+          required: false,
+          description: "按规范化标签精确筛选；与 category 条件取交集。",
+          schema: { type: "string", minLength: 1, maxLength: 20 }
         }
       ],
       responses: {
@@ -4645,6 +4700,55 @@ Object.assign(paths, {
       responses: {
         200: jsonResponse("题目详情", ref("Question")),
         404: errorResponse("没有找到这道题目")
+      }
+    }
+  },
+  "/api/questions/{id}/tags": {
+    put: {
+      tags: ["题库"],
+      summary: "完整替换单题标签",
+      description:
+        "标签先按 Unicode NFKC、空白和小写规则规范化。空数组清空标签；任一标签非法时整组不写入。",
+      operationId: "setQuestionTags",
+      parameters: [idParameter("题目编号")],
+      requestBody: requestBody(ref("SetQuestionTagsInput")),
+      responses: {
+        200: jsonResponse("更新后的题目", ref("Question")),
+        400: errorResponse("标签格式、数量或长度无效"),
+        404: errorResponse("没有找到这道题目")
+      }
+    }
+  },
+  "/api/question-tags": {
+    get: {
+      tags: ["题库"],
+      summary: "查询当前学生的标签建议",
+      description:
+        "按规范化标签聚合当前学生实际使用的标签，支持规范化名称包含匹配，并按题目数量降序返回。",
+      operationId: "listQuestionTagSuggestions",
+      parameters: [
+        {
+          name: "query",
+          in: "query",
+          required: false,
+          description: "按规范化标签包含匹配。",
+          schema: { type: "string", minLength: 1, maxLength: 20 }
+        },
+        {
+          name: "limit",
+          in: "query",
+          required: false,
+          schema: {
+            type: "integer",
+            minimum: 1,
+            maximum: 50,
+            default: 20
+          }
+        }
+      ],
+      responses: {
+        200: jsonResponse("标签建议列表", ref("TagList")),
+        400: errorResponse("查询词或返回数量无效")
       }
     }
   },
@@ -4774,13 +4878,30 @@ Object.assign(paths, {
               failedCount: { type: "integer", minimum: 0 },
               results: {
                 type: "array",
-                items: { type: "object", additionalProperties: true }
+                items: {
+                  type: "object",
+                  required: ["candidateId", "status", "tags"],
+                  properties: {
+                    candidateId: { type: "integer", minimum: 1 },
+                    status: {
+                      type: "string",
+                      enum: ["imported", "already_imported", "failed"]
+                    },
+                    questionId: { type: "integer", minimum: 1 },
+                    tags: {
+                      type: "array",
+                      items: { type: "string" }
+                    },
+                    error: { type: "string" }
+                  },
+                  additionalProperties: false
+                }
               }
             },
             additionalProperties: false
           }
         ),
-        400: errorResponse("未选择、候选未选中或残缺题未确认"),
+        400: errorResponse("未选择、候选未选中、标签无效或残缺题未确认"),
         404: errorResponse("没有找到扫描任务"),
         409: errorResponse("扫描任务已失效或不可导入")
       }

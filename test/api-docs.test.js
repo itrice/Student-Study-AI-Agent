@@ -71,6 +71,8 @@ const DOCUMENTED_PATHS = [
   "/api/review/{id}/follow-up",
   "/api/questions",
   "/api/questions/{id}",
+  "/api/questions/{id}/tags",
+  "/api/question-tags",
   "/api/questions/scans",
   "/api/questions/scans/{id}",
   "/api/questions/scans/{id}/selection",
@@ -157,7 +159,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 84);
+      assert.equal(operations.length, 86);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -228,6 +230,22 @@ test(
       assert.equal(
         document.paths["/api/feedback/day"].get.parameters[0].schema.format,
         "date"
+      );
+      assert.equal(
+        document.paths["/api/questions"].get.parameters.find(
+          (parameter) => parameter.name === "tag"
+        ).schema.maxLength,
+        20
+      );
+      assert.equal(
+        document.components.schemas.SetQuestionTagsInput.properties.tags
+          .maxItems,
+        10
+      );
+      assert.equal(
+        document.components.schemas.ImportQuestionScanInput.properties.tags
+          .maxItems,
+        5
       );
 
       const calendarResponse = await fetch(
@@ -409,7 +427,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    84
+    86
   );
 });
 

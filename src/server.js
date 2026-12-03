@@ -49,6 +49,7 @@ import {
   createQuestionScan,
   importQuestionScan
 } from "./question-bank/scan-service.js";
+import { normalizeQuestionTag } from "./question-bank/tags.js";
 import { createVocabStore } from "./vocab/store.js";
 import { parseVocabTable } from "./vocab/table-import.js";
 import {
@@ -306,6 +307,19 @@ function parseId(value) {
     throw new HttpError(400, "题目编号无效");
   }
   return id;
+}
+
+function parseQuestionTagLimit(value) {
+  if (value === null) return 20;
+  const text = String(value);
+  if (!/^\d+$/.test(text)) {
+    throw new HttpError(400, "limit 必须是 1～50 的整数");
+  }
+  const limit = Number(text);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+    throw new HttpError(400, "limit 必须是 1～50 的整数");
+  }
+  return limit;
 }
 
 function parseEinkId(value) {
@@ -980,9 +994,25 @@ async function handleApi(request, response, url) {
     });
   }
 
+  if (request.method === "GET" && url.pathname === "/api/question-tags") {
+    const rawQuery = url.searchParams.get("query");
+    const query =
+      rawQuery === null ? null : normalizeQuestionTag(rawQuery).name;
+    return sendJson(
+      response,
+      200,
+      repository.listQuestionTagSuggestions({
+        query,
+        limit: parseQuestionTagLimit(url.searchParams.get("limit"))
+      })
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/questions") {
+    const rawTag = url.searchParams.get("tag");
     const questions = repository.listQuestions({
-      category: optionalText(url.searchParams.get("category"), 40) || null
+      category: optionalText(url.searchParams.get("category"), 40) || null,
+      tag: rawTag === null ? null : normalizeQuestionTag(rawTag).name
     });
     return sendJson(response, 200, {
       total: questions.length,
@@ -1093,7 +1123,8 @@ async function handleApi(request, response, url) {
         attachmentStore,
         scanId: parseId(scanImportMatch[1]),
         candidateIds: body.candidateIds.map(parseId),
-        confirmIncomplete: body.confirmIncomplete === true
+        confirmIncomplete: body.confirmIncomplete === true,
+        tags: body.tags === undefined ? [] : body.tags
       })
     );
   }
@@ -1236,6 +1267,21 @@ async function handleApi(request, response, url) {
     const question = repository.getQuestion(parseId(questionMatch[1]));
     if (!question) throw new HttpError(404, "没有找到这道题目");
     return sendJson(response, 200, question);
+  }
+
+  const questionTagsMatch = url.pathname.match(
+    /^\/api\/questions\/(\d+)\/tags$/
+  );
+  if (questionTagsMatch && request.method === "PUT") {
+    const body = await readJson(request);
+    if (!Array.isArray(body.tags)) {
+      throw new HttpError(400, "tags 必须是数组");
+    }
+    return sendJson(
+      response,
+      200,
+      repository.replaceQuestionTags(parseId(questionTagsMatch[1]), body.tags)
+    );
   }
 
   if (request.method === "GET" && url.pathname === "/api/curriculum") {
