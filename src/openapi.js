@@ -2584,7 +2584,7 @@ const vocabDictationSchema = {
 
 const vocabTextbookSummarySchema = {
   type: "object",
-  required: ["id", "name", "kind", "grade", "semester"],
+  required: ["id", "name", "kind", "subject", "grade", "semester"],
   properties: {
     id: { type: "integer", minimum: 1 },
     name: { type: "string" },
@@ -2593,6 +2593,7 @@ const vocabTextbookSummarySchema = {
       enum: ["textbook", "wordbook"],
       description: "textbook 为教材；wordbook 为不绑定教材的独立词书。"
     },
+    subject: { type: "string", enum: ["chinese", "english"] },
     grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
     semester: anyOfNullable({
       type: "string",
@@ -2800,6 +2801,39 @@ const vocabWordbookCreatedSchema = {
   additionalProperties: false
 };
 
+const vocabWordbookPatchSchema = {
+  type: "object",
+  properties: {
+    name: {
+      type: "string",
+      minLength: 1,
+      maxLength: 80,
+      description: "去除首尾空格后的词书名称。"
+    },
+    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
+    semester: anyOfNullable({
+      type: "string",
+      enum: ["full", "upper", "lower"]
+    })
+  },
+  anyOf: [
+    { required: ["name"] },
+    { required: ["grade"] },
+    { required: ["semester"] }
+  ],
+  additionalProperties: false
+};
+
+const vocabWordbookDeletedSchema = {
+  type: "object",
+  required: ["deleted", "textbookId"],
+  properties: {
+    deleted: { type: "boolean", const: true },
+    textbookId: { type: "integer", minimum: 1 }
+  },
+  additionalProperties: false
+};
+
 const vocabWordbookImportInputSchema = {
   type: "object",
   required: ["text"],
@@ -2985,6 +3019,8 @@ const components = {
     VocabOccurrencePatch: vocabOccurrencePatchSchema,
     VocabWordbookInput: vocabWordbookInputSchema,
     VocabWordbookCreated: vocabWordbookCreatedSchema,
+    VocabWordbookPatch: vocabWordbookPatchSchema,
+    VocabWordbookDeleted: vocabWordbookDeletedSchema,
     VocabWordbookImportInput: vocabWordbookImportInputSchema,
     VocabWordbookImportRow: vocabWordbookImportRowSchema,
     VocabWordbookImport: vocabWordbookImportSchema
@@ -5170,6 +5206,71 @@ Object.assign(paths, {
           unitName: "全书"
         }),
         400: errorResponse("词书名称或学科无效；年级、学期可选")
+      }
+    }
+  },
+  "/api/vocab/textbooks/{id}": {
+    patch: {
+      tags: ["字词"],
+      summary: "修改用户自建英语词书",
+      description:
+        "只允许修改 source_key 以 vocab-wordbook: 开头的英语词书；可修改名称、年级和学期，至少提供一个字段。内置英语教材受保护。",
+      operationId: "updateVocabWordbook",
+      parameters: [idParameter("英语词书编号")],
+      requestBody: requestBody(ref("VocabWordbookPatch"), {
+        example: {
+          name: "六年级核心词汇",
+          grade: 6,
+          semester: "upper"
+        }
+      }),
+      responses: {
+        200: jsonResponse("更新后的英语词书", ref("VocabTextbookSummary"), {
+          id: 12,
+          name: "六年级核心词汇",
+          kind: "wordbook",
+          subject: "english",
+          grade: 6,
+          semester: "upper"
+        }),
+        400: errorResponse("没有可修改字段，或名称、年级、学期无效"),
+        404: errorResponse("词书不存在或不是英语词书"),
+        409: errorResponse("内置英语教材不能修改", {
+          error: "内置英语教材不能修改或删除",
+          code: "VOCAB_WORDBOOK_PROTECTED"
+        })
+      }
+    },
+    delete: {
+      tags: ["字词"],
+      summary: "删除用户自建英语词书",
+      description:
+        "删除训练计划、单元、课文和本册 occurrence；共享单词的学习条目会改挂到其他词书，仅属于本词书的条目及复习事件会删除。必须提供二次确认请求头。",
+      operationId: "deleteVocabWordbook",
+      parameters: [
+        idParameter("英语词书编号"),
+        {
+          name: "X-Confirm-Delete",
+          in: "header",
+          required: true,
+          description: "固定值 DELETE_VOCAB_WORDBOOK",
+          schema: {
+            type: "string",
+            const: "DELETE_VOCAB_WORDBOOK"
+          }
+        }
+      ],
+      responses: {
+        200: jsonResponse("删除成功", ref("VocabWordbookDeleted"), {
+          deleted: true,
+          textbookId: 12
+        }),
+        400: errorResponse("缺少或错误的删除确认请求头"),
+        404: errorResponse("词书不存在或不是英语词书"),
+        409: errorResponse("内置英语教材不能删除", {
+          error: "内置英语教材不能修改或删除",
+          code: "VOCAB_WORDBOOK_PROTECTED"
+        })
       }
     }
   },

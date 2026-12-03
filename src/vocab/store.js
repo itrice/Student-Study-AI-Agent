@@ -152,7 +152,8 @@ export function createVocabStore(db) {
   function textbookRows(subject) {
     return db
       .prepare(
-        `SELECT t.id, t.display_name AS name, t.grade, t.semester, t.source_key
+        `SELECT t.id, t.display_name AS name, t.grade, t.semester, t.source_key,
+                t.subject
          FROM textbooks t
          WHERE t.subject = ?
            AND (
@@ -166,6 +167,21 @@ export function createVocabStore(db) {
                   t.grade, t.semester, t.id`
       )
       .all(subject);
+  }
+
+  function mapTextbookSummary(textbook) {
+    const isWordbook = String(textbook.source_key || "").startsWith(
+      "vocab-wordbook:"
+    );
+    const hasNoGrade = isWordbook && textbook.grade === 0;
+    return {
+      id: Number(textbook.id),
+      name: textbook.name,
+      kind: isWordbook ? "wordbook" : "textbook",
+      subject: textbook.subject,
+      grade: hasNoGrade ? null : textbook.grade,
+      semester: hasNoGrade ? null : textbook.semester
+    };
   }
 
   function resolveTextbook(studentId, subject) {
@@ -187,19 +203,7 @@ export function createVocabStore(db) {
     return {
       currentTextbookId: resolved.textbookId,
       isDefault: resolved.isDefault,
-      textbooks: resolved.textbooks.map((textbook) => {
-        const isWordbook = String(textbook.source_key || "").startsWith(
-          "vocab-wordbook:"
-        );
-        const hasNoGrade = isWordbook && textbook.grade === 0;
-        return {
-          id: textbook.id,
-          name: textbook.name,
-          kind: isWordbook ? "wordbook" : "textbook",
-          grade: hasNoGrade ? null : textbook.grade,
-          semester: hasNoGrade ? null : textbook.semester
-        };
-      })
+      textbooks: resolved.textbooks.map(mapTextbookSummary)
     };
   }
 
@@ -1097,6 +1101,152 @@ export function createVocabStore(db) {
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  function requireEditableEnglishWordbook(textbookId) {
+    const row = db
+      .prepare(
+        `SELECT id, subject, display_name AS name, grade, semester, source_key
+         FROM textbooks WHERE id = ?`
+      )
+      .get(textbookId);
+    if (!row || row.subject !== "english") {
+      throw new VocabStoreError(
+        404,
+        "VOCAB_TEXTBOOK_NOT_FOUND",
+        "没有找到这本英语词书"
+      );
+    }
+    if (!String(row.source_key || "").startsWith("vocab-wordbook:")) {
+      throw new VocabStoreError(
+        409,
+        "VOCAB_WORDBOOK_PROTECTED",
+        "内置英语教材不能修改或删除"
+      );
+    }
+    return row;
+  }
+
+  function updateEnglishWordbook({
+    textbookId,
+    name,
+    grade,
+    semester
+  }) {
+    requireEditableEnglishWordbook(textbookId);
+    const updates = [];
+    const params = [];
+    if (name !== undefined) {
+      const normalizedName = typeof name === "string" ? name.trim() : "";
+      if (!normalizedName || normalizedName.length > 80) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_WORDBOOK_NAME_INVALID",
+          "词书名称必须是 1～80 个字符"
+        );
+      }
+      updates.push("display_name = ?");
+      params.push(normalizedName);
+    }
+    if (grade !== undefined) {
+      const storedGrade = grade === null ? 0 : grade;
+      if (
+        typeof storedGrade !== "number" ||
+        !Number.isInteger(storedGrade) ||
+        (storedGrade !== 0 && (storedGrade < 1 || storedGrade > 12))
+      ) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_WORDBOOK_GRADE_INVALID",
+          "年级必须是 1～12 的整数或 null"
+        );
+      }
+      updates.push("grade = ?");
+      params.push(storedGrade);
+    }
+    if (semester !== undefined) {
+      const storedSemester = semester === null ? "full" : semester;
+      if (
+        typeof storedSemester !== "string" ||
+        !["full", "upper", "lower"].includes(storedSemester)
+      ) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_WORDBOOK_SEMESTER_INVALID",
+          "学期只能是 full、upper、lower 或 null"
+        );
+      }
+      updates.push("semester = ?");
+      params.push(storedSemester);
+    }
+    if (!updates.length) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_WORDBOOK_UPDATE_EMPTY",
+        "请提供要修改的词书字段"
+      );
+    }
+    db.prepare(
+      `UPDATE textbooks
+       SET ${updates.join(", ")}, updated_at = ?
+       WHERE id = ?`
+    ).run(...params, nowIso(), textbookId);
+    const updated = db
+      .prepare(
+        `SELECT id, subject, display_name AS name, grade, semester, source_key
+         FROM textbooks WHERE id = ?`
+      )
+      .get(textbookId);
+    return mapTextbookSummary(updated);
+  }
+
+  function deleteEnglishWordbook(textbookId) {
+    requireEditableEnglishWordbook(textbookId);
+    const linkedItems = db
+      .prepare(
+        `SELECT i.id, i.term_id, i.source_occurrence_id
+         FROM vocab_items i
+         JOIN en_occurrences o ON o.id = i.source_occurrence_id
+         WHERE i.subject = 'english' AND o.textbook_id = ?`
+      )
+      .all(textbookId);
+    const replacementForTerm = db.prepare(
+      `SELECT id FROM en_occurrences
+       WHERE term_id = ? AND textbook_id != ?
+       ORDER BY textbook_id, unit_id, position, id
+       LIMIT 1`
+    );
+    const moveItem = db.prepare(
+      `UPDATE vocab_items
+       SET source_occurrence_id = ?, updated_at = ?
+       WHERE id = ?`
+    );
+    const removeItem = db.prepare("DELETE FROM vocab_items WHERE id = ?");
+    const clearSelectedBook = db.prepare(
+      `UPDATE vocab_settings
+       SET english_textbook_id = NULL, updated_at = ?
+       WHERE english_textbook_id = ?`
+    );
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const timestamp = nowIso();
+      for (const item of linkedItems) {
+        const replacement = replacementForTerm.get(item.term_id, textbookId);
+        if (replacement) {
+          moveItem.run(replacement.id, timestamp, item.id);
+        } else {
+          removeItem.run(item.id);
+        }
+      }
+      clearSelectedBook.run(timestamp, textbookId);
+      db.prepare("DELETE FROM textbooks WHERE id = ?").run(textbookId);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    return { deleted: true, textbookId };
   }
 
   function createItem({
@@ -2170,6 +2320,8 @@ export function createVocabStore(db) {
     requireTextbook,
     ensureTextbookUnit,
     createEnglishWordbook,
+    updateEnglishWordbook,
+    deleteEnglishWordbook,
     requireUnit,
     requireLesson,
     requireTerm,

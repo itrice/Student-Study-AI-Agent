@@ -165,8 +165,14 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 - `POST /api/vocab/textbooks`
   - body：`{ name, grade?, semester?, subject? }`；本期 `subject` 只允许 `english`，年级/学期可省略。
   - 返回：`{ id, name, kind:"wordbook", subject, grade, semester, unitId, unitName }`；未提供年级/学期时返回 `null`。
+- `PATCH /api/vocab/textbooks/{id}`
+  - 只允许修改 `source_key` 以 `vocab-wordbook:` 开头的英语词书；`name`、`grade`、`semester` 至少提供一个，`grade/semester` 可传 `null` 清除。
+  - 内置英语教材返回 `409 VOCAB_WORDBOOK_PROTECTED`；不存在或学科不符返回 `404`。
+- `DELETE /api/vocab/textbooks/{id}`
+  - 必须携带 `X-Confirm-Delete: DELETE_VOCAB_WORDBOOK`；只允许删除用户自建英语词书。
+  - 单事务清理训练计划、单元、课文和 occurrence；共享单词的学习条目改挂其他 occurrence，仅属于该词书的条目及复习事件删除。
 - `GET /api/vocab/textbooks?subject=`
-  - 返回该科教材与独立词书；每项含 `kind: "textbook" | "wordbook"`，独立词书未填写年级/学期时为 `null`。
+  - 返回该科教材与独立词书；每项含 `kind: "textbook" | "wordbook"` 和 `subject`，独立词书未填写年级/学期时为 `null`。
 - `POST /api/vocab/textbooks/{id}/import`
   - body：`{ text, unitId?, listType? }`。
   - 支持 Markdown / TSV / CSV；表头：`单词`、`音标`、`中文含义`、`英文例句`、`例句中文`、`词性`。额外列忽略；`词性` 原文保存不拆分。

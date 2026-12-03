@@ -2431,6 +2431,61 @@ async function handleApi(request, response, url) {
     return sendJson(response, 201, wordbook);
   }
 
+  const vocabTextbookMatch = url.pathname.match(
+    /^\/api\/vocab\/textbooks\/(\d+)$/
+  );
+  if (vocabTextbookMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new HttpError(400, "请求内容格式无效");
+    }
+    const patch = {
+      textbookId: parseVocabItemId(vocabTextbookMatch[1], "词书编号")
+    };
+    if (Object.hasOwn(body, "name")) {
+      if (typeof body.name !== "string") {
+        throw new HttpError(400, "词书名称必须是字符串");
+      }
+      patch.name = requireText(body.name, "词书名称", 80);
+    }
+    if (Object.hasOwn(body, "grade")) {
+      if (body.grade !== null && !Number.isInteger(body.grade)) {
+        throw new HttpError(400, "年级必须是 1～12 的整数或 null");
+      }
+      patch.grade = parseVocabOptionalGrade(body.grade);
+    }
+    if (Object.hasOwn(body, "semester")) {
+      if (body.semester !== null && typeof body.semester !== "string") {
+        throw new HttpError(400, "学期只能是 full、upper、lower 或 null");
+      }
+      patch.semester = parseVocabOptionalSemester(body.semester);
+    }
+    if (
+      !Object.hasOwn(patch, "name") &&
+      !Object.hasOwn(patch, "grade") &&
+      !Object.hasOwn(patch, "semester")
+    ) {
+      throw new HttpError(400, "请提供要修改的词书字段");
+    }
+    return sendJson(response, 200, vocabStore.updateEnglishWordbook(patch));
+  }
+
+  if (vocabTextbookMatch && request.method === "DELETE") {
+    const confirmation = firstHeaderValue(
+      request.headers["x-confirm-delete"]
+    );
+    if (confirmation !== "DELETE_VOCAB_WORDBOOK") {
+      throw new HttpError(400, "删除词书需要明确的二次确认");
+    }
+    return sendJson(
+      response,
+      200,
+      vocabStore.deleteEnglishWordbook(
+        parseVocabItemId(vocabTextbookMatch[1], "词书编号")
+      )
+    );
+  }
+
   const vocabTextbookImportMatch = url.pathname.match(
     /^\/api\/vocab\/textbooks\/(\d+)\/import$/
   );
