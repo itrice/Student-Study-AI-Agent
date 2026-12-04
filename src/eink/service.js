@@ -157,7 +157,9 @@ export class EinkPageService {
 
   getVisibleQueue() {
     const visible = [];
-    for (const row of this.repository.getDueReviewCandidates()) {
+    for (const row of this.repository.getDueReviewCandidates({
+      subject: "math"
+    })) {
       if (row.einkFitStatus === "unfit") continue;
       if (row.einkFitStatus !== "fit") {
         let fit = this.fitCache.get(`${row.id}:${row.revision}:auto`);

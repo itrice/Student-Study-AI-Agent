@@ -206,7 +206,9 @@ test(
         true
       );
       assert.equal(
-        document.paths["/api/review/queue"].get.parameters[0].schema.maximum,
+        document.paths["/api/review/queue"].get.parameters.find(
+          (parameter) => parameter.name === "limit"
+        ).schema.maximum,
         20
       );
       assert.equal(
@@ -287,12 +289,12 @@ test(
 
       for (const trailingPath of [
         "/api/health/",
-        "/api/mistakes/",
+        "/api/mistakes/?subject=math",
         "/api/feedback/daily/",
         "/api/feedback/weekly/",
         "/api/feedback/calendar/?month=2026-11",
         "/api/feedback/day/?date=2026-11-15",
-        "/api/review/queue/?limit=1"
+        "/api/review/queue/?subject=math&limit=1"
       ]) {
         const normalized = await fetch(`${baseUrl}${trailingPath}`);
         assert.equal(normalized.status, 200, `${trailingPath} 应正常工作`);
@@ -403,7 +405,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.deepEqual(
     document.components.schemas.CreateQuestionScanInput.required,
-    ["attachmentIds"]
+    ["subject", "attachmentIds"]
   );
   assert.equal(document.servers[0].url, "https://example.test");
   assert.deepEqual(

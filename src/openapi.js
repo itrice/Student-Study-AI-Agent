@@ -9,6 +9,12 @@ const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
 
 const anyOfNullable = (schema) => ({ anyOf: [schema, { type: "null" }] });
 
+const questionSubjectSchema = {
+  type: "string",
+  enum: ["math", "chinese", "english"],
+  description: "学科；题库读写必须显式指定，不会默认使用数学。"
+};
+
 const jsonContent = (schema, example) => ({
   content: {
     "application/json": {
@@ -61,6 +67,14 @@ const idParameter = (description = "资源编号") => ({
   description,
   schema: { type: "integer", minimum: 1 }
 });
+
+const questionSubjectQueryParameter = {
+  name: "subject",
+  in: "query",
+  required: true,
+  description: "学科；缺失返回 QUESTION_SUBJECT_REQUIRED。",
+  schema: questionSubjectSchema
+};
 
 const mistakeIdPathParameter = {
   name: "mistakeId",
@@ -218,9 +232,18 @@ const mistakePartSchema = {
 
 const mistakeSchema = {
   type: "object",
-  required: ["id", "question", "status", "revision", "createdAt", "updatedAt"],
+  required: [
+    "id",
+    "subject",
+    "question",
+    "status",
+    "revision",
+    "createdAt",
+    "updatedAt"
+  ],
   properties: {
     id: { type: "integer", minimum: 1 },
+    subject: questionSubjectSchema,
     question: { type: "string", description: "题目文字；纯图片题可能为空" },
     studentAnswer: { type: "string", description: "原始作答" },
     knowledgePoint: { type: "string" },
@@ -281,6 +304,7 @@ const mistakeSchema = {
   additionalProperties: true,
   example: {
     id: 1,
+    subject: "math",
     question: "一件商品原价 240 元，先涨价 20%，再降价 20%。现在的价格是多少元？",
     studentAnswer: "240元",
     knowledgePoint: "百分数",
@@ -1241,9 +1265,27 @@ const diagnosisPartInputSchema = {
 
 const createMistakeInputSchema = {
   type: "object",
+  required: ["subject"],
   description:
     "题目文字与 attachmentIds 至少提供一项；correctAnswer 与 parts 至少提供一项。",
   properties: {
+    subject: questionSubjectSchema,
+    questionType: {
+      type: "string",
+      enum: [
+        "general",
+        "single_choice",
+        "multiple_choice",
+        "true_false",
+        "fill_blank",
+        "short_answer",
+        "proof",
+        "drawing",
+        "composite"
+      ],
+      default: "general",
+      description: "必须属于该学科允许的题型；语文、英语当前仅支持 general。"
+    },
     question: { type: "string", maxLength: 3000 },
     studentAnswer: { type: "string", maxLength: 1000 },
     correctAnswer: { type: "string", maxLength: 1000 },
@@ -1270,6 +1312,8 @@ const createMistakeInputSchema = {
   },
   additionalProperties: false,
   example: {
+    subject: "math",
+    questionType: "general",
     question: "一件商品原价 240 元，先涨价 20%，再降价 20%。现在的价格是多少元？",
     studentAnswer: "240元",
     correctAnswer: "230.4元",
@@ -1284,6 +1328,25 @@ const updateMistakeInputSchema = {
   type: "object",
   description: "只传需要修改的字段；所有字段均可选，但至少应传一个字段。",
   properties: {
+    subject: {
+      ...questionSubjectSchema,
+      description: "若传入必须与原题一致；题目创建后不能修改学科。"
+    },
+    questionType: {
+      type: "string",
+      enum: [
+        "general",
+        "single_choice",
+        "multiple_choice",
+        "true_false",
+        "fill_blank",
+        "short_answer",
+        "proof",
+        "drawing",
+        "composite"
+      ],
+      description: "按原题学科校验；语文、英语当前仅支持 general。"
+    },
     question: { type: "string", maxLength: 3000 },
     studentAnswer: { type: "string", maxLength: 1000 },
     correctAnswer: { type: "string", maxLength: 1000 },
@@ -1491,6 +1554,7 @@ const questionSchema = {
   type: "object",
   required: [
     "id",
+    "subject",
     "question",
     "knowledgePoint",
     "status",
@@ -1504,6 +1568,7 @@ const questionSchema = {
   ],
   properties: {
     id: { type: "integer", minimum: 1 },
+    subject: questionSubjectSchema,
     question: { type: "string" },
     studentAnswer: { type: "string" },
     knowledgePoint: { type: "string" },
@@ -1733,6 +1798,7 @@ const questionScanSchema = {
   type: "object",
   required: [
     "id",
+    "subject",
     "status",
     "scanMode",
     "analysisStage",
@@ -1752,6 +1818,7 @@ const questionScanSchema = {
   ],
   properties: {
     id: { type: "integer", minimum: 1 },
+    subject: questionSubjectSchema,
     status: {
       type: "string",
       enum: ["ready", "failed", "expired"],
@@ -1882,8 +1949,12 @@ const setQuestionTagsInputSchema = {
 
 const createQuestionScanInputSchema = {
   type: "object",
-  required: ["attachmentIds"],
+  required: ["subject", "attachmentIds"],
   properties: {
+    subject: {
+      ...questionSubjectSchema,
+      description: "本阶段 OCR 扫描只开放 math。"
+    },
     attachmentIds: {
       type: "array",
       minItems: 1,
@@ -1900,6 +1971,19 @@ const createQuestionScanInputSchema = {
     }
   },
   additionalProperties: false
+};
+
+const questionSubjectInputSchema = {
+  type: "object",
+  required: ["subject"],
+  properties: {
+    subject: {
+      ...questionSubjectSchema,
+      description: "本阶段 OCR 题框只开放 math。"
+    }
+  },
+  additionalProperties: false,
+  example: { subject: "math" }
 };
 
 const questionScanSelectionInputSchema = {
@@ -2058,8 +2142,18 @@ const questionScanOcrQuestionSchema = {
 
 const questionScanOcrSchema = {
   type: "object",
-  required: ["provider", "engine", "model", "version", "width", "height", "blocks"],
+  required: [
+    "subject",
+    "provider",
+    "engine",
+    "model",
+    "version",
+    "width",
+    "height",
+    "blocks"
+  ],
   properties: {
+    subject: questionSubjectSchema,
     provider: { type: "string" },
     engine: { type: "string" },
     model: { type: "string" },
@@ -2084,8 +2178,12 @@ const questionScanOcrSchema = {
 
 const confirmQuestionScanBoxesInputSchema = {
   type: "object",
-  required: ["scanMode", "selections", "ocr"],
+  required: ["subject", "scanMode", "selections", "ocr"],
   properties: {
+    subject: {
+      ...questionSubjectSchema,
+      description: "本阶段 OCR 题框只开放 math。"
+    },
     scanMode: { type: "string", enum: ["single", "multi"] },
     selections: {
       type: "array",
@@ -2938,6 +3036,7 @@ const components = {
     TagSummary: tagSummarySchema,
     TagList: tagListSchema,
     SetQuestionTagsInput: setQuestionTagsInputSchema,
+    QuestionSubjectInput: questionSubjectInputSchema,
     Mistake: mistakeSchema,
     MistakePart: mistakePartSchema,
     MistakePartInput: mistakePartInputSchema,
@@ -3425,11 +3524,13 @@ const paths = {
       tags: ["附件"],
       summary: "识别并分组题目框",
       description:
-        "内部 OCR 返回原始文字字块后，纯文本模型复用现有题目边界逻辑生成整题区域。响应同时保留原始字块供缓存分析，但前端只展示 questions 中的整题框。接口不创建正式候选题。",
+        "subject 必填，本阶段只开放 math。内部 OCR 返回原始文字字块后，纯文本模型复用现有题目边界逻辑生成整题区域。响应同时保留原始字块供缓存分析，但前端只展示 questions 中的整题框。接口不创建正式候选题。",
       operationId: "getAttachmentOcrBoxes",
       parameters: [idParameter("附件编号")],
+      requestBody: requestBody(ref("QuestionSubjectInput")),
       responses: {
         200: jsonResponse("OCR 字块结果", ref("QuestionScanOcr")),
+        400: errorResponse("缺少或非法 subject，或当前学科 OCR 尚未开放"),
         404: errorResponse("没有找到这张验证图片"),
         503: errorResponse("内部 OCR 未配置")
       }
@@ -3440,7 +3541,7 @@ const paths = {
       tags: ["附件"],
       summary: "确认题框并开始题目分析",
       description:
-        "单题只提交一个题框，多题提交全部已勾选题框。区域未变化时复用首次 OCR；区域移动、缩放、缓存缺失或置信度过低时按新区域重新 OCR。分析结果进入现有扫描候选页，仍须用户确认后导入题库。",
+        "subject 必填且本阶段只开放 math。单题只提交一个题框，多题提交全部已勾选题框。区域未变化时复用首次 OCR；区域移动、缩放、缓存缺失或置信度过低时按新区域重新 OCR。分析结果进入现有扫描候选页，仍须用户确认后导入题库。",
       operationId: "confirmQuestionScanBoxes",
       parameters: [idParameter("附件编号")],
       requestBody: requestBody(ref("ConfirmQuestionScanBoxesInput")),
@@ -3449,7 +3550,7 @@ const paths = {
           "题框分析完成",
           ref("ConfirmQuestionScanBoxesResult")
         ),
-        400: errorResponse("题框选择或区域无效"),
+        400: errorResponse("缺少或非法 subject、当前学科 OCR 尚未开放或题框选择无效"),
         404: errorResponse("没有找到这张验证图片"),
         422: errorResponse("缓存 OCR 或题框区域无效"),
         502: errorResponse("题框识别或题目分析失败")
@@ -3552,9 +3653,10 @@ Object.assign(paths, {
       tags: ["错题"],
       summary: "列出错题",
       description:
-        "兼容接口，等价于 GET /api/questions?category=mistake 后按 status 转换响应外壳。只读取统一题库，不维护第二份题目数据。包含附件安全元数据和小问摘要，不返回正确答案、解析或提示；非法 status 会按 all 处理。",
+        "兼容接口，等价于 GET /api/questions?subject=<subject>&category=mistake 后按 status 转换响应外壳。subject 必填；只读取指定学科的统一题库，不维护第二份题目数据。包含附件安全元数据和小问摘要，不返回正确答案、解析或提示；非法 status 会按 all 处理。",
       operationId: "listMistakes",
       parameters: [
+        questionSubjectQueryParameter,
         {
           name: "status",
           in: "query",
@@ -3574,19 +3676,20 @@ Object.assign(paths, {
               schema: { type: "array", items: ref("Mistake") }
             }
           }
-        }
+        },
+        400: errorResponse("缺少或非法 subject")
       }
     },
     post: {
       tags: ["错题"],
       summary: "录入错题",
       description:
-        "题目文字与图片至少提供一项；正确答案与小问至少提供一项。可附带 /api/diagnose 的确认结果。成功后返回错题和一次性复习会话编号。",
+        "subject 必填，不会默认数学。题目文字与图片至少提供一项；正确答案与小问至少提供一项。题型按学科策略校验，语文、英语当前仅支持 general。可附带 /api/diagnose 的确认结果。成功后返回错题和一次性复习会话编号。",
       operationId: "createMistake",
       requestBody: requestBody(ref("CreateMistakeInput")),
       responses: {
         201: jsonResponse("错题已创建", ref("Mistake")),
-        400: errorResponse("题目、答案、小问或附件参数无效"),
+        400: errorResponse("缺少或非法 subject，或题目、答案、题型、小问、附件参数无效"),
         409: errorResponse(
           "诊断上下文已变化，请重新诊断",
           { error: "题目或答案已变化，请重新诊断后再保存" }
@@ -3625,13 +3728,13 @@ Object.assign(paths, {
       tags: ["错题"],
       summary: "修改错题",
       description:
-        "与 POST /api/mistakes/{id}/update 等价。只更新传入字段；关键字段变化会增加 revision 并按规则重置掌握进度。必须提供幂等键。",
+        "与 POST /api/mistakes/{id}/update 等价。只更新传入字段；学科不可修改，题型按原题学科校验。关键字段变化会增加 revision 并按规则重置掌握进度。必须提供幂等键。",
       operationId: "patchMistake",
       parameters: [idParameter("错题编号"), idempotencyKeyParameter()],
       requestBody: requestBody(ref("UpdateMistakeInput")),
       responses: {
         200: jsonResponse("修改结果", ref("UpdateResult")),
-        400: errorResponse("缺少幂等键或字段无效"),
+        400: errorResponse("缺少幂等键、字段无效或试图修改学科"),
         404: errorResponse("没有找到这道错题")
       }
     },
@@ -3760,8 +3863,9 @@ Object.assign(paths, {
       tags: ["复习"],
       summary: "读取下一道到期错题",
       description:
-        "按到期时间、学习状态优先级返回下一题，不返回正确答案或解析，并签发一次性复习会话编号。没有到期题时返回 JSON null。",
+        "按显式 subject、到期时间和学习状态优先级返回下一题，不返回正确答案或解析，并签发一次性复习会话编号。没有到期题时返回 JSON null。",
       operationId: "getNextReview",
+      parameters: [questionSubjectQueryParameter],
       responses: {
         200: {
           description: "下一道错题或 null",
@@ -3770,7 +3874,8 @@ Object.assign(paths, {
               schema: anyOfNullable(ref("Mistake"))
             }
           }
-        }
+        },
+        400: errorResponse("缺少或非法 subject")
       }
     }
   },
@@ -3782,6 +3887,7 @@ Object.assign(paths, {
         "返回当前到期错题，按状态与到期时间排序。count 为本次返回条数，不是全部到期总数。",
       operationId: "listReviewQueue",
       parameters: [
+        questionSubjectQueryParameter,
         {
           name: "limit",
           in: "query",
@@ -3802,7 +3908,8 @@ Object.assign(paths, {
             },
             additionalProperties: false
           }
-        )
+        ),
+        400: errorResponse("缺少或非法 subject")
       }
     }
   },
@@ -4698,9 +4805,10 @@ Object.assign(paths, {
       tags: ["题库"],
       summary: "列出统一题库题目",
       description:
-        "默认返回全部题目；可用 category 按分类筛选。category=mistake 返回错题，包括没有分类记录的遗留题目。字段保持旧错题接口语义，只读取同一份正式题目数据。",
+        "按显式 subject 返回该学科全部题目；可用 category 按分类筛选。category=mistake 返回错题，包括没有分类记录的遗留题目。字段保持旧错题接口语义，只读取同一份正式题目数据。",
       operationId: "listQuestions",
       parameters: [
+        questionSubjectQueryParameter,
         {
           name: "category",
           in: "query",
@@ -4721,7 +4829,8 @@ Object.assign(paths, {
         }
       ],
       responses: {
-        200: jsonResponse("题库列表", ref("QuestionList"))
+        200: jsonResponse("题库列表", ref("QuestionList")),
+        400: errorResponse("缺少或非法 subject")
       }
     }
   },
@@ -4763,6 +4872,7 @@ Object.assign(paths, {
         "按规范化标签聚合当前学生实际使用的标签，支持规范化名称包含匹配，并按题目数量降序返回。",
       operationId: "listQuestionTagSuggestions",
       parameters: [
+        questionSubjectQueryParameter,
         {
           name: "query",
           in: "query",
@@ -4784,7 +4894,7 @@ Object.assign(paths, {
       ],
       responses: {
         200: jsonResponse("标签建议列表", ref("TagList")),
-        400: errorResponse("查询词或返回数量无效")
+        400: errorResponse("缺少或非法 subject、查询词或返回数量无效")
       }
     }
   },
@@ -4793,12 +4903,12 @@ Object.assign(paths, {
       tags: ["题库"],
       summary: "创建扫描候选任务",
       description:
-        "接收 1～3 张已上传图片。默认 single 模式直接使用现有单题 OCR+LLM；multi 模式只识别题目边界与题号，不提前分析小问和答案。候选默认不选；任务有效 24 小时。OCR/LLM 失败时保留图片并降级或不创建正式题目。",
+        "subject 必填，本阶段 OCR 仅开放 math。接收 1～3 张已上传图片。默认 single 模式直接使用现有单题 OCR+LLM；multi 模式只识别题目边界与题号，不提前分析小问和答案。候选默认不选；任务有效 24 小时。OCR/LLM 失败时保留图片并降级或不创建正式题目。",
       operationId: "createQuestionScan",
       requestBody: requestBody(ref("CreateQuestionScanInput")),
       responses: {
         201: jsonResponse("扫描任务", ref("QuestionScan")),
-        400: errorResponse("图片数量或图片状态无效")
+        400: errorResponse("缺少或非法 subject，或当前学科 OCR 尚未开放、图片无效")
       }
     }
   },

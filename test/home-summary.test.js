@@ -128,12 +128,13 @@ function seedMathActivity(directory) {
     const mistake = repository.db
       .prepare(
         `INSERT INTO mistakes
-         (student_id, question, student_answer, correct_answer, analysis,
+         (student_id, subject, question, student_answer, correct_answer, analysis,
           knowledge_point, error_type, hint, created_at, updated_at, due_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         student.id,
+        "math",
         "1+1=?",
         "3",
         "2",

@@ -352,7 +352,7 @@ test("v13 升级到 v16 保留 15 条现有数据并回填兼容层", () => {
     });
 
     const repository = new LearningRepository(databasePath);
-    assert.equal(repository.getSchemaVersion(), 22);
+    assert.equal(repository.getSchemaVersion(), 23);
     assert.ok(repository.lastBackupPath);
 
     const after = {
@@ -1148,7 +1148,7 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       }
     });
     try {
-      const initial = await fetch(`${baseUrl}/api/questions`).then((response) =>
+      const initial = await fetch(`${baseUrl}/api/questions?subject=math`).then((response) =>
         response.json()
       );
       assert.equal(initial.total, 0);
@@ -1187,7 +1187,10 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       const scanResponse = await fetch(`${baseUrl}/api/questions/scans`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ attachmentIds: [attachment.id] })
+        body: JSON.stringify({
+          subject: "math",
+          attachmentIds: [attachment.id]
+        })
       });
       assert.equal(scanResponse.status, 201);
       const task = await scanResponse.json();
@@ -1336,7 +1339,7 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       assert.ok(importResult.scan.candidates[0].importedQuestionId);
       assert.equal(importResult.scan.candidates[0].selected, false);
 
-      const final = await fetch(`${baseUrl}/api/questions`).then((response) =>
+      const final = await fetch(`${baseUrl}/api/questions?subject=math`).then((response) =>
         response.json()
       );
       assert.equal(final.total, 1);
@@ -1462,7 +1465,11 @@ test("HTTP 多题扫描先定位，勾选后逐题分析", async () => {
 
       const boxesResponse = await fetch(
         `${baseUrl}/api/attachments/${attachment.id}/ocr-boxes`,
-        { method: "POST" }
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ subject: "math" })
+        }
       );
       assert.equal(boxesResponse.status, 200);
       const boxes = await boxesResponse.json();
@@ -1477,6 +1484,7 @@ test("HTTP 多题扫描先定位，勾选后逐题分析", async () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          subject: "math",
           attachmentIds: [attachment.id],
           scanMode: "multi"
         })

@@ -31,11 +31,13 @@
 
 ## 2. 数据库契约
 
-当前 schema 版本为 **v16**。图片相关迁移为 `image_attachments`（v10）、
+当前 schema 版本为 **v23**。图片相关迁移为 `image_attachments`（v10）、
 `image_crops`（v11）、`question_bank_compatibility`（v14）、
-`ocr_scan_candidates`（v15）和 `multi_question_scan`（v16）。
+`ocr_scan_candidates`（v15）、`multi_question_scan`（v16）和
+`question_multisubject_subject`（v23）。
 
 `question_scan_tasks.scan_mode` 保存 `single|multi`，继续用于兼容扫描任务和候选页。
+`question_scan_tasks.subject` 保存 `math|chinese|english`，历史任务回填为 `math`。
 当前拍照选题页面先调用 OCR 题框接口，确认分析后再进入这些扫描任务。
 
 ### `attachments`
@@ -289,11 +291,13 @@ POST /api/attachments/:id/ocr-boxes/confirm
 POST /api/questions/scans
 Content-Type: application/json
 
-{"attachmentIds":[12,13],"scanMode":"multi"}
+{"subject":"math","attachmentIds":[12,13],"scanMode":"multi"}
 ```
 
 `scanMode` 只允许 `single|multi`，缺省为 `single`。单题模式直接分析并返回
 `analysisStage=analyzed` 的候选；多题模式首轮返回 `analysisStage=discovered` 的边界候选。
+`subject` 必填；本阶段扫描和 OCR 题框只开放 `math`，非数学返回
+`400 QUESTION_SUBJECT_OCR_UNAVAILABLE`。
 
 多题逐题分析：
 
@@ -349,11 +353,12 @@ Content-Type: application/json
 
 ### 创建和修改错题
 
-`POST /api/mistakes`、`POST /api/mistakes/:id/update` 和兼容保留的
-`PATCH /api/mistakes/:id` 接受可选字段：
+`POST /api/mistakes` 必须显式传 `subject`；修改接口可传与原题相同的
+`subject` 作为校验，但学科创建后不可修改：
 
 ```json
 {
+  "subject": "math",
   "question": "可直接留空",
   "attachmentIds": [12, 13],
   "correctAnswer": "42",
@@ -364,6 +369,8 @@ Content-Type: application/json
 
 约束：
 
+- 缺少 `subject` 返回 `400 QUESTION_SUBJECT_REQUIRED`，非法值返回
+  `400 QUESTION_SUBJECT_INVALID`。
 - 新建时 `question` 与 `attachmentIds` 至少一项非空。
 - 前端修改错题优先使用 `POST /api/mistakes/:id/update`，避免代理拦截 PATCH；
   遇到旧后端返回“接口不存在”时自动回退到 `PATCH /api/mistakes/:id`。
