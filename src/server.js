@@ -50,6 +50,11 @@ import {
   importQuestionScan
 } from "./question-bank/scan-service.js";
 import { normalizeQuestionTag } from "./question-bank/tags.js";
+import {
+  assertQuestionScanSupported,
+  parseQuestionSubject,
+  parseQuestionType
+} from "./question-bank/subject-policy.js";
 import { createVocabStore } from "./vocab/store.js";
 import { parseVocabTable } from "./vocab/table-import.js";
 import {
@@ -671,17 +676,6 @@ const COMPARISON_RULES = new Set([
   "ratio",
   "text"
 ]);
-const QUESTION_TYPES = new Set([
-  "general",
-  "single_choice",
-  "multiple_choice",
-  "true_false",
-  "fill_blank",
-  "short_answer",
-  "proof",
-  "drawing",
-  "composite"
-]);
 const SCAN_ANSWER_TYPES = new Set([
   "auto",
   "text",
@@ -840,6 +834,12 @@ async function handleMistakeUpdate(request, response, mistakeId) {
   if (Object.hasOwn(body, "errorType")) {
     input.errorType = requireText(body.errorType, "错因", 100);
   }
+  if (Object.hasOwn(body, "subject")) {
+    input.subject = parseQuestionSubject(body.subject);
+  }
+  if (Object.hasOwn(body, "questionType")) {
+    input.questionType = String(body.questionType || "general");
+  }
   if (Object.hasOwn(body, "attachmentIds")) {
     input.attachmentIds = parseAttachmentIds(body.attachmentIds);
   }
@@ -995,6 +995,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/question-tags") {
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
     const rawQuery = url.searchParams.get("query");
     const query =
       rawQuery === null ? null : normalizeQuestionTag(rawQuery).name;
@@ -1003,16 +1004,19 @@ async function handleApi(request, response, url) {
       200,
       repository.listQuestionTagSuggestions({
         query,
-        limit: parseQuestionTagLimit(url.searchParams.get("limit"))
+        limit: parseQuestionTagLimit(url.searchParams.get("limit")),
+        subject
       })
     );
   }
 
   if (request.method === "GET" && url.pathname === "/api/questions") {
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
     const rawTag = url.searchParams.get("tag");
     const questions = repository.listQuestions({
       category: optionalText(url.searchParams.get("category"), 40) || null,
-      tag: rawTag === null ? null : normalizeQuestionTag(rawTag).name
+      tag: rawTag === null ? null : normalizeQuestionTag(rawTag).name,
+      subject
     });
     return sendJson(response, 200, {
       total: questions.length,
@@ -1022,6 +1026,7 @@ async function handleApi(request, response, url) {
 
   if (request.method === "POST" && url.pathname === "/api/questions/scans") {
     const body = await readJson(request);
+    const subject = assertQuestionScanSupported(body.subject);
     const scanMode = String(body.scanMode || "single");
     if (!["single", "multi"].includes(scanMode)) {
       throw new HttpError(400, "扫描模式无效");
@@ -1033,6 +1038,7 @@ async function handleApi(request, response, url) {
         repository,
         attachmentStore,
         scanner: questionScanner,
+        subject,
         attachmentIds: parseAttachmentIds(body.attachmentIds),
         scanMode
       })
@@ -1157,17 +1163,15 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)$/
   );
   if (scanCandidateMatch && request.method === "PATCH") {
+    const scan = repository.getQuestionScan(parseId(scanCandidateMatch[1]));
+    if (!scan) throw new HttpError(404, "没有找到这次扫描任务");
     const body = await readJson(request);
     const input = {};
     if (Object.hasOwn(body, "text")) {
       input.text = optionalText(body.text, 5000);
     }
     if (Object.hasOwn(body, "questionType")) {
-      const questionType = String(body.questionType || "general");
-      if (!QUESTION_TYPES.has(questionType)) {
-        throw new HttpError(400, "题型无效");
-      }
-      input.questionType = questionType;
+      input.questionType = parseQuestionType(scan.subject, body.questionType);
     }
     if (Object.hasOwn(body, "studentAnswer")) {
       input.studentAnswer = optionalText(body.studentAnswer, 2000);
@@ -1409,6 +1413,8 @@ async function handleApi(request, response, url) {
     /^\/api\/attachments\/(\d+)\/ocr-boxes$/
   );
   if (attachmentOcrBoxesMatch && request.method === "POST") {
+    const body = await readJson(request);
+    const subject = assertQuestionScanSupported(body.subject);
     const attachment = repository.getAttachment(
       parseId(attachmentOcrBoxesMatch[1]),
       { includeStorageKey: true }
@@ -1431,6 +1437,7 @@ async function handleApi(request, response, url) {
       ocrResults: [result]
     });
     return sendJson(response, 200, {
+      subject,
       provider: result.provider,
       engine: result.engine,
       model: result.model,
@@ -1466,6 +1473,7 @@ async function handleApi(request, response, url) {
   );
   if (attachmentOcrBoxesConfirmMatch && request.method === "POST") {
     const body = await readJson(request);
+    const subject = assertQuestionScanSupported(body.subject);
     return sendJson(
       response,
       200,
@@ -1473,6 +1481,7 @@ async function handleApi(request, response, url) {
         repository,
         attachmentStore,
         scanner: questionScanner,
+        subject,
         attachmentId: parseId(attachmentOcrBoxesConfirmMatch[1]),
         scanMode: body.scanMode,
         selections: body.selections,
@@ -2066,17 +2075,21 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/mistakes") {
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
     return sendJson(
       response,
       200,
       repository.listMistakes({
-        status: url.searchParams.get("status") || "all"
+        status: url.searchParams.get("status") || "all",
+        subject
       })
     );
   }
 
   if (request.method === "POST" && url.pathname === "/api/mistakes") {
     const body = await readJson(request);
+    const subject = parseQuestionSubject(body.subject);
+    const questionType = parseQuestionType(subject, body.questionType);
     const parts = parseMistakeParts(body.parts);
     const attachmentIds = parseAttachmentIds(body.attachmentIds);
     const question = optionalText(body.question, 3000);
@@ -2090,6 +2103,8 @@ async function handleApi(request, response, url) {
       throw new HttpError(400, "请填写正确答案或小问答案");
     }
     const input = {
+      subject,
+      questionType,
       question,
       studentAnswer: optionalText(body.studentAnswer),
       correctAnswer,
@@ -2147,7 +2162,8 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/review/next") {
-    const next = repository.getNextReview();
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
+    const next = repository.getNextReview({ subject });
     if (!next) return sendJson(response, 200, null);
     const review = repository.getMistake(next.id, {
       includeSolution: false
@@ -2159,11 +2175,12 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/review/queue") {
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
     const limit = Math.max(
       1,
       Math.min(20, Number(url.searchParams.get("limit") || 5))
     );
-    const items = repository.listDueReviews({ limit });
+    const items = repository.listDueReviews({ limit, subject });
     return sendJson(response, 200, { items, count: items.length });
   }
 
@@ -2429,6 +2446,61 @@ async function handleApi(request, response, url) {
       semester: parseVocabOptionalSemester(body.semester)
     });
     return sendJson(response, 201, wordbook);
+  }
+
+  const vocabTextbookMatch = url.pathname.match(
+    /^\/api\/vocab\/textbooks\/(\d+)$/
+  );
+  if (vocabTextbookMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new HttpError(400, "请求内容格式无效");
+    }
+    const patch = {
+      textbookId: parseVocabItemId(vocabTextbookMatch[1], "词书编号")
+    };
+    if (Object.hasOwn(body, "name")) {
+      if (typeof body.name !== "string") {
+        throw new HttpError(400, "词书名称必须是字符串");
+      }
+      patch.name = requireText(body.name, "词书名称", 80);
+    }
+    if (Object.hasOwn(body, "grade")) {
+      if (body.grade !== null && !Number.isInteger(body.grade)) {
+        throw new HttpError(400, "年级必须是 1～12 的整数或 null");
+      }
+      patch.grade = parseVocabOptionalGrade(body.grade);
+    }
+    if (Object.hasOwn(body, "semester")) {
+      if (body.semester !== null && typeof body.semester !== "string") {
+        throw new HttpError(400, "学期只能是 full、upper、lower 或 null");
+      }
+      patch.semester = parseVocabOptionalSemester(body.semester);
+    }
+    if (
+      !Object.hasOwn(patch, "name") &&
+      !Object.hasOwn(patch, "grade") &&
+      !Object.hasOwn(patch, "semester")
+    ) {
+      throw new HttpError(400, "请提供要修改的词书字段");
+    }
+    return sendJson(response, 200, vocabStore.updateEnglishWordbook(patch));
+  }
+
+  if (vocabTextbookMatch && request.method === "DELETE") {
+    const confirmation = firstHeaderValue(
+      request.headers["x-confirm-delete"]
+    );
+    if (confirmation !== "DELETE_VOCAB_WORDBOOK") {
+      throw new HttpError(400, "删除词书需要明确的二次确认");
+    }
+    return sendJson(
+      response,
+      200,
+      vocabStore.deleteEnglishWordbook(
+        parseVocabItemId(vocabTextbookMatch[1], "词书编号")
+      )
+    );
   }
 
   const vocabTextbookImportMatch = url.pathname.match(
@@ -2994,6 +3066,13 @@ async function handleApi(request, response, url) {
 
   const hintMatch = url.pathname.match(/^\/api\/review\/(\d+)\/hints$/);
   if (hintMatch && request.method === "POST") {
+    const mistake = repository.getMistake(parseId(hintMatch[1]));
+    if (!mistake) throw new HttpError(404, "没有找到这道错题");
+    if (mistake.subject !== "math") {
+      throw new HttpError(400, "当前学科暂不支持数学提示", {
+        code: "QUESTION_SUBJECT_MATH_ONLY"
+      });
+    }
     const body = await readJson(request);
     const level = Number(body.level);
     if (!Number.isInteger(level) || level < 1 || level > 4) {
@@ -3020,6 +3099,13 @@ async function handleApi(request, response, url) {
     /^\/api\/review\/(\d+)\/follow-up$/
   );
   if (followUpMatch && request.method === "POST") {
+    const mistake = repository.getMistake(parseId(followUpMatch[1]));
+    if (!mistake) throw new HttpError(404, "没有找到这道错题");
+    if (mistake.subject !== "math") {
+      throw new HttpError(400, "当前学科暂不支持数学追问", {
+        code: "QUESTION_SUBJECT_MATH_ONLY"
+      });
+    }
     const body = await readJson(request);
     const question = requireText(body.question, "追问", 2000);
     const idempotencyKey = request.headers["idempotency-key"];

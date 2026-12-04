@@ -39,7 +39,7 @@ async function apiJson(server, pathname, { method = "GET", body } = {}) {
 async function createMistake(server, input) {
   const created = await apiJson(server, "/api/mistakes", {
     method: "POST",
-    body: input
+    body: { subject: "math", ...input }
   });
   assert.equal(created.status, 201);
   return created.data;

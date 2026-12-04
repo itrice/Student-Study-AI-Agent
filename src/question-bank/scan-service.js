@@ -5,15 +5,20 @@ import {
   MAX_SCAN_IMPORT_TAGS,
   normalizeQuestionTags
 } from "./tags.js";
+import {
+  assertQuestionScanSupported
+} from "./subject-policy.js";
 
 function failedScan(
   repository,
+  subject,
   attachmentIds,
   message,
   scanner = {},
   scanMode = "single"
 ) {
   return repository.createQuestionScanTask({
+    subject,
     attachmentIds,
     scanMode,
     status: "failed",
@@ -26,14 +31,17 @@ export async function createQuestionScan({
   repository,
   attachmentStore,
   scanner,
+  subject: subjectValue = "math",
   attachmentIds,
   scanMode = "single"
 }) {
+  const subject = assertQuestionScanSupported(subjectValue);
   const normalizedScanMode = scanMode === "multi" ? "multi" : "single";
   const ids = Array.isArray(attachmentIds) ? attachmentIds : [];
   if (!scanner?.isConfigured()) {
     return failedScan(
       repository,
+      subject,
       ids,
       "当前没有配置内部 OCR，图片已暂存；请改用手动录入或在配置后重试。",
       {},
@@ -62,6 +70,7 @@ export async function createQuestionScan({
   } catch {
     return failedScan(
       repository,
+      subject,
       ids,
       "图片读取失败，图片已暂存；请改用手动录入或重新上传。",
       {},
@@ -75,6 +84,7 @@ export async function createQuestionScan({
       mode: normalizedScanMode
     });
     return repository.createQuestionScanTask({
+      subject,
       attachmentIds: ids,
       scanMode: normalizedScanMode,
       candidates: result.candidates,
@@ -94,6 +104,7 @@ export async function createQuestionScan({
     });
     return failedScan(
       repository,
+      subject,
       ids,
       error?.message || "OCR 识别失败，可重拍或改用手动录入。",
       {
@@ -244,6 +255,7 @@ export async function analyzeQuestionScan({
       409
     );
   }
+  assertQuestionScanSupported(scan.subject);
   if (scan.scanMode !== "multi") {
     throw analysisError(
       "SCAN_SINGLE_ALREADY_ANALYZED",
@@ -549,11 +561,13 @@ export async function confirmQuestionScanBoxes({
   repository,
   attachmentStore,
   scanner,
+  subject: subjectValue = "math",
   attachmentId,
   scanMode = "single",
   selections = [],
   ocr = {}
 }) {
+  const subject = assertQuestionScanSupported(subjectValue);
   const normalizedMode = scanMode === "multi" ? "multi" : "single";
   const attachment = repository.getAttachment(Number(attachmentId), {
     includeStorageKey: true
@@ -720,6 +734,7 @@ export async function confirmQuestionScanBoxes({
     );
   }
   const scan = repository.createQuestionScanTask({
+    subject,
     attachmentIds: [attachment.id],
     scanMode: normalizedMode,
     candidates: taskCandidates,
@@ -755,6 +770,7 @@ export async function importQuestionScan({
   if (scan.status === "expired") {
     throw scanImportError("SCAN_EXPIRED", "扫描任务已失效，请重新扫描", 409);
   }
+  assertQuestionScanSupported(scan.subject);
   if (scan.storedStatus !== "ready") {
     throw scanImportError(
       "SCAN_NOT_IMPORTABLE",

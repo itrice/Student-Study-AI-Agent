@@ -1365,6 +1365,19 @@ function assertRequiredColumns(db, table, requiredColumns) {
   }
 }
 
+function assertRequiredColumnWithoutDefault(db, table, column) {
+  assertRequiredColumns(db, table, [column]);
+  const found = db
+    .prepare(`PRAGMA table_info("${table}")`)
+    .all()
+    .find((row) => row.name === column);
+  if (Number(found.notnull) !== 1 || found.dflt_value !== null) {
+    throw new Error(
+      `数据库迁移失败：${table}.${column} 必须为 NOT NULL 且无默认值`
+    );
+  }
+}
+
 function seedBaselineData(db) {
   const studentCount = db
     .prepare("SELECT COUNT(*) AS count FROM students")
@@ -2237,6 +2250,131 @@ const QUESTION_TAGS_NORMALIZED_INDEX_CHECKSUM_SOURCE = JSON.stringify({
   schema: QUESTION_TAGS_NORMALIZED_INDEX_SCHEMA_SQL
 });
 
+const QUESTION_MULTISUBJECT_SCHEMA_SQL = `
+  PRAGMA defer_foreign_keys = ON;
+
+  CREATE TABLE mistakes_v23 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL
+      CHECK (subject IN ('math', 'chinese', 'english')),
+    question TEXT NOT NULL,
+    student_answer TEXT NOT NULL DEFAULT '',
+    correct_answer TEXT NOT NULL,
+    analysis TEXT NOT NULL DEFAULT '',
+    knowledge_point TEXT NOT NULL,
+    error_type TEXT NOT NULL,
+    hint TEXT NOT NULL,
+    method_steps TEXT NOT NULL DEFAULT '[]',
+    common_errors TEXT NOT NULL DEFAULT '[]',
+    diagnosis TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'new',
+    consecutive_correct INTEGER NOT NULL DEFAULT 0,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    due_at TEXT,
+    last_reviewed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    textbook_id INTEGER REFERENCES textbooks(id),
+    curriculum_point_id INTEGER REFERENCES curriculum_points(id),
+    curriculum_status TEXT NOT NULL DEFAULT 'legacy'
+      CHECK (curriculum_status IN (
+        'legacy', 'mapped', 'unmapped', 'needs_confirmation'
+      )),
+    question_type TEXT NOT NULL DEFAULT 'general'
+      CHECK (question_type IN (
+        'general', 'single_choice', 'multiple_choice', 'true_false',
+        'fill_blank', 'short_answer', 'proof', 'drawing', 'composite'
+      )),
+    completeness_status TEXT NOT NULL DEFAULT 'confirmed'
+      CHECK (completeness_status IN ('confirmed', 'incomplete', 'unknown')),
+    source_status TEXT NOT NULL DEFAULT 'legacy'
+      CHECK (source_status IN ('legacy', 'none', 'pending', 'confirmed')),
+    answer_review_status TEXT NOT NULL DEFAULT 'confirmed'
+      CHECK (answer_review_status IN ('confirmed', 'pending', 'conflict')),
+    eink_fit_status TEXT NOT NULL DEFAULT 'unchecked'
+      CHECK (eink_fit_status IN ('unchecked', 'fit', 'unfit')),
+    FOREIGN KEY(student_id) REFERENCES students(id)
+  );
+
+  INSERT INTO mistakes_v23 (
+    id, student_id, subject, question, student_answer, correct_answer,
+    analysis, knowledge_point, error_type, hint, method_steps, common_errors,
+    diagnosis, status, consecutive_correct, attempt_count, due_at,
+    last_reviewed_at, created_at, updated_at, revision, textbook_id,
+    curriculum_point_id, curriculum_status, question_type,
+    completeness_status, source_status, answer_review_status, eink_fit_status
+  )
+  SELECT
+    id, student_id, 'math', question, student_answer, correct_answer,
+    analysis, knowledge_point, error_type, hint, method_steps, common_errors,
+    diagnosis, status, consecutive_correct, attempt_count, due_at,
+    last_reviewed_at, created_at, updated_at, revision, textbook_id,
+    curriculum_point_id, curriculum_status, question_type,
+    completeness_status, source_status, answer_review_status, eink_fit_status
+  FROM mistakes;
+
+  DROP TABLE mistakes;
+  ALTER TABLE mistakes_v23 RENAME TO mistakes;
+
+  CREATE INDEX idx_mistakes_curriculum
+  ON mistakes(student_id, textbook_id, curriculum_point_id);
+
+  CREATE INDEX idx_mistakes_due
+  ON mistakes(status, due_at);
+
+  CREATE INDEX idx_mistakes_student_subject_status_due
+  ON mistakes(student_id, subject, status, due_at);
+
+  CREATE TABLE question_scan_tasks_v23 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL
+      CHECK (subject IN ('math', 'chinese', 'english')),
+    status TEXT NOT NULL DEFAULT 'ready'
+      CHECK (status IN ('ready', 'failed', 'expired')),
+    error_message TEXT NOT NULL DEFAULT '',
+    candidate_count INTEGER NOT NULL DEFAULT 0 CHECK (candidate_count >= 0),
+    scanner_provider TEXT NOT NULL DEFAULT '',
+    scanner_model TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    ocr_provider TEXT NOT NULL DEFAULT '',
+    ocr_model TEXT NOT NULL DEFAULT '',
+    ocr_blocks_json TEXT NOT NULL DEFAULT '[]',
+    scan_mode TEXT NOT NULL DEFAULT 'single'
+      CHECK (scan_mode IN ('single', 'multi')),
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  INSERT INTO question_scan_tasks_v23 (
+    id, student_id, subject, status, error_message, candidate_count,
+    scanner_provider, scanner_model, prompt_version, created_at,
+    updated_at, expires_at, ocr_provider, ocr_model, ocr_blocks_json, scan_mode
+  )
+  SELECT
+    id, student_id, 'math', status, error_message, candidate_count,
+    scanner_provider, scanner_model, prompt_version, created_at,
+    updated_at, expires_at, ocr_provider, ocr_model, ocr_blocks_json, scan_mode
+  FROM question_scan_tasks;
+
+  DROP TABLE question_scan_tasks;
+  ALTER TABLE question_scan_tasks_v23 RENAME TO question_scan_tasks;
+
+  CREATE INDEX idx_question_scan_tasks_student
+  ON question_scan_tasks(student_id, created_at, id);
+
+  CREATE INDEX idx_question_scan_tasks_student_subject
+  ON question_scan_tasks(student_id, subject, created_at, id);
+`;
+
+const QUESTION_MULTISUBJECT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: QUESTION_MULTISUBJECT_SCHEMA_SQL
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -2520,6 +2658,17 @@ export const SCHEMA_MIGRATIONS = [
     up(db) {
       db.exec(QUESTION_TAGS_NORMALIZED_INDEX_SCHEMA_SQL);
     }
+  },
+  {
+    version: 23,
+    name: "question_multisubject_subject",
+    checksumSource: QUESTION_MULTISUBJECT_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(QUESTION_MULTISUBJECT_SCHEMA_SQL);
+      assertRequiredColumnWithoutDefault(db, "mistakes", "subject");
+      assertRequiredColumnWithoutDefault(db, "question_scan_tasks", "subject");
+    }
   }
 ];
 
@@ -2645,9 +2794,26 @@ export function migrateDatabase(
   }
 
   for (const migration of pendingMigrations) {
+    const restoreForeignKeys = migration.disableForeignKeys === true;
+    let foreignKeysWereEnabled = null;
+    if (restoreForeignKeys) {
+      foreignKeysWereEnabled =
+        Number(
+          db.prepare("PRAGMA foreign_keys").get().foreign_keys || 0
+        ) === 1;
+      db.exec("PRAGMA foreign_keys = OFF");
+    }
     db.exec("BEGIN IMMEDIATE");
     try {
       migration.up(db);
+      if (restoreForeignKeys) {
+        const violations = db.prepare("PRAGMA foreign_key_check").all();
+        if (violations.length) {
+          throw new Error(
+            `外键完整性检查失败：${JSON.stringify(violations.slice(0, 5))}`
+          );
+        }
+      }
       db.prepare(
         `INSERT INTO schema_migrations
          (version, name, checksum, applied_at)
@@ -2666,6 +2832,12 @@ export function migrateDatabase(
         `数据库迁移 v${migration.version}（${migration.name}）执行失败`,
         { cause: error }
       );
+    } finally {
+      if (restoreForeignKeys) {
+        db.exec(
+          `PRAGMA foreign_keys = ${foreignKeysWereEnabled ? "ON" : "OFF"}`
+        );
+      }
     }
   }
 

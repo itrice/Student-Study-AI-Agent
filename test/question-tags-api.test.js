@@ -6,6 +6,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import sharp from "sharp";
 import { LearningRepository } from "../src/database.js";
+import {
+  SCHEMA_MIGRATIONS,
+  migrateDatabase
+} from "../src/migrations.js";
 import { AttachmentStore } from "../src/attachments.js";
 import { importQuestionScan } from "../src/question-bank/scan-service.js";
 import { startServer, stopServer } from "./helpers/http-fixture.js";
@@ -186,12 +190,13 @@ test("标签完整替换、去重、筛选和聚合建议遵循统一规则", ()
       repository.db
         .prepare(
           `INSERT INTO mistakes (
-            student_id, question, correct_answer, knowledge_point, error_type,
+            student_id, subject, question, correct_answer, knowledge_point, error_type,
             hint, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           otherStudentId,
+          "math",
           "其他学生的题目",
           "42",
           "百分数",
@@ -285,7 +290,7 @@ test("标签 HTTP 接口支持写入、筛选、建议、错误和清空", async
       assert.deepEqual(detail.tags, ["期末 复习", "易错题"]);
 
       const filtered = await fetch(
-        `${baseUrl}/api/questions?category=mistake&tag=${encodeURIComponent(
+        `${baseUrl}/api/questions?subject=math&category=mistake&tag=${encodeURIComponent(
           "期末 复习"
         )}`
       ).then((response) => response.json());
@@ -294,7 +299,7 @@ test("标签 HTTP 接口支持写入、筛选、建议、错误和清空", async
       assert.deepEqual(filtered.questions[0].tags, ["期末 复习", "易错题"]);
 
       const suggestions = await fetch(
-        `${baseUrl}/api/question-tags?query=${encodeURIComponent(
+        `${baseUrl}/api/question-tags?subject=math&query=${encodeURIComponent(
           "期末"
         )}&limit=1`
       ).then((response) => response.json());
@@ -334,7 +339,7 @@ test("标签 HTTP 接口支持写入、筛选、建议、错误和清空", async
       assert.equal(clear.status, 200);
       assert.deepEqual((await clear.json()).tags, []);
       assert.deepEqual(
-        await fetch(`${baseUrl}/api/question-tags`).then((response) =>
+        await fetch(`${baseUrl}/api/question-tags?subject=math`).then((response) =>
           response.json()
         ),
         { total: 0, tags: [] }
@@ -447,26 +452,51 @@ test("已导入扫描候选幂等合并标签且不重复建题", async () => {
   });
 });
 
-test("v22 索引迁移兼容已有数据库并保留现有标签", async () => {
+test("题库索引迁移兼容已有数据库并保留现有标签", async () => {
   await withTemporaryDirectory(async (directory) => {
     const databasePath = path.join(directory, "learning.sqlite");
-    const setup = new LearningRepository(databasePath);
-    const question = createQuestion(setup, "迁移");
-    setup.replaceQuestionTags(question.id, ["历史标签"]);
-    setup.close();
-
     const legacy = new DatabaseSync(databasePath);
-    legacy.exec(`
-      DROP INDEX idx_question_tags_normalized;
-      DELETE FROM schema_migrations WHERE version = 22;
-      PRAGMA user_version = 21;
-    `);
+    legacy.exec("PRAGMA foreign_keys = ON");
+    migrateDatabase(legacy, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 22)
+    });
+    const questionId = Number(
+      legacy
+        .prepare(
+          `INSERT INTO mistakes (
+            student_id, question, correct_answer, knowledge_point, error_type,
+            hint, created_at, updated_at
+          ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          "迁移标签题",
+          "42",
+          "百分数",
+          "不会做",
+          "",
+          "2026-12-03T08:00:00.000Z",
+          "2026-12-03T08:00:00.000Z"
+        ).lastInsertRowid
+    );
+    legacy
+      .prepare(
+        `INSERT INTO question_tags
+         (question_id, tag, normalized_tag, created_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(
+        questionId,
+        "历史标签",
+        "历史标签",
+        "2026-12-03T08:00:00.000Z"
+      );
     legacy.close();
 
     const migrated = new LearningRepository(databasePath);
     try {
-      assert.equal(migrated.getSchemaVersion(), 22);
-      assert.deepEqual(migrated.getQuestion(question.id).tags, ["历史标签"]);
+      assert.equal(migrated.getSchemaVersion(), 23);
+      assert.deepEqual(migrated.getQuestion(questionId).tags, ["历史标签"]);
+      assert.equal(migrated.getQuestion(questionId).subject, "math");
       assert.ok(
         migrated.db
           .prepare(

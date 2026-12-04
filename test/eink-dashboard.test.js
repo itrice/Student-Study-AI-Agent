@@ -231,6 +231,7 @@ test(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          subject: "math",
           question: "HTTP 看板测试题",
           studentAnswer: "1",
           correctAnswer: "2",
@@ -285,6 +286,7 @@ test(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          subject: "math",
           question: "第二道到期题",
           correctAnswer: "3",
           knowledgePoint: "圆",

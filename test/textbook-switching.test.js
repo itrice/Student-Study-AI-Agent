@@ -396,13 +396,14 @@ test("切换只影响当前学生，另一个学生的教材和错题完全不�
       repository.db
         .prepare(
           `INSERT INTO mistakes (
-            student_id, question, student_answer, correct_answer, analysis,
+            student_id, subject, question, student_answer, correct_answer, analysis,
             knowledge_point, textbook_id, curriculum_point_id, curriculum_status,
             error_type, hint, status, due_at, created_at, updated_at
-          ) VALUES (?, ?, '', ?, '', ?, ?, ?, 'mapped', '不会做', '', 'new', ?, ?, ?)`
+          ) VALUES (?, ?, ?, '', ?, '', ?, ?, ?, 'mapped', '不会做', '', 'new', ?, ?, ?)`
         )
         .run(
           studentTwoId,
+          "math",
           "另一位同学的圆",
           "2",
           "圆",
@@ -1143,7 +1144,7 @@ test("v11 数据库升级到最新版本后旧错题自动绑定人教版且保�
 
     const repository = new LearningRepository(databasePath);
     try {
-      assert.equal(repository.getSchemaVersion(), 22);
+      assert.equal(repository.getSchemaVersion(), 23);
       const mistake = repository.getMistake(mistakeId);
       const textbook = repository.getTextbook("renjiao-6-all");
       assert.equal(mistake.textbookId, textbook.id);

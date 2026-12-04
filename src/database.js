@@ -56,6 +56,10 @@ import {
   normalizeQuestionTag,
   normalizeQuestionTags
 } from "./question-bank/tags.js";
+import {
+  parseQuestionSubject,
+  parseQuestionType
+} from "./question-bank/subject-policy.js";
 
 const nowIso = () => new Date().toISOString();
 const toolWriteLeaseStorage = new AsyncLocalStorage();
@@ -160,6 +164,43 @@ function buildMistakeDiagnosis(input) {
       promptVersion: confirmed.promptVersion || "",
       agentRunId: confirmed.agentRunId || null,
       rawOutput: confirmed.rawOutput || confirmed
+    }
+  };
+}
+
+function buildGeneralSubjectDiagnosis(input, subject) {
+  const confirmed =
+    input.confirmedDiagnosis && typeof input.confirmedDiagnosis === "object"
+      ? input.confirmedDiagnosis
+      : {};
+  const knowledgePoint =
+    String(input.knowledgePoint || "").trim() ||
+    String(confirmed.knowledgePoint || "").trim() ||
+    "待归类";
+  const errorType =
+    String(input.errorType || "").trim() ||
+    String(confirmed.errorType || "").trim() ||
+    "待确认";
+  return {
+    knowledgePoint,
+    errorType,
+    errorStep: String(confirmed.errorStep || ""),
+    missingConcept: String(confirmed.missingConcept || ""),
+    hint: String(confirmed.initialHint || ""),
+    methodSteps: [],
+    commonErrors: [],
+    diagnosis: String(confirmed.diagnosis || ""),
+    confidence: confirmed.confidence ?? null,
+    evidence: Array.isArray(confirmed.evidence) ? confirmed.evidence : [],
+    knowledgeSources: Array.isArray(confirmed.knowledgeSources)
+      ? confirmed.knowledgeSources
+      : [],
+    _meta: {
+      acceptedByUser: Boolean(input.confirmedDiagnosis),
+      provider: "manual",
+      model: subject,
+      promptVersion: "",
+      rawOutput: input.confirmedDiagnosis || {}
     }
   };
 }
@@ -333,6 +374,7 @@ function mapMistake(row, { includeSolution = false } = {}) {
   if (!row) return null;
   const mistake = {
     id: row.id,
+    subject: row.subject,
     question: row.question,
     studentAnswer: row.student_answer,
     knowledgePoint: row.knowledge_point,
@@ -1597,7 +1639,7 @@ export class LearningRepository {
            SET textbook_id = (
              SELECT s.textbook_id FROM students s WHERE s.id = mistakes.student_id
            )
-           WHERE textbook_id IS NULL`
+           WHERE textbook_id IS NULL AND subject = 'math'`
         )
         .run();
 
@@ -1605,7 +1647,8 @@ export class LearningRepository {
         .prepare(
           `SELECT m.id, m.textbook_id, m.knowledge_point
            FROM mistakes m
-           WHERE m.textbook_id IS NOT NULL
+           WHERE m.subject = 'math'
+             AND m.textbook_id IS NOT NULL
              AND (m.curriculum_point_id IS NULL OR m.curriculum_status = 'legacy')`
         )
         .all();
@@ -2070,6 +2113,7 @@ export class LearningRepository {
       .prepare(
         `SELECT id FROM mistakes
          WHERE student_id = ?
+           AND subject = 'math'
            AND curriculum_status IN ('unmapped', 'needs_confirmation')
          ORDER BY id DESC`
       )
@@ -2149,16 +2193,20 @@ export class LearningRepository {
     if (!student) return 0;
     const rows = this.db
       .prepare(
-        `SELECT m.created_at AS created_at FROM mistakes m WHERE m.student_id = ?
+        `SELECT m.created_at AS created_at FROM mistakes m
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT a.created_at FROM attempts a
-           JOIN mistakes m ON m.id = a.mistake_id WHERE m.student_id = ?
+           JOIN mistakes m ON m.id = a.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT h.created_at FROM hint_events h
-           JOIN mistakes m ON m.id = h.mistake_id WHERE m.student_id = ?
+           JOIN mistakes m ON m.id = h.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT e.created_at FROM mastery_evidence e
-           JOIN mistakes m ON m.id = e.mistake_id WHERE m.student_id = ?`
+           JOIN mistakes m ON m.id = e.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'`
       )
       .all(student.id, student.id, student.id, student.id);
     return new Set(
@@ -2235,7 +2283,9 @@ export class LearningRepository {
     }
     const mistakes = this.db
       .prepare(
-        `SELECT * FROM mistakes WHERE student_id = ? ORDER BY id`
+        `SELECT * FROM mistakes
+         WHERE student_id = ? AND subject = 'math'
+         ORDER BY id`
       )
       .all(student.id);
     const fromPoints = this.getCurriculumPoints(fromTextbook.id);
@@ -2971,7 +3021,10 @@ export class LearningRepository {
       };
     }
     const mistake = this.db
-      .prepare("SELECT * FROM mistakes WHERE id = ? AND student_id = ?")
+      .prepare(
+        `SELECT * FROM mistakes
+         WHERE id = ? AND student_id = ? AND subject = 'math'`
+      )
       .get(mistakeId, student.id);
     if (!mistake) {
       throw curriculumValidationError("MISTAKE_NOT_FOUND", "没有找到这道错题", 404);
@@ -3534,14 +3587,18 @@ export class LearningRepository {
       const result = this.db
         .prepare(
           `INSERT INTO mistakes (
-            student_id, question, student_answer, correct_answer, analysis,
+            student_id, subject, question, student_answer, correct_answer, analysis,
             knowledge_point, textbook_id, curriculum_point_id,
             curriculum_status, error_type, hint, method_steps, common_errors,
-            diagnosis, status, due_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)`
+            diagnosis, question_type, status, due_at, created_at, updated_at
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'general',
+            'new', ?, ?, ?
+          )`
         )
         .run(
           draft.studentId,
+          "math",
           draft.question,
           draft.studentAnswer,
           draft.correctAnswer,
@@ -3669,6 +3726,10 @@ export class LearningRepository {
 
   prepareMistakeCreation(input) {
     const student = this.getStudent();
+    const subject = parseQuestionSubject(input.subject, {
+      defaultSubject: "math"
+    });
+    const questionType = parseQuestionType(subject, input.questionType);
     const attachmentIds = normalizeAttachmentIds(input.attachmentIds);
     const question = String(input.question || "").trim();
     if (!question && !attachmentIds.length) {
@@ -3678,13 +3739,15 @@ export class LearningRepository {
       );
     }
     const parts = normalizeParts(input);
-    for (const part of parts) {
-      if (!part.knowledgePoint) continue;
-      const resolvedPart = this.resolveDiagnosisKnowledgePoint(
-        part.knowledgePoint,
-        student
-      );
-      if (resolvedPart) part.knowledgePoint = resolvedPart.point.name;
+    if (subject === "math") {
+      for (const part of parts) {
+        if (!part.knowledgePoint) continue;
+        const resolvedPart = this.resolveDiagnosisKnowledgePoint(
+          part.knowledgePoint,
+          student
+        );
+        if (resolvedPart) part.knowledgePoint = resolvedPart.point.name;
+      }
     }
     const combinedStudentAnswer = parts
       .map((part) => part.studentAnswer)
@@ -3692,20 +3755,28 @@ export class LearningRepository {
     const combinedCorrectAnswer = parts
       .map((part) => part.acceptedAnswers[0] || "")
       .join("；");
-    const { diagnosis } = this.buildCurriculumAwareDiagnosis(
-      {
-        ...input,
-        studentAnswer: input.studentAnswer || combinedStudentAnswer,
-        correctAnswer: input.correctAnswer || combinedCorrectAnswer
-      },
-      student
-    );
-    const curriculum = this.resolveMistakeCurriculum(
-      diagnosis.knowledgePoint,
-      student
-    );
+    const diagnosisInput = {
+      ...input,
+      studentAnswer: input.studentAnswer || combinedStudentAnswer,
+      correctAnswer: input.correctAnswer || combinedCorrectAnswer
+    };
+    const { diagnosis } =
+      subject === "math"
+        ? this.buildCurriculumAwareDiagnosis(diagnosisInput, student)
+        : { diagnosis: buildGeneralSubjectDiagnosis(diagnosisInput, subject) };
+    const curriculum =
+      subject === "math"
+        ? this.resolveMistakeCurriculum(diagnosis.knowledgePoint, student)
+        : {
+            knowledgePoint: diagnosis.knowledgePoint,
+            textbookId: null,
+            curriculumPointId: null,
+            curriculumStatus: "unmapped"
+          };
     return {
       student,
+      subject,
+      questionType,
       attachmentIds,
       question,
       studentAnswer: combinedStudentAnswer,
@@ -3719,6 +3790,8 @@ export class LearningRepository {
 
   insertMistakeRecord({
     student,
+    subject,
+    questionType,
     attachmentIds,
     question,
     studentAnswer,
@@ -3732,14 +3805,17 @@ export class LearningRepository {
     const result = this.db
       .prepare(
         `INSERT INTO mistakes (
-          student_id, question, student_answer, correct_answer, analysis,
+          student_id, subject, question, student_answer, correct_answer, analysis,
           knowledge_point, textbook_id, curriculum_point_id,
           curriculum_status, error_type, hint, method_steps, common_errors,
-          diagnosis, status, due_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)`
+          diagnosis, question_type, status, due_at, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        )`
       )
       .run(
         student.id,
+        subject,
         question,
         studentAnswer,
         correctAnswer,
@@ -3753,6 +3829,8 @@ export class LearningRepository {
         JSON.stringify(diagnosis.methodSteps),
         JSON.stringify(diagnosis.commonErrors),
         diagnosis.diagnosis,
+        questionType,
+        "new",
         timestamp,
         timestamp,
         timestamp
@@ -4076,11 +4154,16 @@ export class LearningRepository {
     );
   }
 
-  listQuestionTagSuggestions({ query = null, limit = 20 } = {}) {
+  listQuestionTagSuggestions({
+    query = null,
+    limit = 20,
+    subject: subjectValue = "math"
+  } = {}) {
     const student = this.getStudent();
     if (!student) return { total: 0, tags: [] };
-    const clauses = ["m.student_id = ?"];
-    const parameters = [student.id, student.id];
+    const subject = parseQuestionSubject(subjectValue);
+    const clauses = ["m.student_id = ?", "m.subject = ?"];
+    const parameters = [student.id, subject];
     if (query !== null && query !== undefined) {
       const normalizedQuery = normalizeQuestionTag(query).normalizedTag;
       clauses.push("qt.normalized_tag LIKE ? ESCAPE '\\'");
@@ -4098,6 +4181,7 @@ export class LearningRepository {
                     ON first_mistake.id = first_tag.question_id
                   WHERE first_tag.normalized_tag = qt.normalized_tag
                     AND first_mistake.student_id = ?
+                    AND first_mistake.subject = ?
                   ORDER BY first_tag.created_at, first_tag.id
                   LIMIT 1
                 ) AS name,
@@ -4109,7 +4193,7 @@ export class LearningRepository {
          GROUP BY qt.normalized_tag
          ORDER BY question_count DESC, name COLLATE NOCASE ASC`
       )
-      .all(...parameters);
+      .all(student.id, subject, ...parameters);
     const safeLimit = Math.max(
       1,
       Math.min(50, Number.isInteger(Number(limit)) ? Number(limit) : 20)
@@ -4193,7 +4277,15 @@ export class LearningRepository {
     };
   }
 
-  listQuestions({ status = "all", category = null, tag = null } = {}) {
+  listQuestions({
+    status = "all",
+    category = null,
+    tag = null,
+    subject: subjectValue = "math"
+  } = {}) {
+    const student = this.getStudent();
+    if (!student) return [];
+    const subject = parseQuestionSubject(subjectValue);
     const validStatus = ["new", "practicing", "mastered", "relearning"].includes(status)
       ? status
       : "all";
@@ -4202,8 +4294,8 @@ export class LearningRepository {
       tag === null || tag === undefined
         ? null
         : normalizeQuestionTag(tag).normalizedTag;
-    const clauses = [];
-    const parameters = [];
+    const clauses = ["m.student_id = ?", "m.subject = ?"];
+    const parameters = [student.id, subject];
     if (validStatus !== "all") {
       clauses.push("m.status = ?");
       parameters.push(validStatus);
@@ -4288,6 +4380,7 @@ export class LearningRepository {
   }
 
   createQuestionScanTask({
+    subject: subjectValue = "math",
     attachmentIds,
     candidates = [],
     scanMode = "single",
@@ -4296,6 +4389,7 @@ export class LearningRepository {
     scanner = {},
     ocr = {}
   } = {}) {
+    const subject = parseQuestionSubject(subjectValue);
     if (!Array.isArray(attachmentIds) || !attachmentIds.length) {
       throw new LearningValidationError(
         "SCAN_IMAGE_REQUIRED",
@@ -4364,14 +4458,15 @@ export class LearningRepository {
       const task = this.db
         .prepare(
           `INSERT INTO question_scan_tasks (
-            student_id, status, scan_mode, error_message, candidate_count,
+            student_id, subject, status, scan_mode, error_message, candidate_count,
             scanner_provider, scanner_model, prompt_version,
             ocr_provider, ocr_model, ocr_blocks_json,
             created_at, updated_at, expires_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           student.id,
+          subject,
           normalizedStatus,
           normalizedScanMode,
           String(errorMessage || "").slice(0, 1000),
@@ -4566,6 +4661,7 @@ export class LearningRepository {
             : "partially_analyzed";
     return {
       id: row.id,
+      subject: row.subject,
       status: effectiveStatus,
       storedStatus: row.status,
       expired,
@@ -4800,6 +4896,7 @@ export class LearningRepository {
       input.questionType === undefined
         ? currentAnalysis.questionType || "general"
         : String(input.questionType || "general");
+    parseQuestionType(scan.subject, questionType);
     const completenessStatus =
       input.completenessStatus === undefined
         ? current.completeness_status
@@ -5001,6 +5098,7 @@ export class LearningRepository {
     scanId,
     candidateId,
     questionId,
+    subject,
     questionType,
     completenessStatus,
     answerPending,
@@ -5009,6 +5107,8 @@ export class LearningRepository {
     tags = [],
     timestamp = nowIso()
   }) {
+    const safeSubject = parseQuestionSubject(subject);
+    const safeQuestionType = parseQuestionType(safeSubject, questionType);
     this.db
       .prepare(
         `UPDATE mistakes
@@ -5018,7 +5118,7 @@ export class LearningRepository {
          WHERE id = ?`
       )
       .run(
-        String(questionType || "general"),
+        safeQuestionType,
         ["confirmed", "incomplete", "unknown"].includes(completenessStatus)
           ? completenessStatus
           : "unknown",
@@ -5113,7 +5213,22 @@ export class LearningRepository {
       };
     }
 
-    const prepared = this.prepareMistakeCreation(input);
+    const scanTask = this.db
+      .prepare("SELECT subject FROM question_scan_tasks WHERE id = ?")
+      .get(Number(scanId));
+    if (!scanTask) {
+      throw new LearningValidationError(
+        "SCAN_NOT_FOUND",
+        "没有找到这次扫描任务"
+      );
+    }
+    const subject = parseQuestionSubject(scanTask.subject);
+    const safeQuestionType = parseQuestionType(subject, questionType);
+    const prepared = this.prepareMistakeCreation({
+      ...input,
+      subject,
+      questionType: safeQuestionType
+    });
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const lockedCandidate = this.db
@@ -5143,7 +5258,8 @@ export class LearningRepository {
         scanId,
         candidateId,
         questionId: mistakeId,
-        questionType,
+        subject,
+        questionType: safeQuestionType,
         completenessStatus,
         answerPending,
         suspectedWrong,
@@ -5367,6 +5483,19 @@ export class LearningRepository {
     assertToolWriteAllowed();
     const current = this.getMistake(id, { includeSolution: true });
     if (!current) return null;
+    if (Object.hasOwn(input, "subject")) {
+      const requestedSubject = parseQuestionSubject(input.subject);
+      if (requestedSubject !== current.subject) {
+        throw new LearningValidationError(
+          "QUESTION_SUBJECT_IMMUTABLE",
+          "题目创建后不能修改学科"
+        );
+      }
+    }
+    const questionType = parseQuestionType(
+      current.subject,
+      input.questionType === undefined ? current.questionType : input.questionType
+    );
     const student = this.getStudent();
     const attachmentsProvided = Object.hasOwn(input, "attachmentIds");
     const proposedAttachmentIds = attachmentsProvided
@@ -5403,35 +5532,48 @@ export class LearningRepository {
         (partsProvided ? combinedCorrectAnswer : current.correctAnswer),
       analysis: input.analysis ?? current.analysis,
       knowledgePoint: input.knowledgePoint ?? current.knowledgePoint,
-      errorType: input.errorType ?? current.errorType
+      errorType: input.errorType ?? current.errorType,
+      questionType
     };
-    proposedParts.forEach((part) => {
-      if (!part.knowledgePoint) return;
-      const resolvedPart = this.resolveDiagnosisKnowledgePoint(
-        part.knowledgePoint,
-        student
-      );
-      if (resolvedPart) part.knowledgePoint = resolvedPart.point.name;
-    });
+    if (current.subject === "math") {
+      proposedParts.forEach((part) => {
+        if (!part.knowledgePoint) return;
+        const resolvedPart = this.resolveDiagnosisKnowledgePoint(
+          part.knowledgePoint,
+          student
+        );
+        if (resolvedPart) part.knowledgePoint = resolvedPart.point.name;
+      });
+    }
     if (!String(proposed.question || "").trim() && !proposedAttachmentIds.length) {
       throw new LearningValidationError(
         "EMPTY_MISTAKE",
         "请填写题目或保留至少一张题目图片"
       );
     }
-    const { diagnosis } = this.buildCurriculumAwareDiagnosis(
-      proposed,
-      student
-    );
+    const { diagnosis } =
+      current.subject === "math"
+        ? this.buildCurriculumAwareDiagnosis(proposed, student)
+        : {
+            diagnosis: buildGeneralSubjectDiagnosis(
+              proposed,
+              current.subject
+            )
+          };
     const finalFields = {
       ...proposed,
       knowledgePoint: diagnosis.knowledgePoint,
       errorType: diagnosis.errorType
     };
-    const curriculum = this.resolveMistakeCurriculum(
-      finalFields.knowledgePoint,
-      student
-    );
+    const curriculum =
+      current.subject === "math"
+        ? this.resolveMistakeCurriculum(finalFields.knowledgePoint, student)
+        : {
+            knowledgePoint: finalFields.knowledgePoint,
+            textbookId: null,
+            curriculumPointId: null,
+            curriculumStatus: "unmapped"
+          };
     finalFields.knowledgePoint = curriculum.knowledgePoint;
     finalFields.textbookId = curriculum.textbookId;
     finalFields.curriculumPointId = curriculum.curriculumPointId;
@@ -5517,6 +5659,7 @@ export class LearningRepository {
           lastReviewedAt: current.lastReviewedAt
         };
     const beforeSnapshot = {
+      subject: current.subject,
       ...Object.fromEntries(
         Object.keys(finalFields).map((field) => [field, current[field]])
       ),
@@ -5528,6 +5671,7 @@ export class LearningRepository {
       attachments: current.attachments
     };
     const afterSnapshot = {
+      subject: current.subject,
       ...finalFields,
       ...nextLearningState,
       parts: proposedParts,
@@ -5547,7 +5691,7 @@ export class LearningRepository {
              question = ?, student_answer = ?, correct_answer = ?, analysis = ?,
              knowledge_point = ?, textbook_id = ?, curriculum_point_id = ?,
              curriculum_status = ?, error_type = ?, hint = ?, method_steps = ?,
-             common_errors = ?, diagnosis = ?, revision = ?, status = ?,
+             common_errors = ?, diagnosis = ?, question_type = ?, revision = ?, status = ?,
              consecutive_correct = ?, attempt_count = ?, due_at = ?,
              last_reviewed_at = ?, updated_at = ?
            WHERE id = ?`
@@ -5566,6 +5710,7 @@ export class LearningRepository {
           JSON.stringify(diagnosis.methodSteps),
           JSON.stringify(diagnosis.commonErrors),
           diagnosis.diagnosis,
+          finalFields.questionType,
           revisionAfter,
           nextLearningState.status,
           nextLearningState.consecutiveCorrect,
@@ -5695,8 +5840,8 @@ export class LearningRepository {
     };
   }
 
-  listMistakes({ status = "all" } = {}) {
-    return this.listQuestions({ status, category: "mistake" }).map(
+  listMistakes({ status = "all", subject = "math" } = {}) {
+    return this.listQuestions({ status, category: "mistake", subject }).map(
       ({ categories, ...mistake }) => mistake
     );
   }
@@ -5726,8 +5871,11 @@ export class LearningRepository {
     return deleted;
   }
 
-  getNextReview() {
+  getNextReview({ subject: subjectValue = "math" } = {}) {
     const timestamp = nowIso();
+    const student = this.getStudent();
+    if (!student) return null;
+    const subject = parseQuestionSubject(subjectValue);
     const row = this.db
       .prepare(
         `SELECT m.*, COALESCE(k.name, m.knowledge_point) AS knowledge_point,
@@ -5740,6 +5888,8 @@ export class LearningRepository {
            ON rs.mistake_id = m.id AND rs.active = 1
          WHERE COALESCE(rs.next_review_at, m.due_at, m.created_at) <= ?
            AND ${QUESTION_IS_MISTAKE_SQL}
+           AND m.student_id = ?
+           AND m.subject = ?
          ORDER BY
            CASE m.status
              WHEN 'new' THEN 0
@@ -5751,7 +5901,7 @@ export class LearningRepository {
            m.id ASC
          LIMIT 1`
       )
-      .get(timestamp);
+      .get(timestamp, student.id, subject);
     const mistake = mapMistake(row, { includeSolution: true });
     if (mistake) {
       mistake.parts = this.getMistakeParts(mistake.id, {
@@ -5763,7 +5913,14 @@ export class LearningRepository {
     return mistake;
   }
 
-  listDueReviews({ limit = 5, at = nowIso() } = {}) {
+  listDueReviews({
+    limit = 5,
+    at = nowIso(),
+    subject: subjectValue = "math"
+  } = {}) {
+    const student = this.getStudent();
+    if (!student) return [];
+    const subject = parseQuestionSubject(subjectValue);
     const safeLimit = Math.max(1, Math.min(Number(limit) || 5, 20));
     return this.db
       .prepare(
@@ -5777,6 +5934,8 @@ export class LearningRepository {
            ON rs.mistake_id = m.id AND rs.active = 1
          WHERE COALESCE(rs.next_review_at, m.due_at, m.created_at) <= ?
            AND ${QUESTION_IS_MISTAKE_SQL}
+           AND m.student_id = ?
+           AND m.subject = ?
          ORDER BY
            CASE m.status
              WHEN 'new' THEN 0
@@ -5788,7 +5947,7 @@ export class LearningRepository {
            m.id ASC
          LIMIT ?`
       )
-      .all(at, safeLimit)
+      .all(at, student.id, subject, safeLimit)
       .map((row) =>
         this.getMistake(row.id, {
           includeSolution: false
@@ -5796,7 +5955,13 @@ export class LearningRepository {
       );
   }
 
-  getDueReviewCandidates({ at = nowIso() } = {}) {
+  getDueReviewCandidates({
+    at = nowIso(),
+    subject: subjectValue = "math"
+  } = {}) {
+    const student = this.getStudent();
+    if (!student) return [];
+    const subject = parseQuestionSubject(subjectValue);
     return this.db
       .prepare(
         `SELECT m.id,
@@ -5816,6 +5981,8 @@ export class LearningRepository {
            ON rs.mistake_id = m.id AND rs.active = 1
          WHERE COALESCE(rs.next_review_at, m.due_at, m.created_at) <= ?
            AND ${QUESTION_IS_MISTAKE_SQL}
+           AND m.student_id = ?
+           AND m.subject = ?
          ORDER BY
            CASE m.status
              WHEN 'new' THEN 0
@@ -5826,7 +5993,7 @@ export class LearningRepository {
            COALESCE(rs.next_review_at, m.due_at, m.created_at) ASC,
            m.id ASC`
       )
-      .all(at)
+      .all(at, student.id, subject)
       .map((row) => ({
         id: row.id,
         revision: Number(row.revision),
@@ -5837,9 +6004,13 @@ export class LearningRepository {
       }));
   }
 
-  getDueReviewQueue({ limit = 20, at = nowIso() } = {}) {
+  getDueReviewQueue({
+    limit = 20,
+    at = nowIso(),
+    subject = "math"
+  } = {}) {
     const safeLimit = Math.max(1, Math.min(Number(limit) || 20, 20));
-    const visible = this.getDueReviewCandidates({ at }).filter(
+    const visible = this.getDueReviewCandidates({ at, subject }).filter(
       (row) => row.einkFitStatus !== "unfit"
     );
     return {
@@ -6517,7 +6688,8 @@ export class LearningRepository {
         `SELECT DISTINCT date(a.created_at, '+8 hours') AS day
          FROM attempts a
          JOIN mistakes m ON m.id = a.mistake_id
-         WHERE m.student_id = ? AND date(a.created_at, '+8 hours') >= ?
+         WHERE m.student_id = ? AND m.subject = 'math'
+           AND date(a.created_at, '+8 hours') >= ?
          ORDER BY day`
       )
       .all(studentId, sinceDateKey)
@@ -6527,6 +6699,21 @@ export class LearningRepository {
 
   getDashboard() {
     const timestamp = nowIso();
+    const student = this.getStudent();
+    if (!student) {
+      return {
+        stats: {
+          total: 0,
+          new: 0,
+          practicing: 0,
+          mastered: 0,
+          relearning: 0,
+          due: 0
+        },
+        nextReview: null,
+        recent: []
+      };
+    }
     const counts = this.db
       .prepare(
         `SELECT
@@ -6540,11 +6727,12 @@ export class LearningRepository {
                    THEN 1 ELSE 0 END) AS due_count
          FROM mistakes m
          LEFT JOIN review_schedule rs
-           ON rs.mistake_id = m.id AND rs.active = 1`
+           ON rs.mistake_id = m.id AND rs.active = 1
+         WHERE m.student_id = ? AND m.subject = 'math'`
       )
-      .get(timestamp);
-    const nextReview = this.getNextReview();
-    const recent = this.listMistakes().slice(0, 5);
+      .get(timestamp, student.id);
+    const nextReview = this.getNextReview({ subject: "math" });
+    const recent = this.listMistakes({ subject: "math" }).slice(0, 5);
 
     return {
       stats: {
@@ -6571,12 +6759,26 @@ export class LearningRepository {
 
   getKnowledgeSummary() {
     const points = this.getKnowledgePoints();
+    const student = this.getStudent();
+    if (!student) {
+      return points.map((point) => ({
+        id: point.id,
+        name: point.name,
+        total: 0,
+        new: 0,
+        practicing: 0,
+        relearning: 0,
+        mastered: 0,
+        mastery: null
+      }));
+    }
     const rows = this.db
       .prepare(
         `SELECT knowledge_point, status, consecutive_correct, attempt_count
-         FROM mistakes`
+         FROM mistakes
+         WHERE subject = 'math' AND student_id = ?`
       )
-      .all();
+      .all(student.id);
     const grouped = new Map();
     for (const row of rows) {
       if (!grouped.has(row.knowledge_point)) {
@@ -6633,6 +6835,7 @@ export class LearningRepository {
       clauses.push("m.student_id = ?");
       parameters.push(studentId);
     }
+    clauses.push("m.subject = 'math'");
     const rows = this.db
       .prepare(
         `SELECT m.curriculum_point_id, m.knowledge_point, m.status,
@@ -6782,7 +6985,11 @@ export class LearningRepository {
     studentId = null
   }) {
     const student = this.getStudent(studentId);
-    const mistakeClauses = ["m.created_at >= ?", "m.created_at <= ?"];
+    const mistakeClauses = [
+      "m.created_at >= ?",
+      "m.created_at <= ?",
+      "m.subject = 'math'"
+    ];
     const mistakeParameters = [from, to];
     if (student) {
       mistakeClauses.push("m.student_id = ?");
@@ -6806,7 +7013,11 @@ export class LearningRepository {
       )
       .all(...mistakeParameters);
 
-    const attemptClauses = ["a.created_at >= ?", "a.created_at <= ?"];
+    const attemptClauses = [
+      "a.created_at >= ?",
+      "a.created_at <= ?",
+      "m.subject = 'math'"
+    ];
     const attemptParameters = [from, to];
     if (student) {
       attemptClauses.push("m.student_id = ?");
@@ -6825,7 +7036,11 @@ export class LearningRepository {
       )
       .all(...attemptParameters);
 
-    const hintClauses = ["h.created_at >= ?", "h.created_at <= ?"];
+    const hintClauses = [
+      "h.created_at >= ?",
+      "h.created_at <= ?",
+      "m.subject = 'math'"
+    ];
     const hintParameters = [from, to];
     if (student) {
       hintClauses.push("m.student_id = ?");
@@ -6850,7 +7065,8 @@ export class LearningRepository {
       "e.attempt_id IS NOT NULL",
       "e.next_status != e.previous_status",
       "e.evidence_type NOT IN ('legacy_backfill', 'legacy_seed')",
-      "e.rule_version != 'legacy'"
+      "e.rule_version != 'legacy'",
+      "m.subject = 'math'"
     ];
     const evidenceParameters = [from, to];
     if (student) {
@@ -6888,7 +7104,8 @@ export class LearningRepository {
       }));
 
     const legacyClauses = [
-      "(e.evidence_type IN ('legacy_backfill', 'legacy_seed') OR e.rule_version = 'legacy')"
+      "(e.evidence_type IN ('legacy_backfill', 'legacy_seed') OR e.rule_version = 'legacy')",
+      "m.subject = 'math'"
     ];
     const legacyParameters = [];
     if (student) {
@@ -7081,6 +7298,7 @@ export class LearningRepository {
            LEFT JOIN review_schedule rs
              ON rs.mistake_id = m.id AND rs.active = 1
            WHERE COALESCE(rs.next_review_at, m.due_at, m.created_at) <= ?
+             AND m.subject = 'math'
              AND ${QUESTION_IS_MISTAKE_SQL}${clause}`
         )
         .get(...parameters).count || 0
@@ -7116,16 +7334,20 @@ export class LearningRepository {
     const currentTextbook = textbook || student.textbook;
     const activityRows = this.db
       .prepare(
-        `SELECT m.created_at AS created_at FROM mistakes m WHERE m.student_id = ?
+        `SELECT m.created_at AS created_at FROM mistakes m
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT a.created_at FROM attempts a
-           JOIN mistakes m ON m.id = a.mistake_id WHERE m.student_id = ?
+           JOIN mistakes m ON m.id = a.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT h.created_at FROM hint_events h
-           JOIN mistakes m ON m.id = h.mistake_id WHERE m.student_id = ?
+           JOIN mistakes m ON m.id = h.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT e.created_at FROM mastery_evidence e
-           JOIN mistakes m ON m.id = e.mistake_id WHERE m.student_id = ?`
+           JOIN mistakes m ON m.id = e.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'`
       )
       .all(student.id, student.id, student.id, student.id);
     const dateKeys = [
@@ -7302,7 +7524,8 @@ export class LearningRepository {
   buildFeedbackCalendar({ month, studentId = null }) {
     const bounds = shanghaiMonthBounds(month);
     const student = this.getStudent(studentId);
-    const studentClause = student ? " AND m.student_id = ?" : "";
+    const studentClause =
+      " AND m.subject = 'math'" + (student ? " AND m.student_id = ?" : "");
     const parameters = student
       ? [bounds.from, bounds.to, student.id]
       : [bounds.from, bounds.to];
@@ -7403,7 +7626,8 @@ export class LearningRepository {
   buildFeedbackDay({ date, studentId = null }) {
     const bounds = shanghaiDayBounds(date);
     const student = this.getStudent(studentId);
-    const studentClause = student ? " AND m.student_id = ?" : "";
+    const studentClause =
+      " AND m.subject = 'math'" + (student ? " AND m.student_id = ?" : "");
     const parameters = student
       ? [bounds.from, bounds.to, student.id]
       : [bounds.from, bounds.to];

@@ -64,7 +64,7 @@ async function createMistake(baseUrl, input) {
   const response = await fetch(`${baseUrl}/api/mistakes`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input)
+    body: JSON.stringify({ subject: "math", ...input })
   });
   assert.equal(response.status, 201);
   return response.json();

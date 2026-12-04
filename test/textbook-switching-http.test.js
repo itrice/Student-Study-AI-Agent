@@ -137,6 +137,7 @@ test(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          subject: "math",
           question: "圆的半径是 2，面积是多少？",
           studentAnswer: "4",
           correctAnswer: "12.56",
