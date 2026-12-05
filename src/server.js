@@ -44,8 +44,8 @@ import {
   QuestionScanError
 } from "./question-bank/scanner.js";
 import {
-  analyzeQuestionScan,
   confirmQuestionScanBoxes,
+  enqueueQuestionAnalysis,
   enqueueQuestionScan,
   importQuestionScan
 } from "./question-bank/scan-service.js";
@@ -1202,17 +1202,19 @@ async function handleApi(request, response, url) {
     if (body.candidateIds.length > 20) {
       throw new HttpError(400, "单次最多分析 20 道题");
     }
-    return sendJson(
-      response,
-      200,
-      await analyzeQuestionScan({
-        repository,
-        attachmentStore,
-        scanner: questionScanner,
-        scanId: parseId(scanAnalyzeMatch[1]),
-        candidateIds: body.candidateIds.map(parseId)
-      })
-    );
+    const queued = await enqueueQuestionAnalysis({
+      repository,
+      scanId: parseId(scanAnalyzeMatch[1]),
+      candidateIds: body.candidateIds.map(parseId)
+    });
+    if (queued.queued) {
+      questionScanWorker.enqueue(queued.scan.id);
+    }
+    return sendJson(response, 202, {
+      scanId: queued.scan.id,
+      status: queued.scan.status,
+      statusUrl: `/api/questions/scans/${queued.scan.id}`
+    });
   }
 
   const scanManualCandidateMatch = url.pathname.match(

@@ -4972,6 +4972,152 @@ export class LearningRepository {
     };
   }
 
+  getQuestionScanWorkItem(scanId) {
+    const row = this.db
+      .prepare(
+        `SELECT id, status, stage, progress_json
+         FROM question_scan_tasks
+         WHERE id = ?`
+      )
+      .get(Number(scanId));
+    if (!row) return null;
+    const progress = parseJsonObject(row.progress_json);
+    const analysisCandidateIds = [
+      ...new Set(
+        (Array.isArray(progress.analysisCandidateIds)
+          ? progress.analysisCandidateIds
+          : []
+        )
+          .map(Number)
+          .filter((id) => Number.isInteger(id) && id > 0)
+      )
+    ];
+    return {
+      id: row.id,
+      status: row.status,
+      stage: row.stage,
+      operation:
+        progress.operation === "analysis" && analysisCandidateIds.length
+          ? "analysis"
+          : "scan",
+      analysisCandidateIds
+    };
+  }
+
+  queueQuestionAnalysisTask(scanId, candidateIds) {
+    const id = Number(scanId);
+    const ids = [
+      ...new Set(
+        (Array.isArray(candidateIds) ? candidateIds : [])
+          .map(Number)
+          .filter((candidateId) =>
+            Number.isInteger(candidateId) && candidateId > 0
+          )
+      )
+    ];
+    if (!ids.length) {
+      throw new LearningValidationError(
+        "SCAN_SELECTION_REQUIRED",
+        "请先选择要分析的题目"
+      );
+    }
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT status, stage, progress_json
+           FROM question_scan_tasks
+           WHERE id = ?`
+        )
+        .get(id);
+      if (!row) {
+        throw new LearningValidationError(
+          "SCAN_NOT_FOUND",
+          "没有找到这次扫描任务"
+        );
+      }
+      const existingProgress = parseJsonObject(row.progress_json);
+      const existingIds = [
+        ...new Set(
+          (Array.isArray(existingProgress.analysisCandidateIds)
+            ? existingProgress.analysisCandidateIds
+            : []
+          )
+            .map(Number)
+            .filter((candidateId) =>
+              Number.isInteger(candidateId) && candidateId > 0
+            )
+        )
+      ].sort((left, right) => left - right);
+      const requestedIds = [...ids].sort((left, right) => left - right);
+      if (
+        ["queued", "processing"].includes(row.status) &&
+        existingProgress.operation === "analysis" &&
+        existingIds.length
+      ) {
+        const sameRequest =
+          existingIds.length === requestedIds.length &&
+          existingIds.every(
+            (candidateId, index) => candidateId === requestedIds[index]
+          );
+        if (!sameRequest) {
+          const error = new LearningValidationError(
+            "SCAN_ANALYSIS_IN_PROGRESS",
+            "这批候选题目正在分析，请等待完成后再提交其他题目"
+          );
+          error.status = 409;
+          throw error;
+        }
+        this.db.exec("COMMIT");
+        return { scan: this.getQuestionScan(id), replayed: true, queued: false };
+      }
+      if (!["ready", "partial"].includes(row.status)) {
+        const error = new LearningValidationError(
+          "SCAN_NOT_ANALYZABLE",
+          "这次扫描没有可分析的候选题目"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const progress = {
+        current: 0,
+        total: requestedIds.length,
+        percent: 40,
+        operation: "analysis",
+        analysisCandidateIds: requestedIds,
+        updatedAt: timestamp
+      };
+      const result = this.db
+        .prepare(
+          `UPDATE question_scan_tasks
+           SET status = 'queued',
+               stage = 'question_analysis',
+               error_code = '',
+               error_message = '',
+               progress_json = ?,
+               started_at = NULL,
+               completed_at = NULL,
+               updated_at = ?
+           WHERE id = ? AND status IN ('ready', 'partial')`
+        )
+        .run(JSON.stringify(progress), timestamp, id);
+      if (!result.changes) {
+        const error = new LearningValidationError(
+          "SCAN_ANALYSIS_CONFLICT",
+          "扫描任务状态已变化，请刷新后重试"
+        );
+        error.status = 409;
+        throw error;
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return { scan: this.getQuestionScan(id), replayed: false, queued: true };
+  }
+
   findActiveQuestionScanForAttachment(attachmentId) {
     const row = this.db
       .prepare(
@@ -4988,6 +5134,8 @@ export class LearningRepository {
   }
 
   claimQuestionScanTask(scanId) {
+    const workItem = this.getQuestionScanWorkItem(scanId);
+    if (workItem?.operation === "analysis") return null;
     const timestamp = nowIso();
     const result = this.db
       .prepare(
@@ -5011,6 +5159,92 @@ export class LearningRepository {
         Number(scanId)
       );
     return result.changes ? this.getQuestionScan(scanId) : null;
+  }
+
+  claimQuestionAnalysisTask(scanId) {
+    const workItem = this.getQuestionScanWorkItem(scanId);
+    if (
+      !workItem ||
+      workItem.operation !== "analysis" ||
+      workItem.status !== "queued"
+    ) {
+      return null;
+    }
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = 'processing',
+             stage = 'question_analysis',
+             progress_json = ?,
+             started_at = COALESCE(started_at, ?),
+             updated_at = ?
+         WHERE id = ? AND status = 'queued'`
+      )
+      .run(
+        JSON.stringify({
+          current: 0,
+          total: workItem.analysisCandidateIds.length,
+          percent: 40,
+          operation: "analysis",
+          analysisCandidateIds: workItem.analysisCandidateIds,
+          updatedAt: timestamp
+        }),
+        timestamp,
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes ? this.getQuestionScan(scanId) : null;
+  }
+
+  updateQuestionAnalysisTaskProgress(
+    scanId,
+    {
+      current = 0,
+      total = 1,
+      percent = 40,
+      errorCode = "",
+      errorMessage = ""
+    } = {}
+  ) {
+    const workItem = this.getQuestionScanWorkItem(scanId);
+    if (!workItem || workItem.operation !== "analysis") return false;
+    const normalizedTotal = Math.max(
+      1,
+      Number(total) || workItem.analysisCandidateIds.length || 1
+    );
+    const normalizedCurrent = Math.max(
+      0,
+      Math.min(normalizedTotal, Number(current) || 0)
+    );
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET stage = 'question_analysis',
+             progress_json = ?,
+             error_code = CASE WHEN ? <> '' THEN ? ELSE error_code END,
+             error_message = CASE WHEN ? <> '' THEN ? ELSE error_message END,
+             updated_at = ?
+         WHERE id = ? AND status = 'processing'`
+      )
+      .run(
+        JSON.stringify({
+          current: normalizedCurrent,
+          total: normalizedTotal,
+          percent: Math.max(0, Math.min(99, Number(percent) || 40)),
+          operation: "analysis",
+          analysisCandidateIds: workItem.analysisCandidateIds,
+          updatedAt: timestamp
+        }),
+        String(errorCode || ""),
+        String(errorCode || "").slice(0, 100),
+        String(errorMessage || ""),
+        String(errorMessage || "").slice(0, 1000),
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes > 0;
   }
 
   updateQuestionScanTaskProgress(
@@ -5133,6 +5367,14 @@ export class LearningRepository {
            WHERE id = ?`
         )
         .run(timestamp, timestamp, Number(scanId));
+      this.db
+        .prepare(
+          `UPDATE question_scan_candidates
+           SET analysis_status = 'pending',
+               updated_at = ?
+           WHERE scan_task_id = ? AND analysis_status = 'running'`
+        )
+        .run(timestamp, Number(scanId));
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -5153,25 +5395,71 @@ export class LearningRepository {
            AND expires_at <= ?`
       )
       .run(timestamp, timestamp, timestamp);
-    this.db
+    const interrupted = this.db
       .prepare(
-        `UPDATE question_scan_tasks
-         SET status = 'queued',
-             stage = 'queued',
-             progress_json = ?,
-             started_at = NULL,
-             updated_at = ?
+        `SELECT id, progress_json
+         FROM question_scan_tasks
          WHERE status = 'processing'`
       )
-      .run(
-        JSON.stringify({
-          current: 0,
-          total: 1,
-          percent: 0,
-          updatedAt: timestamp
-        }),
-        timestamp
+      .all();
+    const requeue = this.db.prepare(
+      `UPDATE question_scan_tasks
+       SET status = 'queued',
+           stage = ?,
+           progress_json = ?,
+           started_at = NULL,
+           updated_at = ?
+       WHERE id = ? AND status = 'processing'`
+    );
+    const resetCandidate = this.db.prepare(
+      `UPDATE question_scan_candidates
+       SET analysis_status = 'pending',
+           updated_at = ?
+       WHERE scan_task_id = ? AND analysis_status = 'running'`
+    );
+    for (const task of interrupted) {
+      const progress = parseJsonObject(task.progress_json);
+      const analysisCandidateIds = [
+        ...new Set(
+          (Array.isArray(progress.analysisCandidateIds)
+            ? progress.analysisCandidateIds
+            : []
+          )
+            .map(Number)
+            .filter(
+              (candidateId) =>
+                Number.isInteger(candidateId) && candidateId > 0
+            )
+        )
+      ];
+      const isAnalysis =
+        progress.operation === "analysis" && analysisCandidateIds.length > 0;
+      if (isAnalysis) {
+        resetCandidate.run(timestamp, Number(task.id));
+      }
+      requeue.run(
+        isAnalysis ? "question_analysis" : "queued",
+        JSON.stringify(
+          isAnalysis
+            ? {
+                current: 0,
+                total: analysisCandidateIds.length,
+                percent: 40,
+                operation: "analysis",
+                analysisCandidateIds,
+                updatedAt: timestamp
+              }
+            : {
+                current: 0,
+                total: 1,
+                percent: 0,
+                updatedAt: timestamp
+              }
+        ),
+        timestamp,
+        Number(task.id)
       );
+    }
     return this.db
       .prepare(
         `SELECT id FROM question_scan_tasks
@@ -5180,6 +5468,53 @@ export class LearningRepository {
       )
       .all()
       .map((row) => Number(row.id));
+  }
+
+  completeQuestionAnalysisTask(
+    scanId,
+    { results = [], scanner = {}, status = "ready" } = {}
+  ) {
+    const workItem = this.getQuestionScanWorkItem(scanId);
+    if (!workItem || workItem.operation !== "analysis") {
+      return this.getQuestionScan(scanId);
+    }
+    const normalizedStatus = status === "partial" ? "partial" : "ready";
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = ?,
+             stage = 'complete',
+             scanner_provider = CASE WHEN ? <> '' THEN ? ELSE scanner_provider END,
+             scanner_model = CASE WHEN ? <> '' THEN ? ELSE scanner_model END,
+             prompt_version = CASE WHEN ? <> '' THEN ? ELSE prompt_version END,
+             progress_json = ?,
+             completed_at = ?,
+             updated_at = ?
+         WHERE id = ? AND status = 'processing'`
+      )
+      .run(
+        normalizedStatus,
+        String(scanner.provider || ""),
+        String(scanner.provider || "").slice(0, 100),
+        String(scanner.model || ""),
+        String(scanner.model || "").slice(0, 200),
+        String(scanner.promptVersion || ""),
+        String(scanner.promptVersion || "").slice(0, 100),
+        JSON.stringify({
+          current: workItem.analysisCandidateIds.length,
+          total: Math.max(1, workItem.analysisCandidateIds.length),
+          percent: 100,
+          operation: "analysis",
+          analysisCandidateIds: workItem.analysisCandidateIds,
+          completedResults: results.length,
+          updatedAt: timestamp
+        }),
+        timestamp,
+        timestamp,
+        Number(scanId)
+      );
+    return this.getQuestionScan(scanId);
   }
 
   completeQuestionScanTask(
@@ -5451,6 +5786,11 @@ export class LearningRepository {
             ? "discovered"
             : "partially_analyzed";
     const storedProgress = parseJsonObject(row.progress_json);
+    const {
+      operation: _storedOperation,
+      analysisCandidateIds: _analysisCandidateIds,
+      ...publicProgress
+    } = storedProgress;
     const progressTotal = Math.max(1, Number(storedProgress.total) || 1);
     const progressCurrent = Math.max(
       0,
@@ -5502,7 +5842,7 @@ export class LearningRepository {
         blocks: parseJson(row.ocr_blocks_json)
       },
       progress: {
-        ...storedProgress,
+        ...publicProgress,
         current: progressCurrent,
         total: progressTotal,
         percent: progressPercent

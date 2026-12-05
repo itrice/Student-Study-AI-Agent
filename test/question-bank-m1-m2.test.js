@@ -1674,28 +1674,33 @@ test("HTTP 多题扫描先定位，勾选后逐题分析", async () => {
           body: JSON.stringify({ candidateIds: [task.candidates[0].id] })
         }
       );
-      assert.equal(analyzeResponse.status, 200);
-      const analyzed = await analyzeResponse.json();
-      assert.equal(analyzed.analyzedCount, 1);
-      assert.equal(analyzed.failedCount, 0);
-      assert.equal(analyzed.scan.candidates[0].analysisStage, "analyzed");
-      assert.equal(analyzed.scan.candidates[0].parts.length, 1);
+      assert.equal(analyzeResponse.status, 202);
+      const queuedAnalysis = await analyzeResponse.json();
+      assert.equal(queuedAnalysis.scanId, task.id);
+      assert.equal(queuedAnalysis.status, "queued");
       assert.equal(
-        analyzed.scan.candidates[0].parts[0].suggestedAnswer,
+        queuedAnalysis.statusUrl,
+        `/api/questions/scans/${task.id}`
+      );
+      const analyzed = await waitForQuestionScan(baseUrl, task.id);
+      assert.equal(analyzed.candidates[0].analysisStage, "analyzed");
+      assert.equal(analyzed.candidates[0].parts.length, 1);
+      assert.equal(
+        analyzed.candidates[0].parts[0].suggestedAnswer,
         "42"
       );
       assert.equal(
-        analyzed.scan.candidates[1].analysisStage,
+        analyzed.candidates[1].analysisStage,
         "discovered"
       );
-      assert.equal(analyzed.scan.canImport, false);
+      assert.equal(analyzed.canImport, false);
       const confirmResponse = await fetch(
-        `${baseUrl}/api/questions/scans/${task.id}/candidates/${analyzed.scan.candidates[0].id}/confirm`,
+        `${baseUrl}/api/questions/scans/${task.id}/candidates/${analyzed.candidates[0].id}/confirm`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            expectedVersion: analyzed.scan.candidates[0].version
+            expectedVersion: analyzed.candidates[0].version
           })
         }
       );

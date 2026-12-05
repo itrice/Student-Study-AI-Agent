@@ -5565,7 +5565,7 @@ Object.assign(paths, {
       tags: ["题库"],
       summary: "逐题分析已勾选的多题边界",
       description:
-        "仅用于 multi 扫描。对每个已勾选候选，按题目区域裁图并复用 single 模式的 OCR+LLM 流程分析小问、学生答案和标准答案。未勾选题不处理；逐题失败不影响其他题。",
+        "仅用于 multi 扫描。提交后立即创建后台逐题分析任务并返回 202；通过扫描详情接口轮询 status、stage、progress 和每个候选的 analysisStatus。后台按题目区域裁图并复用 single 模式的 OCR+LLM 流程分析小问、学生答案和标准答案。未勾选题不处理；逐题失败不影响其他题。",
       operationId: "analyzeQuestionScan",
       parameters: [
         {
@@ -5578,19 +5578,25 @@ Object.assign(paths, {
       ],
       requestBody: requestBody(ref("AnalyzeQuestionScanInput")),
       responses: {
-        200: jsonResponse(
-          "逐题分析结果",
+        202: jsonResponse(
+          "逐题分析任务已创建",
           {
             type: "object",
-            required: ["scan", "analyzedCount", "failedCount", "results"],
+            required: ["scanId", "status", "statusUrl"],
             properties: {
-              scan: ref("QuestionScan"),
-              analyzedCount: { type: "integer", minimum: 0 },
-              failedCount: { type: "integer", minimum: 0 },
-              results: {
-                type: "array",
-                items: { type: "object", additionalProperties: true }
-              }
+              scanId: { type: "integer", minimum: 1 },
+              status: {
+                type: "string",
+                enum: [
+                  "queued",
+                  "processing",
+                  "ready",
+                  "partial",
+                  "cancelled",
+                  "expired"
+                ]
+              },
+              statusUrl: { type: "string" }
             },
             additionalProperties: false
           }

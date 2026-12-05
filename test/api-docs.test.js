@@ -435,6 +435,11 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
     document.paths["/api/questions/scans"].post.responses[202] !== undefined,
     true
   );
+  assert.equal(
+    document.paths["/api/questions/scans/{id}/analyze"].post.responses[202] !==
+      undefined,
+    true
+  );
   assert.equal(document.servers[0].url, "https://example.test");
   assert.deepEqual(
     TAGS.map((tag) => tag.name),

@@ -1,4 +1,7 @@
-import { processQuestionScan } from "./scan-service.js";
+import {
+  processQuestionAnalysis,
+  processQuestionScan
+} from "./scan-service.js";
 
 export class QuestionScanWorker {
   constructor({
@@ -32,15 +35,20 @@ export class QuestionScanWorker {
     const promise = new Promise((resolve) => {
       setImmediate(resolve);
     })
-      .then(() =>
-        processQuestionScan({
+      .then(() => {
+        const workItem = this.repository.getQuestionScanWorkItem(id);
+        const process =
+          workItem?.operation === "analysis"
+            ? processQuestionAnalysis
+            : processQuestionScan;
+        return process({
           repository: this.repository,
           attachmentStore: this.attachmentStore,
           scanner: this.scanner,
           scanId: id,
           signal: controller.signal
-        })
-      )
+        });
+      })
       .catch((error) => {
         this.logger.warn?.("[question-scan] 后台任务异常", {
           scanId: id,

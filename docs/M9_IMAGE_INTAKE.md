@@ -325,8 +325,13 @@ Content-Type: application/json
 {"candidateIds":[31,33]}
 ```
 
-接口只分析已勾选的 `discovered` 候选，逐题返回成功或失败。成功的候选变为
-`analysisStage=analyzed`；失败项保留原题目区域、错误信息和重新分析能力。
+接口只创建分析任务，立即返回 `202` 和
+`{ scanId, status:"queued", statusUrl }`。后台只分析已勾选的 `discovered`
+候选；前端继续轮询 `GET /api/questions/scans/{id}`，从 `status`、`stage`、
+`progress` 和各候选的 `analysisStatus` 获知进度。成功的候选变为
+`analysisStage=analyzed`；失败项保留原题目区域、错误信息和重新分析能力，
+任务最终为 `ready` 或 `partial`。重复提交同一批候选会复用正在执行的任务。
+分析中可通过现有 cancel 接口取消，进程重启后未完成任务会恢复执行。
 
 导入：
 
