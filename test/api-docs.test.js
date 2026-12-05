@@ -76,10 +76,17 @@ const DOCUMENTED_PATHS = [
   "/api/question-tags",
   "/api/questions/scans",
   "/api/questions/scans/{id}",
+  "/api/questions/scans/{id}/cancel",
   "/api/questions/scans/{id}/selection",
   "/api/questions/scans/{id}/analyze",
   "/api/questions/scans/{id}/import",
   "/api/questions/scans/{id}/candidates/{candidateId}",
+  "/api/questions/scans/{id}/candidates",
+  "/api/questions/scans/{id}/candidates/{candidateId}/confirm",
+  "/api/questions/scans/{id}/candidates/{candidateId}/exclude",
+  "/api/questions/scans/{id}/candidates/{candidateId}/restore",
+  "/api/questions/scans/{id}/candidates/{candidateId}/split",
+  "/api/questions/scans/{id}/candidates/{candidateId}/merge",
   "/api/questions/scans/{id}/candidates/{candidateId}/image"
 ];
 
@@ -121,9 +128,20 @@ function collectServerRoutePaths(source) {
   for (const match of source.matchAll(
     /url\.pathname\.match\(\s*\/\^([^\n]+?)\$\/?\s*\)/g
   )) {
-    const converted = match[1]
+    const unescaped = match[1]
       .replace(/\\\//g, "/")
-      .replace(/\((?:\?:)?[^)]*\)/g, "{param}");
+      .replace(/\$/g, "");
+    const alternatives = /\(([a-z]+(?:\|[a-z]+)+)\)/.exec(unescaped);
+    if (alternatives) {
+      const base = unescaped
+        .replace(alternatives[0], "{ACTION}")
+        .replace(/\((?:\?:)?[^)]*\)/g, "{param}");
+      for (const action of alternatives[1].split("|")) {
+        routes.add(normalizeRoutePath(base.replace("{ACTION}", action)));
+      }
+      continue;
+    }
+    const converted = unescaped.replace(/\((?:\?:)?[^)]*\)/g, "{param}");
     routes.add(normalizeRoutePath(converted));
   }
   return routes;
@@ -160,7 +178,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 88);
+      assert.equal(operations.length, 95);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -391,7 +409,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   assert.match(document.info.description, /Idempotency-Key/);
   assert.match(document.info.description, /未内置账号体系|无内置鉴权|鉴权/);
   assert.match(document.info.description, /尾斜杠/);
-  assert.equal(document.info.version, "0.24.0");
+  assert.equal(document.info.version, "0.25.0");
   assert.deepEqual(
     document.components.schemas.QuestionScanCandidate.properties.parts.items.$ref,
     "#/components/schemas/QuestionScanPart"
@@ -406,6 +424,16 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   assert.deepEqual(
     document.components.schemas.CreateQuestionScanInput.required,
     ["subject", "attachmentIds"]
+  );
+  assert.equal(
+    document.paths["/api/questions/scans"].post.parameters.find(
+      (parameter) => parameter.name === "Idempotency-Key"
+    ).required,
+    true
+  );
+  assert.equal(
+    document.paths["/api/questions/scans"].post.responses[202] !== undefined,
+    true
   );
   assert.equal(document.servers[0].url, "https://example.test");
   assert.deepEqual(
@@ -430,7 +458,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    88
+    95
   );
 });
 

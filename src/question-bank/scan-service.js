@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { randomUUID } from "node:crypto";
 import { LearningValidationError } from "../domain/errors.js";
 import { readAttachmentContent } from "../attachment-crop.js";
 import {
@@ -27,17 +28,241 @@ function failedScan(
   });
 }
 
+function scanProgressPercent(stage, current, total) {
+  const ratio =
+    Number(total) > 0
+      ? Math.max(0, Math.min(1, Number(current) / Number(total)))
+      : 0;
+  const ranges = {
+    queued: [0, 0],
+    ocr: [5, 30],
+    grouping: [30, 40],
+    question_analysis: [40, 70],
+    evidence_validation: [70, 80],
+    content_validation: [80, 95],
+    complete: [100, 100]
+  };
+  const [start, end] = ranges[stage] || ranges.queued;
+  return Math.round(start + (end - start) * ratio);
+}
+
+function questionScanCancelledError() {
+  const error = new LearningValidationError(
+    "SCAN_CANCELLED",
+    "扫描任务已取消"
+  );
+  error.status = 409;
+  return error;
+}
+
+export async function enqueueQuestionScan({
+  repository,
+  subject: subjectValue,
+  attachmentIds,
+  scanMode = "single",
+  idempotencyKey,
+  requestFingerprint
+}) {
+  const subject = assertQuestionScanSupported(subjectValue);
+  const ids = (Array.isArray(attachmentIds) ? attachmentIds : []).map(Number);
+  if (ids.length !== 1) {
+    throw analysisError(
+      "SCAN_SINGLE_IMAGE_ONLY",
+      "首期只支持单页单图，多图请分别扫描"
+    );
+  }
+  if (!idempotencyKey) {
+    throw analysisError(
+      "IDEMPOTENCY_KEY_REQUIRED",
+      "创建扫描任务必须提供 Idempotency-Key"
+    );
+  }
+  const existing = repository.findQuestionScanByIdempotencyKey(
+    String(idempotencyKey)
+  );
+  if (existing) {
+    if (
+      existing.requestFingerprint &&
+      existing.requestFingerprint !== String(requestFingerprint || "")
+    ) {
+      throw analysisError(
+        "IDEMPOTENCY_KEY_CONFLICT",
+        "该 Idempotency-Key 已用于其他扫描请求",
+        409
+      );
+    }
+    return { scan: existing.scan, replayed: true };
+  }
+  const active = repository.findActiveQuestionScanForAttachment(ids[0]);
+  if (active) {
+    throw analysisError(
+      "SCAN_ALREADY_PROCESSING",
+      "这张图片已有扫描任务正在处理",
+      409
+    );
+  }
+  try {
+    const scan = repository.createQuestionScanTask({
+      subject,
+      attachmentIds: ids,
+      scanMode,
+      status: "queued",
+      stage: "queued",
+      idempotencyKey: String(idempotencyKey),
+      requestFingerprint: String(requestFingerprint || "")
+    });
+    return { scan, replayed: false };
+  } catch (error) {
+    const raced = repository.findQuestionScanByIdempotencyKey(
+      String(idempotencyKey)
+    );
+    if (raced) {
+      if (
+        raced.requestFingerprint &&
+        raced.requestFingerprint !== String(requestFingerprint || "")
+      ) {
+        throw analysisError(
+          "IDEMPOTENCY_KEY_CONFLICT",
+          "该 Idempotency-Key 已用于其他扫描请求",
+          409
+        );
+      }
+      return { scan: raced.scan, replayed: true };
+    }
+    throw error;
+  }
+}
+
+export async function processQuestionScan({
+  repository,
+  attachmentStore,
+  scanner,
+  scanId,
+  signal = null,
+  onProgress = null
+}) {
+  const claimed = repository.claimQuestionScanTask(scanId);
+  if (!claimed) return repository.getQuestionScan(scanId);
+
+  const report = async (stage, current = 0, total = 1) => {
+    if (signal?.aborted) throw questionScanCancelledError();
+    const updated = repository.updateQuestionScanTaskProgress(scanId, {
+      stage,
+      current,
+      total,
+      percent: scanProgressPercent(stage, current, total)
+    });
+    if (!updated) throw questionScanCancelledError();
+    if (onProgress) await onProgress({ stage, current, total });
+  };
+
+  try {
+    if (!scanner?.isConfigured()) {
+      throw analysisError(
+        "SCAN_NOT_CONFIGURED",
+        "当前没有配置内部 OCR，请改用手动录入或在配置后重试",
+        503
+      );
+    }
+    const images = [];
+    for (const image of claimed.images) {
+      const attachment = repository.getAttachment(image.attachmentId, {
+        includeStorageKey: true
+      });
+      if (!attachment) {
+        throw analysisError(
+          "ATTACHMENT_NOT_FOUND",
+          "扫描图片不存在或已被清理",
+          404
+        );
+      }
+      const content = readAttachmentContent(attachment, attachmentStore);
+      images.push({
+        mimeType: content.mimeType,
+        buffer: content.buffer
+      });
+    }
+    await report("ocr", 0, Math.max(1, images.length));
+    const result = await scanner.scan({
+      images,
+      mode: claimed.scanMode,
+      subject: claimed.subject,
+      studentGrade: repository.getStudent()?.grade || "",
+      signal,
+      onProgress: async ({ stage, current, total }) => {
+        await report(stage, current, total);
+      }
+    });
+    if (signal?.aborted) throw questionScanCancelledError();
+    await report("grouping", 1, 1);
+    const candidates = (result.candidates || []).map((candidate) => ({
+      ...candidate,
+      analysisRawJson: result.rawOutput || "",
+      analysisVersion: result.promptVersion || "",
+      promptVersion: result.promptVersion || "",
+      ocrRunId: result.ocr?.runId || "",
+      pageNo: Number(candidate.pageNo) || 1
+    }));
+    const total = Math.max(1, candidates.length);
+    await report("question_analysis", candidates.length, total);
+    await report("evidence_validation", candidates.length, total);
+    await report("content_validation", candidates.length, total);
+    const partial = candidates.some(
+      (candidate) =>
+        candidate.status === "failed" ||
+        candidate.analysisStatus === "failed"
+    );
+    return repository.completeQuestionScanTask(scanId, {
+      candidates,
+      scanner: {
+        provider: result.provider,
+        model: result.model,
+        promptVersion: result.promptVersion
+      },
+      ocr: {
+        ...(result.ocr || {}),
+        runId: result.ocr?.runId || randomUUID()
+      },
+      status: partial ? "partial" : "ready"
+    });
+  } catch (error) {
+    const latest = repository.getQuestionScan(scanId);
+    if (
+      latest?.status === "cancelled" ||
+      error?.code === "SCAN_CANCELLED"
+    ) {
+      return latest;
+    }
+    console.warn("[question-scan] 异步识别失败", {
+      scanId: Number(scanId),
+      code: error?.code || "UNKNOWN",
+      provider: scanner?.provider || "",
+      model: scanner?.model || ""
+    });
+    return repository.failQuestionScanTask(scanId, {
+      code: error?.code || "SCAN_FAILED",
+      message: error?.message || "OCR 识别失败，可重拍或改用手动录入。"
+    });
+  }
+}
+
 export async function createQuestionScan({
   repository,
   attachmentStore,
   scanner,
-  subject: subjectValue = "math",
+  subject: subjectValue,
   attachmentIds,
   scanMode = "single"
 }) {
   const subject = assertQuestionScanSupported(subjectValue);
   const normalizedScanMode = scanMode === "multi" ? "multi" : "single";
   const ids = Array.isArray(attachmentIds) ? attachmentIds : [];
+  if (ids.length !== 1) {
+    throw analysisError(
+      "SCAN_SINGLE_IMAGE_ONLY",
+      "首期只支持单页单图，多图请分别扫描"
+    );
+  }
   if (!scanner?.isConfigured()) {
     return failedScan(
       repository,
@@ -81,13 +306,27 @@ export async function createQuestionScan({
   try {
     const result = await scanner.scan({
       images,
-      mode: normalizedScanMode
+      mode: normalizedScanMode,
+      subject,
+      studentGrade: repository.getStudent()?.grade || ""
     });
+    result.ocr = {
+      ...(result.ocr || {}),
+      runId: result.ocr?.runId || randomUUID()
+    };
+    const candidates = (result.candidates || []).map((candidate) => ({
+      ...candidate,
+      analysisRawJson: result.rawOutput || "",
+      analysisVersion: result.promptVersion || "",
+      promptVersion: result.promptVersion || "",
+      ocrRunId: result.ocr?.runId || "",
+      pageNo: Number(candidate.pageNo) || 1
+    }));
     return repository.createQuestionScanTask({
       subject,
       attachmentIds: ids,
       scanMode: normalizedScanMode,
-      candidates: result.candidates,
+      candidates,
       scanner: {
         provider: result.provider,
         model: result.model,
@@ -248,7 +487,7 @@ export async function analyzeQuestionScan({
   if (scan.status === "expired") {
     throw analysisError("SCAN_EXPIRED", "扫描任务已失效，请重新扫描", 409);
   }
-  if (scan.storedStatus !== "ready") {
+  if (!["ready", "partial"].includes(scan.storedStatus)) {
     throw analysisError(
       "SCAN_NOT_ANALYZABLE",
       "这次扫描没有可分析的候选题目",
@@ -308,6 +547,11 @@ export async function analyzeQuestionScan({
       });
       continue;
     }
+    repository.updateQuestionScanCandidate(scanId, candidate.id, {
+      analysisStatus: "running",
+      analysisStage: candidate.analysisStage,
+      reviewedBy: "system"
+    });
     try {
       const context = repository.getQuestionScanImageContext(
         scanId,
@@ -317,7 +561,9 @@ export async function analyzeQuestionScan({
       const cropped = await cropScanContext(attachmentStore, context);
       const result = await scanner.scan({
         images: [{ mimeType: "image/png", buffer: cropped }],
-        mode: "single"
+        mode: "single",
+        subject: scan.subject,
+        studentGrade: repository.getStudent()?.grade || ""
       });
       const analyzed = largestAnalyzedCandidate(result.candidates || []);
       if (!analyzed) {
@@ -343,7 +589,15 @@ export async function analyzeQuestionScan({
           context
         ),
         region: candidate.region,
-        recognitionError: ""
+        recognitionError: "",
+        analysisStatus: "succeeded",
+        analysisRawJson: result.rawOutput || "",
+        analysisVersion: result.promptVersion || "",
+        promptVersion: result.promptVersion || "",
+        ocrRunId: result.ocr?.runId || scan.ocr?.runId || randomUUID(),
+        pageNo: candidate.pageNo,
+        fieldEvidence: analyzed.fieldEvidence,
+        fieldOrigins: analyzed.fieldOrigins
       });
       results.push({
         candidateId: candidate.id,
@@ -351,7 +605,8 @@ export async function analyzeQuestionScan({
       });
     } catch (error) {
       repository.updateQuestionScanCandidate(scanId, candidate.id, {
-        recognitionError: error?.message || "逐题识别失败，可重新勾选后再试"
+        recognitionError: error?.message || "逐题识别失败，可重新勾选后再试",
+        analysisStatus: "failed"
       });
       results.push({
         candidateId: candidate.id,
@@ -434,12 +689,29 @@ function normalizeCachedOcrBoxes(ocr) {
       return {
         id: String(block.id),
         imageIndex: 0,
+        pageNo: Number(block.pageNo) || 1,
         order: Number(block.order) || index + 1,
         text: String(block.text).trim(),
         bbox,
-        confidence: Number.isFinite(Number(block.confidence))
-          ? Number(block.confidence)
-          : null,
+        confidence:
+          block.confidence === null || block.confidence === undefined
+            ? null
+            : Number.isFinite(Number(block.confidence))
+              ? Number(block.confidence)
+              : null,
+        writingType: ["printed", "handwritten", "mixed", "unknown"].includes(
+          block.writingType
+        )
+          ? block.writingType
+          : "unknown",
+        writingTypeConfidence:
+          block.writingTypeConfidence === null ||
+          block.writingTypeConfidence === undefined
+            ? null
+            : Number.isFinite(Number(block.writingTypeConfidence))
+              ? Number(block.writingTypeConfidence)
+              : null,
+        segments: Array.isArray(block.segments) ? block.segments.slice(0, 80) : [],
         region
       };
     })
@@ -449,6 +721,7 @@ function normalizeCachedOcrBoxes(ocr) {
     provider: String(ocr?.provider || "internal-ocr"),
     model: String(ocr?.model || ocr?.engine || "ocr"),
     version: String(ocr?.version || ""),
+    runId: String(ocr?.runId || ""),
     width,
     height,
     blocks
@@ -469,8 +742,10 @@ function cachedOcrForScanBox(
     selectedBlocks.some(
       (block) =>
         !block.text ||
-        !Number.isFinite(block.confidence) ||
-        block.confidence < lowConfidence
+        (
+          Number.isFinite(block.confidence) &&
+          block.confidence < lowConfidence
+        )
     )
   ) {
     return null;
@@ -532,6 +807,7 @@ function cachedOcrForScanBox(
     provider: cachedOcr.provider,
     model: cachedOcr.model,
     version: cachedOcr.version,
+    runId: cachedOcr.runId,
     width: cropWidth,
     height: cropHeight,
     processingTimeMs: null,
@@ -561,7 +837,7 @@ export async function confirmQuestionScanBoxes({
   repository,
   attachmentStore,
   scanner,
-  subject: subjectValue = "math",
+  subject: subjectValue,
   attachmentId,
   scanMode = "single",
   selections = [],
@@ -657,6 +933,8 @@ export async function confirmQuestionScanBoxes({
         source = "cache";
         analysis = await scanner.scan({
           mode: "single",
+          subject,
+          studentGrade: repository.getStudent()?.grade || "",
           ocrResults: [cachedResult]
         });
       } else {
@@ -666,6 +944,8 @@ export async function confirmQuestionScanBoxes({
         });
         analysis = await scanner.scan({
           mode: "single",
+          subject,
+          studentGrade: repository.getStudent()?.grade || "",
           images: [{ mimeType: "image/png", buffer: cropped }]
         });
       }
@@ -697,7 +977,14 @@ export async function confirmQuestionScanBoxes({
           sourceContext
         ),
         region: selection.region,
-        recognitionError: ""
+        recognitionError: "",
+        analysisRawJson: analysis.rawOutput || "",
+        analysisVersion: analysis.promptVersion || "",
+        promptVersion: analysis.promptVersion || "",
+        ocrRunId: analysis.ocr?.runId || randomUUID(),
+        pageNo: 1,
+        fieldEvidence: candidate.fieldEvidence,
+        fieldOrigins: candidate.fieldOrigins
       });
       results.push({
         groupId: selection.groupId,
@@ -742,6 +1029,8 @@ export async function confirmQuestionScanBoxes({
     ocr: {
       provider: cachedOcr.provider,
       model: cachedOcr.model,
+      version: cachedOcr.version,
+      runId: cachedOcr.runId,
       blocks: cachedOcr.blocks
     }
   });
@@ -760,8 +1049,9 @@ export async function importQuestionScan({
   attachmentStore,
   scanId,
   candidateIds,
-  confirmIncomplete = false,
-  tags = []
+  expectedVersions = {},
+  tags = [],
+  idempotencyKey = null
 }) {
   const scan = repository.getQuestionScan(scanId);
   if (!scan) {
@@ -771,7 +1061,7 @@ export async function importQuestionScan({
     throw scanImportError("SCAN_EXPIRED", "扫描任务已失效，请重新扫描", 409);
   }
   assertQuestionScanSupported(scan.subject);
-  if (scan.storedStatus !== "ready") {
+  if (!["ready", "partial"].includes(scan.storedStatus)) {
     throw scanImportError(
       "SCAN_NOT_IMPORTABLE",
       "这次扫描没有可导入的候选题目",
@@ -788,53 +1078,51 @@ export async function importQuestionScan({
   if (!ids.length) {
     throw scanImportError("SCAN_SELECTION_REQUIRED", "请先选择要导入的题目");
   }
-  const preparedTags = normalizeQuestionTags(tags, {
-    maxTags: MAX_SCAN_IMPORT_TAGS
-  });
-  const selected = scan.candidates.filter((candidate) =>
-    ids.includes(candidate.id)
+  let preparedTags;
+  try {
+    preparedTags = normalizeQuestionTags(tags, {
+      maxTags: MAX_SCAN_IMPORT_TAGS
+    });
+  } catch (error) {
+    throw scanImportError(
+      "TAGS_INVALID",
+      error?.message || "标签格式无效"
+    );
+  }
+  const candidateById = new Map(
+    scan.candidates.map((candidate) => [candidate.id, candidate])
   );
-  if (selected.length !== ids.length) {
+  const selected = ids.map((id) => candidateById.get(id));
+  if (selected.some((candidate) => !candidate)) {
     throw scanImportError(
       "SCAN_CANDIDATE_NOT_FOUND",
       "部分候选题不属于这次扫描"
     );
   }
-  if (
-    selected.some(
-      (candidate) => !candidate.selected && !candidate.importedQuestionId
-    )
-  ) {
-    throw scanImportError(
-      "SCAN_CANDIDATE_NOT_SELECTED",
-      "只能导入当前已选择的候选题"
-    );
-  }
-  if (
-    selected.some(
-      (candidate) =>
-        !candidate.importedQuestionId &&
-        candidate.analysisStage !== "analyzed"
-    )
-  ) {
-    throw scanImportError(
-      "SCAN_ANALYSIS_REQUIRED",
-      "所选题目需要先完成逐题分析，再导入题库",
-      409
-    );
-  }
-  if (
-    selected.some(
-      (candidate) =>
-        !candidate.importedQuestionId &&
-        candidate.completenessStatus !== "complete"
-    ) &&
-    confirmIncomplete !== true
-  ) {
-    throw scanImportError(
-      "SCAN_INCOMPLETE_CONFIRMATION_REQUIRED",
-      "所选题目可能不完整，请确认后继续"
-    );
+  const versionMap =
+    expectedVersions &&
+    typeof expectedVersions === "object" &&
+    !Array.isArray(expectedVersions)
+      ? expectedVersions
+      : {};
+  let batch = null;
+  if (idempotencyKey) {
+    batch = repository.beginQuestionScanImportBatch({
+      scanId,
+      idempotencyKey,
+      request: {
+        candidateIds: ids,
+        expectedVersions: versionMap,
+        tags
+      }
+    });
+    if (batch.status === "completed") {
+      return {
+        ...batch.response,
+        scan: repository.getQuestionScan(scanId),
+        replayed: true
+      };
+    }
   }
 
   const results = [];
@@ -854,10 +1142,59 @@ export async function importQuestionScan({
       });
       continue;
     }
+    const expectedVersion =
+      versionMap[String(candidate.id)] ?? candidate.version;
+    if (Number(expectedVersion) !== Number(candidate.version)) {
+      results.push({
+        candidateId: candidate.id,
+        status: "failed",
+        errorCode: "CANDIDATE_VERSION_CONFLICT",
+        error: "候选题版本已变化，请刷新后重试",
+        tags: []
+      });
+      continue;
+    }
+    if (candidate.analysisStatus !== "succeeded") {
+      results.push({
+        candidateId: candidate.id,
+        status: "failed",
+        errorCode: "CANDIDATE_ANALYSIS_REQUIRED",
+        error: "候选题尚未完成分析",
+        tags: []
+      });
+      continue;
+    }
+    if (candidate.reviewStatus !== "confirmed") {
+      results.push({
+        candidateId: candidate.id,
+        status: "failed",
+        errorCode: "CANDIDATE_NOT_CONFIRMED",
+        error: "候选题尚未确认，不能导入题库",
+        tags: []
+      });
+      continue;
+    }
+    if (candidate.unresolvedBlockerCount > 0 || !candidate.canImport) {
+      results.push({
+        candidateId: candidate.id,
+        status: "failed",
+        errorCode:
+          candidate.unresolvedBlockerCount > 0
+            ? "CANDIDATE_HAS_BLOCKERS"
+            : "CANDIDATE_NOT_IMPORTABLE",
+        error:
+          candidate.unresolvedBlockerCount > 0
+            ? "候选题还有未解决的阻塞问题"
+            : "候选题内容不满足导入条件",
+        tags: []
+      });
+      continue;
+    }
     if (!String(candidate.text || "").trim()) {
       results.push({
         candidateId: candidate.id,
         status: "failed",
+        errorCode: "CANDIDATE_CONTENT_REQUIRED",
         error: "题干为空",
         tags: []
       });
@@ -917,25 +1254,19 @@ export async function importQuestionScan({
           knowledgePoint: "",
           errorType: candidate.suspectedWrong ? "扫描识别待确认" : "",
           attachmentIds: [attachment.id],
+          sourceRegion: context.region,
           parts
         },
         questionType: candidate.questionType,
-        completenessStatus:
-          candidate.completenessStatus === "complete"
-            ? "confirmed"
-            : candidate.completenessStatus,
-        answerPending:
-          candidate.answerPending ||
-          candidate.pendingReasons.length > 0 ||
-          candidate.parts?.some(
-            (part) =>
-              part.pendingReasons.length > 0 ||
-              part.answerSource !== "user_confirmed" ||
-              !part.suggestedAnswer
-          ),
+        completenessStatus: "confirmed",
+        answerPending: false,
         suspectedWrong: candidate.suspectedWrong,
         options: candidate.options,
-        normalizedTags: preparedTags
+        normalizedTags: preparedTags,
+        expectedVersion,
+        importBatchId: batch?.id || null,
+        sourceAttachmentId: context.attachmentId,
+        pageNo: context.pageNo || candidate.pageNo || 1
       });
       if (imported.alreadyImported) {
         const removed = repository.deleteUnboundAttachment(attachment.id);
@@ -974,13 +1305,14 @@ export async function importQuestionScan({
       results.push({
         candidateId: candidate.id,
         status: "failed",
+        errorCode: error?.code || "IMPORT_FAILED",
         error: error.message || "导入失败",
         tags: []
       });
     }
   }
   const updated = repository.getQuestionScan(scanId);
-  return {
+  const response = {
     scan: updated,
     successCount: results.filter(
       (item) => item.status === "imported" || item.status === "already_imported"
@@ -988,4 +1320,18 @@ export async function importQuestionScan({
     failedCount: results.filter((item) => item.status === "failed").length,
     results
   };
+  if (batch) {
+    repository.completeQuestionScanImportBatch({
+      batchId: batch.id,
+      response,
+      items: results,
+      status: "completed"
+    });
+    return {
+      ...response,
+      batchId: batch.id,
+      replayed: false
+    };
+  }
+  return response;
 }

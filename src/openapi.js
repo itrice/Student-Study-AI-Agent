@@ -1600,10 +1600,48 @@ const questionSchema = {
     contentUnits: { type: "array", items: { type: "object", additionalProperties: true } },
     options: { type: "array", items: { type: "object", additionalProperties: true } },
     sources: { type: "array", items: { type: "object", additionalProperties: true } },
+    sourceRegions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          attachmentId: { type: "integer", minimum: 1 },
+          pageNo: { type: "integer", minimum: 1 },
+          region: ref("QuestionScanRegion"),
+          candidateId: anyOfNullable({ type: "integer", minimum: 1 })
+        },
+        additionalProperties: true
+      }
+    },
     imageDerivations: { type: "array", items: { type: "object", additionalProperties: true } }
   },
   additionalProperties: true,
   description: "题库兼容视图。题目文字、附件、作答历史等旧字段保持原语义。"
+};
+
+const candidateFailureSchema = {
+  type: "object",
+  required: [
+    "code",
+    "severity",
+    "retryable",
+    "target",
+    "resolution",
+    "message",
+    "resolvedBy",
+    "resolvedAt"
+  ],
+  properties: {
+    code: { type: "string" },
+    severity: { type: "string", enum: ["blocker", "warning"] },
+    retryable: { type: "boolean" },
+    target: { type: "object", additionalProperties: true },
+    resolution: { type: "string" },
+    message: { type: "string" },
+    resolvedBy: anyOfNullable({ type: "string" }),
+    resolvedAt: anyOfNullable({ type: "string", format: "date-time" })
+  },
+  additionalProperties: true
 };
 
 const questionScanPartSchema = {
@@ -1639,6 +1677,18 @@ const questionScanPartSchema = {
       type: "string",
       enum: ["system_suggested", "user_confirmed"],
       description: "OCR 模型生成时标记为 system_suggested；用户修改后标记为 user_confirmed"
+    },
+    origin: {
+      type: "string",
+      enum: ["printed", "handwritten", "model", "user"]
+    },
+    suggestedAnswerOrigin: {
+      type: "string",
+      enum: ["model", "user"]
+    },
+    answerReviewStatus: {
+      type: "string",
+      enum: ["pending", "confirmed"]
     }
   },
   additionalProperties: false
@@ -1691,7 +1741,16 @@ const questionScanCandidateSchema = {
     "confidence",
     "region",
     "imageUrl",
-    "importedQuestionId"
+    "importedQuestionId",
+    "analysisStatus",
+    "reviewStatus",
+    "version",
+    "pageNo",
+    "failures",
+    "unresolvedBlockerCount",
+    "warningCount",
+    "canConfirm",
+    "canImport"
   ],
   properties: {
     id: { type: "integer", minimum: 1 },
@@ -1788,6 +1847,29 @@ const questionScanCandidateSchema = {
       description: "候选区域裁剪图地址，返回 PNG 二进制。"
     },
     importedQuestionId: anyOfNullable({ type: "integer", minimum: 1 }),
+    analysisStatus: {
+      type: "string",
+      enum: ["pending", "running", "succeeded", "failed"]
+    },
+    reviewStatus: {
+      type: "string",
+      enum: ["pending", "confirmed", "excluded"]
+    },
+    version: { type: "integer", minimum: 1 },
+    pageNo: { type: "integer", minimum: 1 },
+    reviewedBy: anyOfNullable({ type: "string" }),
+    reviewedAt: anyOfNullable({ type: "string", format: "date-time" }),
+    importedAt: anyOfNullable({ type: "string", format: "date-time" }),
+    importBatchId: anyOfNullable({ type: "integer", minimum: 1 }),
+    hasAnalysisRaw: { type: "boolean" },
+    analysisVersion: { type: "string" },
+    promptVersion: { type: "string" },
+    ocrRunId: { type: "string" },
+    failures: { type: "array", items: ref("CandidateFailure") },
+    unresolvedBlockerCount: { type: "integer", minimum: 0 },
+    warningCount: { type: "integer", minimum: 0 },
+    canConfirm: { type: "boolean" },
+    canImport: { type: "boolean" },
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" }
   },
@@ -1800,6 +1882,7 @@ const questionScanSchema = {
     "id",
     "subject",
     "status",
+    "stage",
     "scanMode",
     "analysisStage",
     "candidateCount",
@@ -1807,6 +1890,11 @@ const questionScanSchema = {
     "analyzedCount",
     "selectedDiscoveredCount",
     "incompleteSelectedCount",
+    "confirmedCount",
+    "importableCount",
+    "blockedCount",
+    "progress",
+    "error",
     "images",
     "candidates",
     "canAnalyze",
@@ -1821,11 +1909,41 @@ const questionScanSchema = {
     subject: questionSubjectSchema,
     status: {
       type: "string",
-      enum: ["ready", "failed", "expired"],
-      description: "任务有效 24 小时；过期后只读。"
+      enum: [
+        "queued",
+        "processing",
+        "ready",
+        "partial",
+        "failed",
+        "cancelled",
+        "expired"
+      ],
+      description:
+        "queued/processing 为处理中；ready/partial/failed/cancelled/expired 为终态。"
     },
     storedStatus: { type: "string" },
     expired: { type: "boolean" },
+    stage: {
+      type: "string",
+      enum: [
+        "queued",
+        "ocr",
+        "grouping",
+        "question_analysis",
+        "evidence_validation",
+        "content_validation",
+        "complete"
+      ]
+    },
+    error: anyOfNullable({
+      type: "object",
+      required: ["code", "message"],
+      properties: {
+        code: { type: "string" },
+        message: { type: "string" }
+      },
+      additionalProperties: false
+    }),
     scanMode: {
       type: "string",
       enum: ["single", "multi"]
@@ -1840,6 +1958,19 @@ const questionScanSchema = {
     analyzedCount: { type: "integer", minimum: 0 },
     selectedDiscoveredCount: { type: "integer", minimum: 0 },
     incompleteSelectedCount: { type: "integer", minimum: 0 },
+    confirmedCount: { type: "integer", minimum: 0 },
+    importableCount: { type: "integer", minimum: 0 },
+    blockedCount: { type: "integer", minimum: 0 },
+    progress: {
+      type: "object",
+      required: ["current", "total", "percent"],
+      properties: {
+        current: { type: "integer", minimum: 0 },
+        total: { type: "integer", minimum: 1 },
+        percent: { type: "integer", minimum: 0, maximum: 100 }
+      },
+      additionalProperties: true
+    },
     scanner: {
       type: "object",
       properties: {
@@ -1855,6 +1986,7 @@ const questionScanSchema = {
         provider: { type: "string" },
         model: { type: "string" },
         version: { type: "string" },
+        runId: { type: "string" },
         blocks: {
           type: "array",
           items: { type: "object", additionalProperties: true }
@@ -1958,16 +2090,16 @@ const createQuestionScanInputSchema = {
     attachmentIds: {
       type: "array",
       minItems: 1,
-      maxItems: 3,
+      maxItems: 1,
       items: { type: "integer", minimum: 1 },
-      description: "已通过 POST /api/attachments 上传的图片编号。"
+      description: "首期只支持一张已上传的页面图片。"
     },
     scanMode: {
       type: "string",
       enum: ["single", "multi"],
       default: "single",
       description:
-        "single 直接使用现有单题 OCR+LLM；multi 先只识别题目边界，勾选后再逐题分析。"
+        "single 在后台完成单题 OCR+LLM；multi 在后台先识别题目边界，勾选后再逐题分析。"
     }
   },
   additionalProperties: false
@@ -2013,8 +2145,9 @@ const questionScanSelectionInputSchema = {
 
 const updateQuestionScanCandidateInputSchema = {
   type: "object",
-  minProperties: 1,
+  required: ["expectedVersion"],
   properties: {
+    expectedVersion: { type: "integer", minimum: 1 },
     text: { type: "string", maxLength: 5000 },
     questionType: {
       type: "string",
@@ -2038,21 +2171,27 @@ const updateQuestionScanCandidateInputSchema = {
       maxItems: 20,
       items: ref("QuestionScanPartInput")
     },
-    answerPending: { type: "boolean" },
-    pendingReasons: {
+    options: {
       type: "array",
       maxItems: 20,
-      items: { type: "string", maxLength: 100 }
+      items: {
+        type: "object",
+        required: ["label", "text"],
+        properties: {
+          label: { type: "string", maxLength: 20 },
+          text: { type: "string", maxLength: 2000 }
+        },
+        additionalProperties: false
+      }
     },
     region: ref("QuestionScanRegion"),
-    excluded: { type: "boolean" }
   },
   additionalProperties: false
 };
 
 const importQuestionScanInputSchema = {
   type: "object",
-  required: ["candidateIds"],
+  required: ["candidateIds", "expectedVersions"],
   properties: {
     candidateIds: {
       type: "array",
@@ -2060,7 +2199,11 @@ const importQuestionScanInputSchema = {
       maxItems: 20,
       items: { type: "integer", minimum: 1 }
     },
-    confirmIncomplete: { type: "boolean", default: false },
+    expectedVersions: {
+      type: "object",
+      additionalProperties: { type: "integer", minimum: 1 },
+      description: "候选编号到当前 version 的映射。"
+    },
     tags: {
       type: "array",
       maxItems: 5,
@@ -2086,9 +2229,89 @@ const analyzeQuestionScanInputSchema = {
   additionalProperties: false
 };
 
+const candidateExpectedVersionInputSchema = {
+  type: "object",
+  required: ["expectedVersion"],
+  properties: {
+    expectedVersion: { type: "integer", minimum: 1 }
+  },
+  additionalProperties: false
+};
+
+const splitQuestionScanCandidateInputSchema = {
+  type: "object",
+  required: ["expectedVersion", "regions"],
+  properties: {
+    expectedVersion: { type: "integer", minimum: 1 },
+    regions: {
+      type: "array",
+      minItems: 2,
+      maxItems: 20,
+      items: {
+        type: "object",
+        required: ["region"],
+        properties: {
+          region: ref("QuestionScanRegion"),
+          questionNo: { type: "integer", minimum: 1 },
+          sourceBlockIds: {
+            type: "array",
+            items: { type: "string" }
+          }
+        },
+        additionalProperties: false
+      }
+    }
+  },
+  additionalProperties: false
+};
+
+const mergeQuestionScanCandidateInputSchema = {
+  type: "object",
+  required: ["expectedVersion", "candidateIds"],
+  properties: {
+    expectedVersion: { type: "integer", minimum: 1 },
+    candidateIds: {
+      type: "array",
+      minItems: 1,
+      maxItems: 20,
+      items: { type: "integer", minimum: 1 }
+    }
+  },
+  additionalProperties: false
+};
+
+const createManualQuestionScanCandidateInputSchema = {
+  type: "object",
+  required: ["text"],
+  properties: {
+    text: { type: "string", minLength: 1, maxLength: 5000 },
+    questionType: { type: "string" },
+    questionNo: { type: "integer", minimum: 1 },
+    studentAnswer: { type: "string", maxLength: 2000 },
+    suggestedAnswer: { type: "string", maxLength: 2000 },
+    parts: {
+      type: "array",
+      maxItems: 20,
+      items: ref("QuestionScanPartInput")
+    },
+    region: ref("QuestionScanRegion")
+  },
+  additionalProperties: false
+};
+
 const questionScanOcrBlockSchema = {
   type: "object",
-  required: ["id", "text", "bbox", "confidence", "region"],
+  required: [
+    "id",
+    "text",
+    "bbox",
+    "confidence",
+    "writingType",
+    "writingTypeConfidence",
+    "segments",
+    "pageNo",
+    "region"
+  ],
   properties: {
     id: { type: "string" },
     order: { type: "integer", minimum: 1 },
@@ -2104,6 +2327,55 @@ const questionScanOcrBlockSchema = {
       minimum: 0,
       maximum: 1
     }),
+    writingType: {
+      type: "string",
+      enum: ["printed", "handwritten", "mixed", "unknown"]
+    },
+    writingTypeConfidence: anyOfNullable({
+      type: "number",
+      minimum: 0,
+      maximum: 1
+    }),
+    segments: {
+      type: "array",
+      items: {
+        type: "object",
+        required: [
+          "text",
+          "bbox",
+          "writingType",
+          "writingTypeConfidence",
+          "region"
+        ],
+        properties: {
+          id: { type: "string" },
+          text: { type: "string" },
+          bbox: {
+            type: "array",
+            minItems: 4,
+            maxItems: 4,
+            items: { type: "number" }
+          },
+          confidence: anyOfNullable({
+            type: "number",
+            minimum: 0,
+            maximum: 1
+          }),
+          writingType: {
+            type: "string",
+            enum: ["printed", "handwritten", "mixed", "unknown"]
+          },
+          writingTypeConfidence: anyOfNullable({
+            type: "number",
+            minimum: 0,
+            maximum: 1
+          }),
+          region: ref("QuestionScanRegion")
+        },
+        additionalProperties: false
+      }
+    },
+    pageNo: { type: "integer", minimum: 1 },
     region: ref("QuestionScanRegion")
   },
   additionalProperties: false
@@ -3025,6 +3297,7 @@ const components = {
     AttachmentCrop: attachmentCropSchema,
     Question: questionSchema,
     QuestionScanRegion: questionScanRegionSchema,
+    CandidateFailure: candidateFailureSchema,
     QuestionScanPart: questionScanPartSchema,
     QuestionScanPartInput: questionScanPartInputSchema,
     QuestionScanCandidate: questionScanCandidateSchema,
@@ -3058,6 +3331,11 @@ const components = {
     UpdateResult: updateResultSchema,
     ImportQuestionScanInput: importQuestionScanInputSchema,
     AnalyzeQuestionScanInput: analyzeQuestionScanInputSchema,
+    CandidateExpectedVersionInput: candidateExpectedVersionInputSchema,
+    SplitQuestionScanCandidateInput: splitQuestionScanCandidateInputSchema,
+    MergeQuestionScanCandidateInput: mergeQuestionScanCandidateInputSchema,
+    CreateManualQuestionScanCandidateInput:
+      createManualQuestionScanCandidateInputSchema,
     ConfirmQuestionScanBoxesInput: confirmQuestionScanBoxesInputSchema,
     ConfirmQuestionScanBoxesResult: confirmQuestionScanBoxesResultSchema,
     MasteryEvidence: masteryEvidenceSchema,
@@ -4901,14 +5179,49 @@ Object.assign(paths, {
   "/api/questions/scans": {
     post: {
       tags: ["题库"],
-      summary: "创建扫描候选任务",
+      summary: "异步创建扫描任务",
       description:
-        "subject 必填，本阶段 OCR 仅开放 math。接收 1～3 张已上传图片。默认 single 模式直接使用现有单题 OCR+LLM；multi 模式只识别题目边界与题号，不提前分析小问和答案。候选默认不选；任务有效 24 小时。OCR/LLM 失败时保留图片并降级或不创建正式题目。",
+        "subject 必填，本阶段 OCR 与分析仅开放 math。首期只接收一张图片。接口只创建并排队任务，立即返回 202；客户端轮询 statusUrl。相同 Idempotency-Key 重放返回同一任务，不同请求复用同键返回 409。",
       operationId: "createQuestionScan",
+      parameters: [
+        {
+          name: "Idempotency-Key",
+          in: "header",
+          required: true,
+          description: "扫描请求幂等键，最长 200 字符。",
+          schema: { type: "string", minLength: 1, maxLength: 200 }
+        }
+      ],
       requestBody: requestBody(ref("CreateQuestionScanInput")),
       responses: {
-        201: jsonResponse("扫描任务", ref("QuestionScan")),
-        400: errorResponse("缺少或非法 subject，或当前学科 OCR 尚未开放、图片无效")
+        202: jsonResponse(
+          "扫描任务已排队",
+          {
+            type: "object",
+            required: ["scanId", "status", "statusUrl"],
+            properties: {
+              scanId: { type: "integer", minimum: 1 },
+              status: {
+                type: "string",
+                enum: [
+                  "queued",
+                  "processing",
+                  "ready",
+                  "partial",
+                  "failed",
+                  "cancelled",
+                  "expired"
+                ]
+              },
+              statusUrl: { type: "string" }
+            },
+            additionalProperties: false
+          }
+        ),
+        400: errorResponse(
+          "缺少幂等键、subject 或图片无效，或当前学科 OCR 尚未开放"
+        ),
+        409: errorResponse("幂等键已用于不同请求，或图片已有扫描任务处理中")
       }
     }
   },
@@ -4931,6 +5244,29 @@ Object.assign(paths, {
       responses: {
         200: jsonResponse("扫描任务", ref("QuestionScan")),
         404: errorResponse("没有找到这次扫描任务")
+      }
+    }
+  },
+  "/api/questions/scans/{id}/cancel": {
+    post: {
+      tags: ["题库"],
+      summary: "取消扫描任务",
+      description:
+        "仅 queued/processing 任务可取消。取消后会中止后台 OCR/分析，不再写入后续候选；已经原子提交的结果保留。",
+      operationId: "cancelQuestionScan",
+      parameters: [
+        {
+          name: "id",
+          in: "path",
+          required: true,
+          description: "扫描任务编号",
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      responses: {
+        200: jsonResponse("已取消的扫描任务", ref("QuestionScan")),
+        404: errorResponse("没有找到这次扫描任务"),
+        409: errorResponse("扫描任务已结束，不能取消")
       }
     }
   },
@@ -4961,9 +5297,9 @@ Object.assign(paths, {
   "/api/questions/scans/{id}/candidates/{candidateId}": {
     patch: {
       tags: ["题库"],
-      summary: "修改候选文字、区域或排除状态",
+      summary: "修改候选内容",
       description:
-        "可修改候选题干、题型、学生答案、标准答案候选、相对框选区域，或排除/恢复候选。不能通过此接口创建正式题目。",
+        "必须带 expectedVersion。可修改候选题干、题型、选项、答案、小问和相对区域；关键字段修改后 reviewStatus 自动回到 pending。不能修改 reviewStatus 或失败项，也不能创建正式题目。",
       operationId: "updateQuestionScanCandidate",
       parameters: [
         {
@@ -4984,9 +5320,170 @@ Object.assign(paths, {
       requestBody: requestBody(ref("UpdateQuestionScanCandidateInput")),
       responses: {
         200: jsonResponse("更新后的扫描任务", ref("QuestionScan")),
-        400: errorResponse("文字、区域或排除参数无效"),
+        400: errorResponse("文字、区域无效或试图直接修改审核状态"),
         404: errorResponse("没有找到这道候选题"),
-        409: errorResponse("扫描任务已失效")
+        409: errorResponse("扫描任务已失效或候选版本冲突")
+      }
+    }
+  },
+  "/api/questions/scans/{id}/candidates": {
+    post: {
+      tags: ["题库"],
+      summary: "手工补录扫描漏题",
+      description:
+        "OCR/LLM 不可用时允许在保留原图的基础上补录题干。手工候选仍须完成内容校验和人工确认后才能导入。",
+      operationId: "createManualQuestionScanCandidate",
+      parameters: [
+        {
+          name: "id",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      requestBody: requestBody(
+        ref("CreateManualQuestionScanCandidateInput")
+      ),
+      responses: {
+        201: jsonResponse("更新后的扫描任务", ref("QuestionScan")),
+        400: errorResponse("手工补录内容无效"),
+        404: errorResponse("没有找到扫描任务")
+      }
+    }
+  },
+  "/api/questions/scans/{id}/candidates/{candidateId}/confirm": {
+    post: {
+      tags: ["题库"],
+      summary: "确认扫描候选",
+      description:
+        "独立确认端点。服务端重新校验分析状态、版本、内容和未解决 blocker；成功后记录 reviewedBy 与 reviewedAt。",
+      operationId: "confirmQuestionScanCandidate",
+      parameters: [
+        {
+          name: "id",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "candidateId",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      requestBody: requestBody(ref("CandidateExpectedVersionInput")),
+      responses: {
+        200: jsonResponse("更新后的扫描任务", ref("QuestionScan")),
+        409: errorResponse("版本冲突或存在未解决 blocker")
+      }
+    }
+  },
+  "/api/questions/scans/{id}/candidates/{candidateId}/exclude": {
+    post: {
+      tags: ["题库"],
+      summary: "排除扫描候选",
+      operationId: "excludeQuestionScanCandidate",
+      parameters: [
+        {
+          name: "id",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "candidateId",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      requestBody: requestBody(ref("CandidateExpectedVersionInput")),
+      responses: {
+        200: jsonResponse("更新后的扫描任务", ref("QuestionScan")),
+        409: errorResponse("版本冲突或候选已导入")
+      }
+    }
+  },
+  "/api/questions/scans/{id}/candidates/{candidateId}/restore": {
+    post: {
+      tags: ["题库"],
+      summary: "恢复已排除的扫描候选",
+      operationId: "restoreQuestionScanCandidate",
+      parameters: [
+        {
+          name: "id",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "candidateId",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      requestBody: requestBody(ref("CandidateExpectedVersionInput")),
+      responses: {
+        200: jsonResponse("更新后的扫描任务", ref("QuestionScan")),
+        409: errorResponse("版本冲突或候选已导入")
+      }
+    }
+  },
+  "/api/questions/scans/{id}/candidates/{candidateId}/split": {
+    post: {
+      tags: ["题库"],
+      summary: "拆分一框多题候选",
+      description:
+        "将原候选排除，并按 2～20 个区域生成待分析的新候选。首期不跨图拆分。",
+      operationId: "splitQuestionScanCandidate",
+      parameters: [
+        {
+          name: "id",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "candidateId",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      requestBody: requestBody(ref("SplitQuestionScanCandidateInput")),
+      responses: {
+        200: jsonResponse("更新后的扫描任务", ref("QuestionScan")),
+        409: errorResponse("版本冲突或候选已导入")
+      }
+    }
+  },
+  "/api/questions/scans/{id}/candidates/{candidateId}/merge": {
+    post: {
+      tags: ["题库"],
+      summary: "合并扫描候选",
+      description:
+        "合并同一页候选并生成一个待重新分析的候选。首期禁止跨页合并。",
+      operationId: "mergeQuestionScanCandidates",
+      parameters: [
+        {
+          name: "id",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "candidateId",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      requestBody: requestBody(ref("MergeQuestionScanCandidateInput")),
+      responses: {
+        200: jsonResponse("更新后的扫描任务", ref("QuestionScan")),
+        409: errorResponse("版本冲突或跨页合并")
       }
     }
   },
@@ -4995,7 +5492,7 @@ Object.assign(paths, {
       tags: ["题库"],
       summary: "导入用户确认的扫描候选",
       description:
-        "只导入当前已选择候选；每道候选生成题目区域图片并写入现有统一题库。允许逐题部分成功，已导入候选不会重复创建。内容可能不完整时必须显式确认。",
+        "只导入已确认候选；每道候选独立事务，生成题目区域图片、标签和原图追溯记录。请求必须带 Idempotency-Key，允许逐题部分成功，重放不会重复建题。",
       operationId: "importQuestionScan",
       parameters: [
         {
@@ -5004,6 +5501,13 @@ Object.assign(paths, {
           required: true,
           description: "扫描任务编号",
           schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "Idempotency-Key",
+          in: "header",
+          required: true,
+          description: "导入批次幂等键，最长 200 字符。",
+          schema: { type: "string", minLength: 1, maxLength: 200 }
         }
       ],
       requestBody: requestBody(ref("ImportQuestionScanInput")),
@@ -5022,6 +5526,8 @@ Object.assign(paths, {
               scan: ref("QuestionScan"),
               successCount: { type: "integer", minimum: 0 },
               failedCount: { type: "integer", minimum: 0 },
+              batchId: { type: "integer", minimum: 1 },
+              replayed: { type: "boolean" },
               results: {
                 type: "array",
                 items: {
@@ -5034,6 +5540,7 @@ Object.assign(paths, {
                       enum: ["imported", "already_imported", "failed"]
                     },
                     questionId: { type: "integer", minimum: 1 },
+                    errorCode: { type: "string" },
                     tags: {
                       type: "array",
                       items: { type: "string" }
@@ -5047,9 +5554,9 @@ Object.assign(paths, {
             additionalProperties: false
           }
         ),
-        400: errorResponse("未选择、候选未选中、标签无效或残缺题未确认"),
+        400: errorResponse("未选择、缺少幂等键、标签无效或版本参数无效"),
         404: errorResponse("没有找到扫描任务"),
-        409: errorResponse("扫描任务已失效或不可导入")
+        409: errorResponse("扫描任务已失效、候选未确认或版本冲突")
       }
     }
   },
@@ -5128,7 +5635,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "查询字词条目",
       description:
-        "按学科和状态查询当前学生的生字词/单词条目，含排期档位、到期日与来源课文。",
+        "按学科和状态查询当前学生的生字词/单词条目，含排期档位、到期日与来源课文。传 learned=true 时只返回已经提交过听写或复习结果的条目，用于“复习已学”。",
       operationId: "listVocabItems",
       parameters: [
         {
@@ -5162,6 +5669,14 @@ Object.assign(paths, {
           required: false,
           description:
             "语文或英语；为 true 时按显式教材设置返回整册全部唯一字词。未入册词 itemId 为 null，不回退默认教材。",
+          schema: { type: "boolean" }
+        },
+        {
+          name: "learned",
+          in: "query",
+          required: false,
+          description:
+            "为 true 时只返回已存在 vocab_review_events 或 last_reviewed_at 的条目；必须指定语文或英语学科，不能与 includeUnstarted=true 同时使用。缺省保持旧行为。",
           schema: { type: "boolean" }
         },
         {
@@ -5678,7 +6193,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 返回该分类全部归属条目，scope=new 返回训练计划中的今日新词。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 只返回该分类中已经提交过听写或复习结果的归属条目，scope=new 返回训练计划中的今日新词。",
       operationId: "getVocabDictation",
       parameters: [
         {
@@ -5762,7 +6277,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.24.0"
+  version = "0.25.0"
 } = {}) {
   return {
     openapi: "3.1.0",

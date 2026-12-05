@@ -46,9 +46,10 @@ import {
 import {
   analyzeQuestionScan,
   confirmQuestionScanBoxes,
-  createQuestionScan,
+  enqueueQuestionScan,
   importQuestionScan
 } from "./question-bank/scan-service.js";
+import { QuestionScanWorker } from "./question-bank/scan-worker.js";
 import { normalizeQuestionTag } from "./question-bank/tags.js";
 import {
   assertQuestionScanSupported,
@@ -92,6 +93,11 @@ const internalOcrTextExtractor =
   createInternalOcrTextExtractorFromEnvironment(process.env);
 const questionScanner = createQuestionScannerFromEnvironment(process.env, {
   gateway: llmGateway
+});
+const questionScanWorker = new QuestionScanWorker({
+  repository,
+  attachmentStore,
+  scanner: questionScanner
 });
 const diagnosisAgent = createDiagnosisAgent({
   repository,
@@ -1027,22 +1033,50 @@ async function handleApi(request, response, url) {
   if (request.method === "POST" && url.pathname === "/api/questions/scans") {
     const body = await readJson(request);
     const subject = assertQuestionScanSupported(body.subject);
+    const attachmentIds = parseAttachmentIds(body.attachmentIds);
+    if (attachmentIds.length !== 1) {
+      throw new HttpError(
+        400,
+        "首期只支持单页单图，多图请分别扫描",
+        { code: "SCAN_SINGLE_IMAGE_ONLY" }
+      );
+    }
     const scanMode = String(body.scanMode || "single");
     if (!["single", "multi"].includes(scanMode)) {
       throw new HttpError(400, "扫描模式无效");
     }
-    return sendJson(
-      response,
-      201,
-      await createQuestionScan({
-        repository,
-        attachmentStore,
-        scanner: questionScanner,
-        subject,
-        attachmentIds: parseAttachmentIds(body.attachmentIds),
-        scanMode
-      })
+    const idempotencyKey = optionalText(
+      firstHeaderValue(request.headers["idempotency-key"]),
+      200
     );
+    if (!idempotencyKey) {
+      throw new HttpError(400, "创建扫描任务必须提供 Idempotency-Key", {
+        code: "IDEMPOTENCY_KEY_REQUIRED"
+      });
+    }
+    const requestFingerprint = createHash("sha256")
+      .update(
+        JSON.stringify({
+          subject,
+          scanMode,
+          attachmentIds: [...attachmentIds].sort((left, right) => left - right)
+        })
+      )
+      .digest("hex");
+    const queued = await enqueueQuestionScan({
+      repository,
+      subject,
+      attachmentIds,
+      scanMode,
+      idempotencyKey,
+      requestFingerprint
+    });
+    questionScanWorker.enqueue(queued.scan.id);
+    return sendJson(response, 202, {
+      scanId: queued.scan.id,
+      status: queued.scan.status,
+      statusUrl: `/api/questions/scans/${queued.scan.id}`
+    });
   }
 
   const scanImageMatch = url.pathname.match(
@@ -1115,11 +1149,32 @@ async function handleApi(request, response, url) {
   );
   if (scanImportMatch && request.method === "POST") {
     const body = await readJson(request);
+    const idempotencyKey = firstHeaderValue(
+      request.headers["idempotency-key"]
+    );
+    if (!idempotencyKey) {
+      throw new HttpError(400, "导入必须提供 Idempotency-Key", {
+        code: "IDEMPOTENCY_KEY_REQUIRED"
+      });
+    }
     if (!Array.isArray(body.candidateIds) || !body.candidateIds.length) {
       throw new HttpError(400, "请先选择要导入的题目");
     }
     if (body.candidateIds.length > 20) {
       throw new HttpError(400, "单次最多导入 20 道题");
+    }
+    if (
+      !body.expectedVersions ||
+      typeof body.expectedVersions !== "object" ||
+      Array.isArray(body.expectedVersions)
+    ) {
+      throw new HttpError(400, "导入必须提供 expectedVersions");
+    }
+    for (const candidateId of body.candidateIds) {
+      const version = Number(body.expectedVersions[String(parseId(candidateId))]);
+      if (!Number.isInteger(version) || version <= 0) {
+        throw new HttpError(400, "每个候选都必须提供有效的 expectedVersion");
+      }
     }
     return sendJson(
       response,
@@ -1129,8 +1184,9 @@ async function handleApi(request, response, url) {
         attachmentStore,
         scanId: parseId(scanImportMatch[1]),
         candidateIds: body.candidateIds.map(parseId),
-        confirmIncomplete: body.confirmIncomplete === true,
-        tags: body.tags === undefined ? [] : body.tags
+        expectedVersions: body.expectedVersions,
+        tags: body.tags === undefined ? [] : body.tags,
+        idempotencyKey
       })
     );
   }
@@ -1159,6 +1215,104 @@ async function handleApi(request, response, url) {
     );
   }
 
+  const scanManualCandidateMatch = url.pathname.match(
+    /^\/api\/questions\/scans\/(\d+)\/candidates$/
+  );
+  if (scanManualCandidateMatch && request.method === "POST") {
+    const body = await readJson(request);
+    const text = optionalText(body.text, 5000);
+    if (!text) throw new HttpError(400, "手工补录必须填写题干");
+    return sendJson(
+      response,
+      201,
+      repository.addManualQuestionScanCandidate(
+        parseId(scanManualCandidateMatch[1]),
+        {
+        text,
+        questionType: optionalText(body.questionType, 50) || "general",
+        questionNo:
+          body.questionNo === undefined ? null : parseId(body.questionNo),
+        parts: body.parts,
+        suggestedAnswer: optionalText(body.suggestedAnswer, 2000),
+        studentAnswer: optionalText(body.studentAnswer, 2000),
+        region: body.region
+        }
+      )
+    );
+  }
+
+  const scanCandidateActionMatch = url.pathname.match(
+    /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)\/(confirm|exclude|restore|split|merge)$/
+  );
+  if (scanCandidateActionMatch && request.method === "POST") {
+    const scanId = parseId(scanCandidateActionMatch[1]);
+    const candidateId = parseId(scanCandidateActionMatch[2]);
+    const action = scanCandidateActionMatch[3];
+    const body = await readJson(request);
+    const expectedVersion = Number(body.expectedVersion);
+    if (!Number.isInteger(expectedVersion) || expectedVersion <= 0) {
+      throw new HttpError(400, "expectedVersion 必须是正整数");
+    }
+    const reviewedBy =
+      optionalText(request.headers["x-actor-id"], 100) || "student";
+    if (action === "confirm") {
+      return sendJson(
+        response,
+        200,
+        repository.confirmQuestionScanCandidate(scanId, candidateId, {
+          expectedVersion,
+          reviewedBy
+        })
+      );
+    }
+    if (action === "exclude") {
+      return sendJson(
+        response,
+        200,
+        repository.excludeQuestionScanCandidate(scanId, candidateId, {
+          expectedVersion,
+          reviewedBy
+        })
+      );
+    }
+    if (action === "restore") {
+      return sendJson(
+        response,
+        200,
+        repository.restoreQuestionScanCandidate(scanId, candidateId, {
+          expectedVersion,
+          reviewedBy
+        })
+      );
+    }
+    if (action === "split") {
+      if (!Array.isArray(body.regions)) {
+        throw new HttpError(400, "regions 必须是数组");
+      }
+      return sendJson(
+        response,
+        200,
+        repository.splitQuestionScanCandidate(scanId, candidateId, {
+          expectedVersion,
+          regions: body.regions,
+          reviewedBy
+        })
+      );
+    }
+    if (!Array.isArray(body.candidateIds)) {
+      throw new HttpError(400, "candidateIds 必须是数组");
+    }
+    return sendJson(
+      response,
+      200,
+      repository.mergeQuestionScanCandidates(scanId, candidateId, {
+        expectedVersion,
+        candidateIds: body.candidateIds.map(parseId),
+        reviewedBy
+      })
+    );
+  }
+
   const scanCandidateMatch = url.pathname.match(
     /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)$/
   );
@@ -1166,7 +1320,36 @@ async function handleApi(request, response, url) {
     const scan = repository.getQuestionScan(parseId(scanCandidateMatch[1]));
     if (!scan) throw new HttpError(404, "没有找到这次扫描任务");
     const body = await readJson(request);
+    if (Object.hasOwn(body, "reviewStatus")) {
+      throw new HttpError(
+        400,
+        "审核状态只能通过确认、排除或恢复接口修改",
+        { code: "REVIEW_STATUS_IMMUTABLE" }
+      );
+    }
+    if (Object.hasOwn(body, "excluded")) {
+      throw new HttpError(
+        400,
+        "请使用独立的排除或恢复接口",
+        { code: "REVIEW_STATUS_IMMUTABLE" }
+      );
+    }
+    if (
+      Object.hasOwn(body, "pendingReasons") ||
+      Object.hasOwn(body, "answerPending")
+    ) {
+      throw new HttpError(
+        400,
+        "待确认项由服务端校验生成，不能直接修改",
+        { code: "CANDIDATE_FAILURES_IMMUTABLE" }
+      );
+    }
+    const expectedVersion = Number(body.expectedVersion);
+    if (!Number.isInteger(expectedVersion) || expectedVersion <= 0) {
+      throw new HttpError(400, "expectedVersion 必须是正整数");
+    }
     const input = {};
+    input.expectedVersion = expectedVersion;
     if (Object.hasOwn(body, "text")) {
       input.text = optionalText(body.text, 5000);
     }
@@ -1226,28 +1409,36 @@ async function handleApi(request, response, url) {
           answerSource:
             part.answerSource === "user_confirmed"
               ? "user_confirmed"
-              : "system_suggested"
+              : "system_suggested",
+          origin: ["printed", "handwritten", "model", "user"].includes(
+            part.origin
+          )
+            ? part.origin
+            : "user",
+          suggestedAnswerOrigin:
+            part.answerSource === "user_confirmed" ? "user" : "model",
+          answerReviewStatus:
+            part.answerSource === "user_confirmed"
+              ? "confirmed"
+              : "pending"
         };
       });
     }
-    if (Object.hasOwn(body, "answerPending")) {
-      input.answerPending = body.answerPending === true;
-    }
-    if (Object.hasOwn(body, "pendingReasons")) {
-      if (!Array.isArray(body.pendingReasons)) {
-        throw new HttpError(400, "待确认项格式无效");
+    if (Object.hasOwn(body, "options")) {
+      if (!Array.isArray(body.options) || body.options.length > 20) {
+        throw new HttpError(400, "选项格式无效");
       }
-      input.pendingReasons = body.pendingReasons
-        .slice(0, 20)
-        .map((reason) => optionalText(reason, 100))
-        .filter(Boolean);
+      input.options = body.options.map((option, index) => ({
+        position: index + 1,
+        label: optionalText(option?.label, 20),
+        text: optionalText(option?.text, 2000)
+      }));
     }
     if (Object.hasOwn(body, "region")) {
       input.region = body.region;
     }
-    if (Object.hasOwn(body, "excluded")) {
-      input.excluded = body.excluded === true;
-    }
+    input.reviewedBy =
+      optionalText(request.headers["x-actor-id"], 100) || "student";
     return sendJson(
       response,
       200,
@@ -1256,6 +1447,17 @@ async function handleApi(request, response, url) {
         parseId(scanCandidateMatch[2]),
         input
       )
+    );
+  }
+
+  const scanCancelMatch = url.pathname.match(
+    /^\/api\/questions\/scans\/(\d+)\/cancel$/
+  );
+  if (scanCancelMatch && request.method === "POST") {
+    return sendJson(
+      response,
+      200,
+      questionScanWorker.cancel(parseId(scanCancelMatch[1]))
     );
   }
 
@@ -2190,6 +2392,7 @@ async function handleApi(request, response, url) {
     const statusParam = url.searchParams.get("status");
     const scopeParam = url.searchParams.get("scope");
     const includeUnstartedParam = url.searchParams.get("includeUnstarted");
+    const learnedParam = url.searchParams.get("learned");
     if (
       includeUnstartedParam !== null &&
       includeUnstartedParam !== "true" &&
@@ -2198,8 +2401,17 @@ async function handleApi(request, response, url) {
       throw new HttpError(400, "includeUnstarted 必须是布尔值");
     }
     const includeUnstarted = includeUnstartedParam === "true";
+    if (
+      learnedParam !== null &&
+      learnedParam !== "true" &&
+      learnedParam !== "false"
+    ) {
+      throw new HttpError(400, "learned 必须是布尔值");
+    }
+    const learned = learnedParam === "true";
     const paginate =
       includeUnstarted ||
+      learned ||
       url.searchParams.has("page") ||
       url.searchParams.has("pageSize");
     const page = parseVocabPageNumber(url.searchParams.get("page"));
@@ -2219,6 +2431,7 @@ async function handleApi(request, response, url) {
           : null,
       scope: scopeParam,
       includeUnstarted,
+      learned,
       paginate,
       page,
       pageSize
@@ -3218,10 +3431,13 @@ server.listen(port, host, () => {
       ? `OCR 扫描：${questionScanner.model}`
       : "OCR 扫描：未配置"
   );
+  questionScanWorker.start();
 });
 
 function shutdown() {
-  server.close(() => {
+  const scanWorkerStopped = questionScanWorker.stop();
+  server.close(async () => {
+    await scanWorkerStopped;
     repository.close();
     process.exit(0);
   });

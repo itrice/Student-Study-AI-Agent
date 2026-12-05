@@ -1,8 +1,13 @@
 import sharp from "sharp";
 import { MAX_SCAN_CANDIDATES } from "../database.js";
+import {
+  createCandidateFailure,
+  detectQuestionFailureCodes,
+  normalizeCandidateFailures
+} from "./failures.js";
 
-export const QUESTION_SCAN_PROMPT_VERSION = "m2-ocr-parts-4";
-export const QUESTION_DISCOVERY_PROMPT_VERSION = "m2-ocr-boundaries-1";
+export const QUESTION_SCAN_PROMPT_VERSION = "m2-ocr-grounded-5";
+export const QUESTION_DISCOVERY_PROMPT_VERSION = "m2-ocr-boundaries-2";
 export const INTERNAL_OCR_TEXT_VERSION = "internal-ocr-1";
 export { MAX_SCAN_CANDIDATES };
 export const MAX_OCR_IMAGE_BYTES = 900 * 1024;
@@ -31,26 +36,32 @@ const ANSWER_TYPES = new Set([
   "ratio"
 ]);
 
-const SCAN_SYSTEM_PROMPT = [
-  "你是六年级数学作业页的 OCR 文本整理器。",
+function buildScanSystemPrompt(studentGrade = "") {
+  return [
+  `你是${studentGrade ? `${studentGrade}年级` : "小学"}数学作业页的 OCR 文本整理器。`,
   "只能使用输入的 OCR 文字块、坐标和置信度，不推测图像里没有的文字或几何关系。",
   "印刷题干、学生手写答案和标准答案必须分开；不确定的字段留空，不得编造答案。",
   "学生手写答案只能根据文字块整理，不得把题目编号、批改符号或额外符号当作答案。",
   "识别题目中的全部小问；没有明确小问时只生成 1 个默认小问。",
-  "必须返回 parts 数组；一个题干中每个独立问句都要成为单独小问，不能只把整题填成一个小问。",
+  "抽取文字字段时不要直接返回最终字符串，只能通过 evidence 引用 OCR blockId 与字符区间[start,end)；服务端会据此重建文字。",
+  "evidence 的 field 使用 text、options[0].text、options[0].label、parts[0].prompt、parts[0].studentAnswer、parts[0].printedAnswer。",
   "标准答案建议只能在题意完整、公式和几何关系足够时给出；信息不足时留空并标记 FORMULA_UNCERTAIN 或 GEOMETRY_UNCERTAIN。",
   "题意完整且可通过六年级数学计算得到时，必须给出 suggestedAnswer；不得因为需要计算而留空。",
   "同一小问的等价标准答案用中文分号“；”分隔。",
   "返回严格 JSON：",
-  "{\"candidates\":[{\"text\":\"整题题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\",\"sourceBlockIds\":[\"b2\"]}],\"questionType\":\"general|single_choice|multiple_choice|true_false|fill_blank|short_answer|proof|drawing|composite\",\"parts\":[{\"partNo\":1,\"label\":\"小问 1\",\"prompt\":\"小问文字\",\"studentAnswer\":\"\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":0.8,\"sourceBlockIds\":[\"b1\"],\"pendingReasons\":[]}],\"completeness\":\"complete|incomplete|unknown\",\"suspectedWrong\":false,\"answerPending\":false,\"confidence\":0.8,\"sourceBlockIds\":[\"b1\"],\"region\":{\"x\":0,\"y\":0,\"width\":1,\"height\":0.2},\"pendingReasons\":[]}]}",
+  "{\"candidates\":[{\"evidence\":[{\"field\":\"text\",\"blockId\":\"b1\",\"start\":0,\"end\":12}],\"options\":[{\"label\":\"A\",\"evidence\":[{\"field\":\"options[0].text\",\"blockId\":\"b2\",\"start\":2,\"end\":8}]}],\"questionType\":\"general|single_choice|multiple_choice|true_false|fill_blank|short_answer|proof|drawing|composite\",\"parts\":[{\"partNo\":1,\"label\":\"小问 1\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":null}],\"completeness\":\"complete|incomplete|unknown\",\"suspectedWrong\":false,\"region\":{\"x\":0,\"y\":0,\"width\":1,\"height\":0.2}}]}",
+  "parts[n] 的 prompt、studentAnswer、printedAnswer 也必须以 field=parts[n].prompt 等写入 evidence；空字符串无需 evidence。",
   "候选题必须按阅读顺序，单次最多 20 道；region 是相对主图的 0～1 坐标。",
-  "字块置信度低、字块被拆分、存在额外符号、公式或几何关系不足时，answerPending 必须为 true，并在对应 pendingReasons 说明原因。",
   "图形没有可识别结构时只保留题目图片关联，不编造几何信息。"
-].join("\n");
+  ].join("\n");
+}
+
+const SCAN_SYSTEM_PROMPT = buildScanSystemPrompt();
 
 const SCAN_PART_REPAIR_PROMPT = [
   "你是六年级数学题结构化助手。",
-  "严格依据 OCR 文字和候选题干，只返回 JSON：{\"candidates\":[{\"candidateNo\":1,\"parts\":[{\"label\":\"小问 1\",\"prompt\":\"小问文字\",\"studentAnswer\":\"\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":0.8,\"pendingReasons\":[]}]}]}。",
+  "严格依据 OCR 文字和候选题干，只返回 JSON：{\"candidates\":[{\"candidateNo\":1,\"evidence\":[{\"field\":\"parts[0].prompt\",\"blockId\":\"b1\",\"start\":0,\"end\":8}],\"parts\":[{\"label\":\"小问 1\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":null}]}]}。",
+  "小问文字和学生答案不能直接返回字符串，只能通过 evidence 引用 OCR blockId 和字符区间。",
   "题干中每个独立问句都必须是单独小问；家长式或复合题保留原顺序。",
   "学生答案只能来自 OCR 文字；不确定就留空并标记待确认。",
   "信息完整且可计算时必须给出标准答案建议，等价答案用中文分号分隔；公式或几何关系不足时留空并标记 FORMULA_UNCERTAIN 或 GEOMETRY_UNCERTAIN。"
@@ -179,6 +190,88 @@ function normalizeRegion(value, index = 0, total = 1) {
   return valid ? region : fallback;
 }
 
+function normalizeWritingType(value) {
+  const type = String(value || "").trim();
+  return ["printed", "handwritten", "mixed", "unknown"].includes(type)
+    ? type
+    : "unknown";
+}
+
+function normalizeConfidence(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const confidence = Number(value);
+  return Number.isFinite(confidence) && confidence >= 0 && confidence <= 1
+    ? confidence
+    : null;
+}
+
+function normalizeOcrGeometry(bbox, width, height) {
+  if (!Array.isArray(bbox) || bbox.length !== 4) return null;
+  const normalized = bbox.map(Number);
+  if (!normalized.every(Number.isFinite) || !(width > 0) || !(height > 0)) {
+    return null;
+  }
+  return {
+    bbox: normalized,
+    region: normalizeRegion({
+      x: normalized[0] / width,
+      y: normalized[1] / height,
+      width: (normalized[2] - normalized[0]) / width,
+      height: (normalized[3] - normalized[1]) / height
+    })
+  };
+}
+
+function normalizeOcrSegments(
+  segments,
+  {
+    width,
+    height,
+    coordinateWidth,
+    coordinateHeight,
+    fallbackWritingType = "unknown",
+    fallbackConfidence = null
+  }
+) {
+  return (Array.isArray(segments) ? segments : [])
+    .slice(0, 80)
+    .map((segment, index) => {
+      const text = String(segment?.text || "").trim();
+      const bbox = Array.isArray(segment?.bbox)
+        ? segment.bbox.map(
+            (value, coordinateIndex) =>
+              (Number(value) / (coordinateIndex % 2 === 0 ? width : height)) *
+              (coordinateIndex % 2 === 0
+                ? coordinateWidth
+                : coordinateHeight)
+          )
+        : null;
+      const geometry = normalizeOcrGeometry(
+        bbox,
+        coordinateWidth,
+        coordinateHeight
+      );
+      if (!text || !geometry) return null;
+      return {
+        id: `s${index + 1}`,
+        order: Number(segment?.order) || index + 1,
+        text,
+        bbox: geometry.bbox,
+        region: geometry.region,
+        confidence: normalizeConfidence(
+          segment?.confidence ?? fallbackConfidence
+        ),
+        writingType: normalizeWritingType(
+          segment?.writingType || fallbackWritingType
+        ),
+        writingTypeConfidence: normalizeConfidence(
+          segment?.writingTypeConfidence
+        )
+      };
+    })
+    .filter(Boolean);
+}
+
 function normalizeQuestionType(value) {
   const type = String(value || "general").trim();
   return QUESTION_TYPES.has(type) ? type : "general";
@@ -243,8 +336,8 @@ export function detectOcrBlockWarnings(blocks, lowConfidence = 0.8) {
   const reasons = new Map(blocks.map((block) => [block.id, []]));
   for (const block of blocks) {
     if (
-      Number.isFinite(Number(block.confidence)) &&
-      Number(block.confidence) < lowConfidence
+      normalizeConfidence(block.confidence) !== null &&
+      normalizeConfidence(block.confidence) < lowConfidence
     ) {
       reasons.get(block.id).push("LOW_CONFIDENCE");
     }
@@ -295,12 +388,199 @@ function publicSourceBlock(block) {
   return {
     id: block.id,
     imageIndex: block.imageIndex,
+    pageNo: block.pageNo || block.imageIndex + 1,
     order: block.order,
     text: block.text,
     bbox: block.bbox,
     confidence: block.confidence,
+    writingType: block.writingType || "unknown",
+    writingTypeConfidence: block.writingTypeConfidence ?? null,
+    segments: Array.isArray(block.segments) ? block.segments : [],
     region: block.region,
     warnings: block.warnings
+  };
+}
+
+function ungroundedFieldError(field, detail) {
+  return new QuestionScanError(
+    "UNGROUNDED_TEXT",
+    `字段 ${field || "unknown"} 缺少有效的 OCR 文字证据`,
+    {
+      status: 422,
+      details: { field, reason: detail }
+    }
+  );
+}
+
+function evidenceForField(candidate, field, localObject = null) {
+  const globalEvidence = Array.isArray(candidate?.evidence)
+    ? candidate.evidence
+    : [];
+  const localEvidence = Array.isArray(localObject?.evidence)
+    ? localObject.evidence
+    : [];
+  const objectEvidence =
+    candidate?.fieldEvidence &&
+    Array.isArray(candidate.fieldEvidence[field])
+      ? candidate.fieldEvidence[field]
+      : [];
+  return [...globalEvidence, ...localEvidence, ...objectEvidence]
+    .map((item) => ({
+      field: String(item?.field || field),
+      blockId: String(item?.blockId || ""),
+      start: Number(item?.start),
+      end: Number(item?.end)
+    }))
+    .filter((item) => item.field === field);
+}
+
+function codePointLength(value) {
+  return Array.from(String(value)).length;
+}
+
+function sliceCodePoints(value, start, end) {
+  return Array.from(String(value)).slice(start, end).join("");
+}
+
+function normalizeComparableText(value) {
+  return String(value || "").replace(/\s+/gu, " ").trim();
+}
+
+function reconstructGroundedField(
+  candidate,
+  field,
+  allBlocks,
+  { directValue = "", required = false, localObject = null } = {}
+) {
+  const evidence = evidenceForField(candidate, field, localObject);
+  const hasDirectValue = String(directValue || "").trim().length > 0;
+  if (!evidence.length) {
+    if (required || hasDirectValue) {
+      throw ungroundedFieldError(field, "missing-evidence");
+    }
+    return {
+      text: "",
+      evidence: []
+    };
+  }
+  const byId = new Map(allBlocks.map((block) => [block.id, block]));
+  const reconstructed = evidence.map((item) => {
+    const block = byId.get(item.blockId);
+    if (!block) {
+      throw ungroundedFieldError(field, "unknown-block");
+    }
+    const length = codePointLength(block.text);
+    if (
+      !Number.isInteger(item.start) ||
+      !Number.isInteger(item.end) ||
+      item.start < 0 ||
+      item.end <= item.start ||
+      item.end > length
+    ) {
+      throw ungroundedFieldError(field, "invalid-range");
+    }
+    return sliceCodePoints(block.text, item.start, item.end);
+  });
+  const text = reconstructed.join("").trim();
+  if (
+    hasDirectValue &&
+    normalizeComparableText(text) !== normalizeComparableText(directValue)
+  ) {
+    throw ungroundedFieldError(field, "text-mismatch");
+  }
+  return {
+    text,
+    evidence
+  };
+}
+
+function groundModelCandidate(candidate, allBlocks) {
+  const fieldEvidence = {};
+  const remember = (field, evidence) => {
+    if (evidence.length) fieldEvidence[field] = evidence;
+  };
+  const candidateText = reconstructGroundedField(
+    candidate,
+    "text",
+    allBlocks,
+    {
+      directValue: candidate?.text || candidate?.question || "",
+      required: true
+    }
+  );
+  remember("text", candidateText.evidence);
+  const rawOptions = Array.isArray(candidate?.options)
+    ? candidate.options
+    : Array.isArray(candidate?.choices)
+      ? candidate.choices
+      : [];
+  const options = rawOptions.slice(0, 20).map((option, index) => {
+    const field = `options[${index}].text`;
+    const grounded = reconstructGroundedField(candidate, field, allBlocks, {
+      directValue: option?.text || option?.content || "",
+      required: true,
+      localObject: option
+    });
+    remember(field, grounded.evidence);
+    return {
+      ...option,
+      text: grounded.text
+    };
+  });
+  const rawParts =
+    Array.isArray(candidate?.parts) && candidate.parts.length
+      ? candidate.parts
+      : [];
+  const parts = rawParts.slice(0, 20).map((part, index) => {
+    const promptField = `parts[${index}].prompt`;
+    const studentField = `parts[${index}].studentAnswer`;
+    const printedField = `parts[${index}].printedAnswer`;
+    const prompt = reconstructGroundedField(candidate, promptField, allBlocks, {
+      directValue: part?.prompt || part?.text || "",
+      required: true,
+      localObject: part
+    });
+    const studentAnswer = reconstructGroundedField(
+      candidate,
+      studentField,
+      allBlocks,
+      {
+        directValue: part?.studentAnswer || "",
+        localObject: part
+      }
+    );
+    const printedAnswer = reconstructGroundedField(
+      candidate,
+      printedField,
+      allBlocks,
+      {
+        directValue: part?.printedAnswer || "",
+        localObject: part
+      }
+    );
+    remember(promptField, prompt.evidence);
+    remember(studentField, studentAnswer.evidence);
+    remember(printedField, printedAnswer.evidence);
+    return {
+      ...part,
+      prompt: prompt.text,
+      studentAnswer: studentAnswer.text,
+      printedAnswer: printedAnswer.text
+    };
+  });
+  const sourceBlockIds = [
+    ...new Set(
+      Object.values(fieldEvidence)
+        .flat()
+        .map((item) => item.blockId)
+    )
+  ];
+  return {
+    text: candidateText.text,
+    options,
+    parts,
+    sourceBlockIds,
+    fieldEvidence
   };
 }
 
@@ -421,8 +701,8 @@ function normalizePartFromLlm(
       .trim()
       .slice(0, 2000);
   const confidenceValues = [
-    Number(part?.confidence),
-    ...sourceBlocks.map((block) => Number(block.confidence))
+    normalizeConfidence(part?.confidence),
+    ...sourceBlocks.map((block) => normalizeConfidence(block.confidence))
   ].filter(Number.isFinite);
   const confidence = confidenceValues.length
     ? Math.min(...confidenceValues)
@@ -458,7 +738,15 @@ function normalizePartFromLlm(
     confidence,
     sourceBlockIds: sourceBlocks.map((block) => block.id),
     pendingReasons,
-    answerSource: "system_suggested"
+    answerSource: "system_suggested",
+    origin:
+      sourceBlocks.some((block) =>
+        ["handwritten", "mixed"].includes(block.writingType)
+      )
+        ? "handwritten"
+        : "printed",
+    suggestedAnswerOrigin: "model",
+    answerReviewStatus: "pending"
   };
 }
 
@@ -552,7 +840,12 @@ function candidateFromLlm(
   warningsByBlock,
   lowConfidence
 ) {
-  const text = String(candidate?.text || candidate?.question || "").trim();
+  const grounded = groundModelCandidate(candidate, allBlocks);
+  candidate = {
+    ...candidate,
+    ...grounded
+  };
+  const text = String(candidate.text || "").trim();
   if (!text) return null;
   const sourceBlocks = resolveCandidateBlocks(
     candidate,
@@ -573,11 +866,12 @@ function candidateFromLlm(
     ...(!sourceBlocks.length ? ["MISSING_SOURCE_BLOCKS"] : []),
     ...(sourceBlocks.some((block) => block.imageIndex > 0)
       ? ["SUPPLEMENT_IMAGE_REGION"]
-      : [])
+      : []),
+    ...detectQuestionFailureCodes(text)
   ]);
   const confidenceValues = [
-    Number(candidate.confidence),
-    ...sourceBlocks.map((block) => Number(block.confidence))
+    normalizeConfidence(candidate.confidence),
+    ...sourceBlocks.map((block) => normalizeConfidence(block.confidence))
   ].filter(Number.isFinite);
   const confidence = confidenceValues.length
     ? Math.min(...confidenceValues)
@@ -614,6 +908,13 @@ function candidateFromLlm(
     warningsByBlock,
     lowConfidence
   );
+  const allPendingReasons = uniqueStrings([
+    ...pendingReasons,
+    ...parts.flatMap((part) => [
+      ...part.pendingReasons,
+      ...detectQuestionFailureCodes(part.prompt)
+    ])
+  ]);
   const partPending = parts.some((part) => part.pendingReasons.length > 0);
   const studentAnswer = String(
     parts.map((part) => part.studentAnswer).filter(Boolean).join("；")
@@ -640,15 +941,27 @@ function candidateFromLlm(
     suspectedWrong: candidate.suspectedWrong === true,
     answerPending:
       candidate.answerPending === true ||
-      pendingReasons.length > 0 ||
+      allPendingReasons.length > 0 ||
       partPending,
     confidence,
     region: unionBlockRegion(
       sourceBlocks,
       normalizeRegion(candidate.region, index, total)
     ),
-    pendingReasons,
-    sourceBlocks: sourceBlocks.map(publicSourceBlock)
+    pendingReasons: allPendingReasons,
+    sourceBlocks: sourceBlocks.map(publicSourceBlock),
+    fieldEvidence: candidate.fieldEvidence || {},
+    fieldOrigins: {
+      text: "ocr",
+      ...Object.fromEntries(
+        parts.flatMap((part, partIndex) => [
+          [`parts[${partIndex}].prompt`, "ocr"],
+          [`parts[${partIndex}].studentAnswer`, "ocr"],
+          [`parts[${partIndex}].suggestedAnswer`, "model_derived"]
+        ])
+      )
+    },
+    failures: normalizeCandidateFailures(allPendingReasons)
   };
 }
 
@@ -747,7 +1060,20 @@ function mergePartRepair(rawOutput, repairOutput) {
         : repairedCandidates[index];
       return Array.isArray(repairedCandidate?.parts) &&
         repairedCandidate.parts.length
-        ? { ...candidate, parts: repairedCandidate.parts }
+        ? {
+            ...candidate,
+            parts: repairedCandidate.parts,
+            evidence: [
+              ...(Array.isArray(candidate.evidence)
+                ? candidate.evidence.filter(
+                    (item) => !String(item?.field || "").startsWith("parts[")
+                  )
+                : []),
+              ...(Array.isArray(repairedCandidate.evidence)
+                ? repairedCandidate.evidence
+                : [])
+            ]
+          }
         : candidate;
     })
   });
@@ -786,7 +1112,7 @@ function fallbackCandidates(blocks, warningsByBlock, fallbackReason) {
       )
     );
     const confidenceValues = sourceBlocks
-      .map((block) => Number(block.confidence))
+      .map((block) => normalizeConfidence(block.confidence))
       .filter(Number.isFinite);
     const options = sourceBlocks
       .map((block, optionIndex) => {
@@ -821,7 +1147,15 @@ function fallbackCandidates(blocks, warningsByBlock, fallbackReason) {
         confidence,
         sourceBlockIds: sourceBlocks.map((block) => block.id),
         pendingReasons,
-        answerSource: "system_suggested"
+        answerSource: "system_suggested",
+        origin:
+          sourceBlocks.some((block) =>
+            ["handwritten", "mixed"].includes(block.writingType)
+          )
+            ? "handwritten"
+            : "printed",
+        suggestedAnswerOrigin: "model",
+        answerReviewStatus: "pending"
       }
     ];
     return {
@@ -840,7 +1174,8 @@ function fallbackCandidates(blocks, warningsByBlock, fallbackReason) {
         normalizeRegion(null, index, groups.length)
       ),
       pendingReasons,
-      sourceBlocks: sourceBlocks.map(publicSourceBlock)
+      sourceBlocks: sourceBlocks.map(publicSourceBlock),
+      failures: normalizeCandidateFailures(pendingReasons)
     };
   });
 }
@@ -897,7 +1232,7 @@ function discoveredCandidate(
     warnings: warningsByBlock.get(block.id) || block.warnings || []
   }));
   const confidenceValues = sourceBlocks
-    .map((block) => Number(block.confidence))
+    .map((block) => normalizeConfidence(block.confidence))
     .filter(Number.isFinite);
   return {
     text: sourceBlocks.map((block) => block.text.trim()).join("\n"),
@@ -922,7 +1257,12 @@ function discoveredCandidate(
       ...sourceBlocks.flatMap((block) => block.warnings),
       ...(fallbackReason ? [fallbackReason] : [])
     ]),
-    sourceBlocks: sourceBlocks.map(publicSourceBlock)
+    sourceBlocks: sourceBlocks.map(publicSourceBlock),
+    failures: normalizeCandidateFailures([
+      ...sourceBlocks.flatMap((block) => block.warnings),
+      ...(fallbackReason ? [fallbackReason] : []),
+      "QUESTION_BOUNDARY_UNCERTAIN"
+    ])
   };
 }
 
@@ -995,6 +1335,101 @@ function fallbackDiscoveredCandidates(
   );
 }
 
+async function measureUncoveredInk(preparedImage, candidate) {
+  if (!preparedImage?.buffer || !candidate?.region) return null;
+  const metadata = await sharp(preparedImage.buffer).metadata();
+  const width = Number(metadata.width);
+  const height = Number(metadata.height);
+  if (!(width > 0) || !(height > 0)) return null;
+  const region = normalizeRegion(candidate.region);
+  const left = Math.max(0, Math.min(width - 1, Math.floor(region.x * width)));
+  const top = Math.max(0, Math.min(height - 1, Math.floor(region.y * height)));
+  const cropWidth = Math.max(
+    1,
+    Math.min(width - left, Math.ceil(region.width * width))
+  );
+  const cropHeight = Math.max(
+    1,
+    Math.min(height - top, Math.ceil(region.height * height))
+  );
+  const { data, info } = await sharp(preparedImage.buffer)
+    .extract({ left, top, width: cropWidth, height: cropHeight })
+    .greyscale()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  if (!info.width || !info.height) return null;
+  const covered = new Uint8Array(info.width * info.height);
+  for (const block of candidate.sourceBlocks || []) {
+    const blockRegion = normalizeRegion(block.region);
+    const blockLeft = Math.max(
+      0,
+      Math.floor(
+        ((blockRegion.x - region.x) / Math.max(region.width, 1e-9)) *
+          info.width
+      ) - 2
+    );
+    const blockTop = Math.max(
+      0,
+      Math.floor(
+        ((blockRegion.y - region.y) / Math.max(region.height, 1e-9)) *
+          info.height
+      ) - 2
+    );
+    const blockRight = Math.min(
+      info.width,
+      Math.ceil(
+        ((blockRegion.x + blockRegion.width - region.x) /
+          Math.max(region.width, 1e-9)) *
+          info.width
+      ) + 2
+    );
+    const blockBottom = Math.min(
+      info.height,
+      Math.ceil(
+        ((blockRegion.y + blockRegion.height - region.y) /
+          Math.max(region.height, 1e-9)) *
+          info.height
+      ) + 2
+    );
+    for (let y = blockTop; y < blockBottom; y += 1) {
+      covered.fill(
+        1,
+        y * info.width + blockLeft,
+        y * info.width + blockRight
+      );
+    }
+  }
+  let inkPixels = 0;
+  let uncoveredInkPixels = 0;
+  for (let index = 0; index < data.length; index += 1) {
+    if (data[index] >= 190) continue;
+    inkPixels += 1;
+    if (!covered[index]) uncoveredInkPixels += 1;
+  }
+  return inkPixels ? uncoveredInkPixels / inkPixels : 0;
+}
+
+async function attachInkCoverage(candidates, preparedImages) {
+  for (const candidate of candidates) {
+    const imageIndex = Number(candidate.sourceBlocks?.[0]?.imageIndex) || 0;
+    const preparedImage = preparedImages[imageIndex];
+    if (!preparedImage) continue;
+    const ratio = await measureUncoveredInk(preparedImage, candidate);
+    if (ratio === null) continue;
+    candidate.uncoveredInkRatio = ratio;
+    if (ratio >= 0.18) {
+      candidate.pendingReasons = uniqueStrings([
+        ...(candidate.pendingReasons || []),
+        "HANDWRITING_UNRECOGNIZED"
+      ]);
+      candidate.failures = normalizeCandidateFailures([
+        ...(candidate.failures || []),
+        ...candidate.pendingReasons
+      ]);
+    }
+  }
+}
+
 export class InternalOcrClient {
   constructor({
     baseUrl = "",
@@ -1018,13 +1453,17 @@ export class InternalOcrClient {
     mimeType,
     imageIndex = 0,
     sourceWidth,
-    sourceHeight
+    sourceHeight,
+    signal = null
   }) {
     if (!this.isConfigured()) {
       throw new InternalOcrError("OCR_NOT_CONFIGURED", "内部 OCR 未配置");
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const abortFromCaller = () => controller.abort(signal?.reason);
+    if (signal?.aborted) abortFromCaller();
+    else signal?.addEventListener("abort", abortFromCaller, { once: true });
     try {
       const response = await this.fetchImpl(`${this.baseUrl}/v1/ocr/raw`, {
         method: "POST",
@@ -1048,6 +1487,13 @@ export class InternalOcrClient {
         );
       }
       const data = await response.json();
+      const runId = String(
+        data.runId ||
+          data.requestId ||
+          response.headers?.get?.("x-ocr-run-id") ||
+          response.headers?.get?.("x-request-id") ||
+          ""
+      );
       if (!Array.isArray(data.blocks)) {
         throw new InternalOcrError(
           "OCR_INVALID_RESPONSE",
@@ -1059,6 +1505,7 @@ export class InternalOcrClient {
         model: String(data.modelVersion || data.engine || "ocr"),
         engine: String(data.engine || "ocr"),
         version: String(data.modelVersion || ""),
+        runId,
         width: Number(data.width) || 0,
         height: Number(data.height) || 0,
         processingTimeMs: Number(data.processingTimeMs) || null,
@@ -1086,15 +1533,33 @@ export class InternalOcrClient {
               (bbox[2] / width) * coordinateWidth,
               (bbox[3] / height) * coordinateHeight
             ];
+            const writingType = normalizeWritingType(
+              block.writingType || block.writing_type
+            );
+            const writingTypeConfidence = normalizeConfidence(
+              block.writingTypeConfidence ??
+                block.writing_type_confidence
+            );
             return {
               id: `i${imageIndex + 1}b${index + 1}`,
               imageIndex,
+              pageNo:
+                Number(block.pageNo || block.page_no || data.pageNo) ||
+                imageIndex + 1,
               order: Number(block.order) || index + 1,
               text: String(block.text || "").trim(),
               bbox: mappedBbox,
-              confidence: Number.isFinite(Number(block.confidence))
-                ? Number(block.confidence)
-                : null,
+              confidence: normalizeConfidence(block.confidence),
+              writingType,
+              writingTypeConfidence,
+              segments: normalizeOcrSegments(block.segments, {
+                width,
+                height,
+                coordinateWidth,
+                coordinateHeight,
+                fallbackWritingType: writingType,
+                fallbackConfidence: normalizeConfidence(block.confidence)
+              }),
               region: normalizeRegion({
                 x: mappedBbox[0] / coordinateWidth,
                 y: mappedBbox[1] / coordinateHeight,
@@ -1106,6 +1571,9 @@ export class InternalOcrClient {
           .filter((block) => block?.text)
       };
     } catch (error) {
+      if (signal?.aborted) {
+        throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+      }
       if (error instanceof QuestionScanError) throw error;
       throw new InternalOcrError(
         error.name === "AbortError"
@@ -1118,8 +1586,40 @@ export class InternalOcrClient {
       );
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abortFromCaller);
     }
   }
+}
+
+function formatOcrBlocksForAgent(blocks) {
+  return blocks
+    .map((block) => {
+      const characters = Array.from(block.text);
+      const segmentLines = (block.segments || []).map((segment) => {
+        const remaining = characters.slice().join("");
+        const found = remaining.indexOf(segment.text);
+        const start =
+          found >= 0
+            ? codePointLength(remaining.slice(0, found))
+            : 0;
+        const end = found >= 0 ? start + codePointLength(segment.text) : 0;
+        return (
+          `  segment writingType=${segment.writingType} ` +
+          `confidence=${segment.confidence ?? "unknown"} ` +
+          `evidence=${block.id}:${start}-${end} text=${segment.text}`
+        );
+      });
+      return [
+        `[${block.id}] page=${block.pageNo || block.imageIndex + 1} ` +
+          `image=${block.imageIndex + 1} bbox=${block.bbox.join(",")} ` +
+          `confidence=${block.confidence ?? "unknown"} ` +
+          `writingType=${block.writingType || "unknown"} ` +
+          `writingTypeConfidence=${block.writingTypeConfidence ?? "unknown"} ` +
+          `evidence=${block.id}:0-${characters.length} text=${block.text}`,
+        ...segmentLines
+      ].join("\n");
+    })
+    .join("\n");
 }
 
 export class OcrTextQuestionScanner {
@@ -1140,7 +1640,31 @@ export class OcrTextQuestionScanner {
     return this.ocrClient?.isConfigured() === true;
   }
 
-  async scan({ images, mode = "single", ocrResults: providedOcrResults = null }) {
+  async scan({
+    images,
+    mode = "single",
+    subject = "math",
+    studentGrade = "",
+    ocrResults: providedOcrResults = null,
+    signal = null,
+    onProgress = null
+  }) {
+    const reportProgress = async (stage, current = 0, total = 1) => {
+      if (signal?.aborted) {
+        throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+      }
+      if (onProgress) await onProgress({ stage, current, total });
+      if (signal?.aborted) {
+        throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+      }
+    };
+    if (String(subject || "").trim().toLowerCase() !== "math") {
+      throw new QuestionScanError(
+        "QUESTION_SUBJECT_ANALYSIS_UNSUPPORTED",
+        "当前只支持数学题目的 OCR 与结构化分析",
+        { status: 400 }
+      );
+    }
     const providedOcr = Array.isArray(providedOcrResults)
       ? providedOcrResults
       : null;
@@ -1158,6 +1682,7 @@ export class OcrTextQuestionScanner {
       );
     }
     const ocrResults = providedOcr || [];
+    const preparedImages = [];
     const imageCount = providedOcr
       ? providedOcr.length
       : Array.isArray(images)
@@ -1173,21 +1698,31 @@ export class OcrTextQuestionScanner {
         { status: 422 }
       );
     }
+    await reportProgress("ocr", 0, Math.max(1, imageCount));
     if (!providedOcr) {
       try {
         for (const [index, image] of images.entries()) {
           const prepared = await prepareImageForOcr(image);
+          preparedImages[index] = {
+            buffer: prepared.buffer,
+            mimeType: prepared.mimeType
+          };
           ocrResults.push(
             await this.ocrClient.recognize({
               buffer: prepared.buffer,
               mimeType: prepared.mimeType,
               imageIndex: index,
               sourceWidth: prepared.sourceWidth,
-              sourceHeight: prepared.sourceHeight
+              sourceHeight: prepared.sourceHeight,
+              signal
             })
           );
+          await reportProgress("ocr", index + 1, imageCount);
         }
       } catch (error) {
+        if (signal?.aborted) {
+          throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+        }
         if (error instanceof QuestionScanError) throw error;
         throw new QuestionScanError(
           "SCAN_OCR_FAILED",
@@ -1195,6 +1730,8 @@ export class OcrTextQuestionScanner {
           { status: 502, details: { cause: error.name || "Error" } }
         );
       }
+    } else {
+      await reportProgress("ocr", imageCount, imageCount);
     }
     const blocks = ocrResults
       .flatMap((result) => result.blocks)
@@ -1208,6 +1745,7 @@ export class OcrTextQuestionScanner {
         "OCR 没有识别到文字，可重拍或改用手动录入"
       );
     }
+    await reportProgress("grouping", 0, 1);
     const warningsByBlock = detectOcrBlockWarnings(
       blocks,
       this.ocrClient.lowConfidence
@@ -1216,14 +1754,7 @@ export class OcrTextQuestionScanner {
       ...block,
       warnings: warningsByBlock.get(block.id) || []
     }));
-    const ocrText = withWarnings
-      .map(
-        (block) =>
-          `[${block.id}] image=${block.imageIndex + 1} ` +
-          `bbox=${block.bbox.join(",")} confidence=${block.confidence ?? "unknown"} ` +
-          `text=${block.text}`
-      )
-      .join("\n");
+    const ocrText = formatOcrBlocksForAgent(withWarnings);
     if (mode === "multi") {
       let rawOutput = "";
       let fallbackReason = null;
@@ -1242,7 +1773,8 @@ export class OcrTextQuestionScanner {
                   ocrText
               }
             ],
-            responseFormat: { type: "json_object" }
+            responseFormat: { type: "json_object" },
+            signal
           });
           rawOutput = responseContent(result.message);
           candidates = normalizeDiscoveredCandidates(
@@ -1255,6 +1787,9 @@ export class OcrTextQuestionScanner {
           }`;
           model = result.model || this.llmGateway.model;
         } catch {
+          if (signal?.aborted) {
+            throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+          }
           fallbackReason = "BOUNDARY_FROM_RULES";
         }
       } else {
@@ -1267,6 +1802,8 @@ export class OcrTextQuestionScanner {
           fallbackReason
         );
       }
+      await reportProgress("grouping", 1, 1);
+      await attachInkCoverage(candidates, preparedImages);
       console.log(
         `[question-scan] 多题边界完成 blocks=${blocks.length} ` +
           `questions=${candidates.length} images=${imageCount} provider=${provider}`
@@ -1281,6 +1818,7 @@ export class OcrTextQuestionScanner {
           provider: ocrResults[0]?.provider || "internal-ocr",
           model: ocrResults[0]?.model || "ocr",
           version: ocrResults[0]?.version || "",
+          runId: ocrResults[0]?.runId || "",
           blocks: withWarnings
         }
       };
@@ -1292,9 +1830,13 @@ export class OcrTextQuestionScanner {
     let model = "rules";
     if (this.llmGateway?.isConfigured?.()) {
       try {
+        await reportProgress("question_analysis", 0, 1);
         const result = await this.llmGateway.chat({
-          messages: [
-            { role: "system", content: SCAN_SYSTEM_PROMPT },
+            messages: [
+              {
+                role: "system",
+                content: buildScanSystemPrompt(studentGrade)
+              },
             {
               role: "user",
               content:
@@ -1302,7 +1844,8 @@ export class OcrTextQuestionScanner {
                 ocrText
             }
           ],
-          responseFormat: { type: "json_object" }
+          responseFormat: { type: "json_object" },
+          signal
         });
         rawOutput = responseContent(result.message);
         if (candidateNeedsPartRepair(rawOutput)) {
@@ -1332,7 +1875,8 @@ export class OcrTextQuestionScanner {
                     candidateText
                 }
               ],
-              responseFormat: { type: "json_object" }
+              responseFormat: { type: "json_object" },
+              signal
             });
             const merged = mergePartRepair(
               rawOutput,
@@ -1352,6 +1896,10 @@ export class OcrTextQuestionScanner {
         provider = `${this.ocrClient.provider || "ocr"}+${result.provider || "llm"}`;
         model = result.model || this.llmGateway.model;
       } catch (error) {
+        if (signal?.aborted) {
+          throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+        }
+        if (error?.code === "UNGROUNDED_TEXT") throw error;
         fallbackReason =
           error?.code === "LLM_TIMEOUT"
             ? "LLM_TIMEOUT"
@@ -1367,6 +1915,8 @@ export class OcrTextQuestionScanner {
         fallbackReason
       );
     }
+    await reportProgress("question_analysis", 1, 1);
+    await attachInkCoverage(candidates, preparedImages);
     console.log(
       `[question-scan] OCR 完成 blocks=${blocks.length} ` +
         `images=${imageCount} provider=${provider} ` +
@@ -1382,6 +1932,7 @@ export class OcrTextQuestionScanner {
         provider: ocrResults[0]?.provider || "internal-ocr",
         model: ocrResults[0]?.model || "ocr",
         version: ocrResults[0]?.version || "",
+        runId: ocrResults[0]?.runId || "",
         blocks: withWarnings
       }
     };

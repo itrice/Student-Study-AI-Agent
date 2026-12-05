@@ -290,14 +290,31 @@ POST /api/attachments/:id/ocr-boxes/confirm
 ```http
 POST /api/questions/scans
 Content-Type: application/json
+Idempotency-Key: scan-20261205-001
 
-{"subject":"math","attachmentIds":[12,13],"scanMode":"multi"}
+{"subject":"math","attachmentIds":[12],"scanMode":"multi"}
 ```
 
-`scanMode` 只允许 `single|multi`，缺省为 `single`。单题模式直接分析并返回
-`analysisStage=analyzed` 的候选；多题模式首轮返回 `analysisStage=discovered` 的边界候选。
+接口只创建异步任务，立即返回 `202` 和
+`{ scanId, status:"queued", statusUrl }`。相同 `Idempotency-Key` 重放返回同一任务；
+同一个键用于不同请求时返回 `409`。单题任务在后台生成
+`analysisStage=analyzed` 的候选；多题任务首轮完成后返回
+`analysisStage=discovered` 的边界候选。
 `subject` 必填；本阶段扫描和 OCR 题框只开放 `math`，非数学返回
-`400 QUESTION_SUBJECT_OCR_UNAVAILABLE`。
+`400 QUESTION_SUBJECT_ANALYSIS_UNSUPPORTED`。
+
+查询和取消：
+
+```http
+GET /api/questions/scans/{id}
+POST /api/questions/scans/{id}/cancel
+```
+
+任务状态为
+`queued|processing|ready|partial|failed|cancelled|expired`，阶段为
+`queued|ocr|grouping|question_analysis|evidence_validation|content_validation|complete`。
+`progress` 返回 `current`、`total` 和 `percent`。仅 `queued|processing` 可取消；
+取消后不再启动后续分析，也不写入未提交结果。
 
 多题逐题分析：
 

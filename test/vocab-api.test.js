@@ -303,6 +303,23 @@ test("到期清单最旧优先、按上限截断且不提前泄露答案", async
       method: "POST",
       body: { subject: "chinese", term: "新词", pinyin: "xin" }
     });
+    const learned = await api(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: {
+        reviews: created.data.items.map((item) => ({
+          itemId: item.id,
+          result: "incorrect"
+        }))
+      }
+    });
+    assert.equal(learned.status, 200);
+    for (const item of created.data.items) {
+      const moved = await api(server, `/api/vocab/items/${item.id}`, {
+        method: "PATCH",
+        body: { dueAt: TODAY }
+      });
+      assert.equal(moved.status, 200);
+    }
 
     const today = await api(server, "/api/vocab/review/today");
     assert.equal(today.status, 200);
@@ -436,6 +453,13 @@ test("字词条目支持调整到期日、归档掌握与删除", async () => {
     });
     const itemId = created.data.items[0].id;
     assert.equal(created.data.items[0].dueAt, TOMORROW);
+    const learned = await api(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: {
+        reviews: [{ itemId, result: "incorrect" }]
+      }
+    });
+    assert.equal(learned.status, 200);
 
     const moved = await api(server, `/api/vocab/items/${itemId}`, {
       method: "PATCH",
@@ -1077,6 +1101,19 @@ test("今日复习清单支持按学科过滤到期与已复习计数", async ()
         }
       });
       assert.equal(enrolled.status, 201);
+      const itemId = enrolled.data.items[0].id;
+      const learned = await api(server, "/api/vocab/reviews", {
+        method: "POST",
+        body: {
+          reviews: [{ itemId, result: "incorrect" }]
+        }
+      });
+      assert.equal(learned.status, 200);
+      const moved = await api(server, `/api/vocab/items/${itemId}`, {
+        method: "PATCH",
+        body: { dueAt: TODAY }
+      });
+      assert.equal(moved.status, 200);
 
       const chinese = await api(server, "/api/vocab/review/today?subject=chinese");
       assert.equal(chinese.status, 200);

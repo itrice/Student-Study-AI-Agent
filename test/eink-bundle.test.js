@@ -51,6 +51,25 @@ async function createVocabItems(server, body) {
     body
   });
   assert.equal(created.status, 201);
+  if (body.dueAt) {
+    const reviewed = await apiJson(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: {
+        reviews: created.data.items.map((item) => ({
+          itemId: item.id,
+          result: "incorrect"
+        }))
+      }
+    });
+    assert.equal(reviewed.status, 200);
+    for (const item of created.data.items) {
+      const moved = await apiJson(server, `/api/vocab/items/${item.id}`, {
+        method: "PATCH",
+        body: { dueAt: body.dueAt }
+      });
+      assert.equal(moved.status, 200);
+    }
+  }
   return created.data;
 }
 
