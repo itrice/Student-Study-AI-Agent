@@ -2355,6 +2355,7 @@ async function handleApi(request, response, url) {
     const statusParam = url.searchParams.get("status");
     const scopeParam = url.searchParams.get("scope");
     const includeUnstartedParam = url.searchParams.get("includeUnstarted");
+    const learnedParam = url.searchParams.get("learned");
     if (
       includeUnstartedParam !== null &&
       includeUnstartedParam !== "true" &&
@@ -2363,8 +2364,17 @@ async function handleApi(request, response, url) {
       throw new HttpError(400, "includeUnstarted 必须是布尔值");
     }
     const includeUnstarted = includeUnstartedParam === "true";
+    if (
+      learnedParam !== null &&
+      learnedParam !== "true" &&
+      learnedParam !== "false"
+    ) {
+      throw new HttpError(400, "learned 必须是布尔值");
+    }
+    const learned = learnedParam === "true";
     const paginate =
       includeUnstarted ||
+      learned ||
       url.searchParams.has("page") ||
       url.searchParams.has("pageSize");
     const page = parseVocabPageNumber(url.searchParams.get("page"));
@@ -2384,6 +2394,7 @@ async function handleApi(request, response, url) {
           : null,
       scope: scopeParam,
       includeUnstarted,
+      learned,
       paginate,
       page,
       pageSize

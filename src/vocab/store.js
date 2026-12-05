@@ -36,6 +36,14 @@ const ITEM_SELECT = `
     ON o.id = i.source_occurrence_id AND i.subject = 'chinese'
 `;
 
+const LEARNED_ITEM_SQL = `(
+  i.last_reviewed_at IS NOT NULL
+  OR EXISTS (
+    SELECT 1 FROM vocab_review_events learned_event
+    WHERE learned_event.item_id = i.id
+  )
+)`;
+
 function mapItem(row) {
   const chinese = row.subject === "chinese";
   return {
@@ -305,6 +313,23 @@ export function createVocabStore(db) {
     return words;
   }
 
+  function learnedItemIds(studentId, subject = null) {
+    const subjectClause = subject ? "AND i.subject = ?" : "";
+    const params = subject ? [studentId, subject] : [studentId];
+    return new Set(
+      db
+        .prepare(
+          `SELECT i.id
+           FROM vocab_items i
+           WHERE i.student_id = ?
+             ${subjectClause}
+             AND ${LEARNED_ITEM_SQL}`
+        )
+        .all(...params)
+        .map((row) => row.id)
+    );
+  }
+
   function mapBookWord({ subject, row, item, location }) {
     const chinese = subject === "chinese";
     const itemId = item?.id ?? null;
@@ -429,10 +454,25 @@ export function createVocabStore(db) {
     status = null,
     scope = null,
     includeUnstarted = false,
+    learned = false,
     paginate = false,
     page = 1,
     pageSize = 20
   }) {
+    if (learned && includeUnstarted) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_LEARNED_UNSTARTED_CONFLICT",
+        "learned=true 不能与 includeUnstarted=true 同时使用"
+      );
+    }
+    if (learned && subject !== "chinese" && subject !== "english") {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_LEARNED_SUBJECT_INVALID",
+        "已学条目查询只支持语文或英语"
+      );
+    }
     if (includeUnstarted) {
       if (subject !== "chinese" && subject !== "english") {
         throw new VocabStoreError(
@@ -463,6 +503,9 @@ export function createVocabStore(db) {
     if (status) {
       clauses.push("i.status = ?");
       params.push(status);
+    }
+    if (learned) {
+      clauses.push(LEARNED_ITEM_SQL);
     }
     const items = db
       .prepare(
@@ -558,8 +601,10 @@ export function createVocabStore(db) {
 
     const words = subjectBookWords(studentId, subject, textbookId);
     const allItems = words.map(({ item }) => item).filter(Boolean);
+    const learnedIds = learnedItemIds(studentId, subject);
     const newItems = words.filter(
-      ({ item }) => !item || (item.status === "active" && !item.lastReviewedAt)
+      ({ item }) =>
+        !item || (item.status === "active" && !learnedIds.has(item.id))
     );
     const settings = getSettings(studentId);
     const savedPlan = db
@@ -605,7 +650,7 @@ export function createVocabStore(db) {
         (item) =>
           attributedIds.has(item.id) &&
           item.status === "active" &&
-          Boolean(item.lastReviewedAt) &&
+          learnedIds.has(item.id) &&
           item.dueAt &&
           item.dueAt <= todayKey
       )
@@ -633,10 +678,12 @@ export function createVocabStore(db) {
       };
     };
     const activeReviewCount = words.filter(
-      ({ item }) => !item || item.status !== "mastered"
+      ({ item }) =>
+        item && learnedIds.has(item.id) && item.status !== "mastered"
     ).length;
     const masteredReviewCount = words.filter(
-      ({ item }) => item?.status === "mastered"
+      ({ item }) =>
+        item && learnedIds.has(item.id) && item.status === "mastered"
     ).length;
 
     return {
@@ -1329,6 +1376,7 @@ export function createVocabStore(db) {
         `${ITEM_SELECT}
          WHERE i.student_id = ? AND i.status = 'active'
            AND i.due_at IS NOT NULL AND i.due_at <= ?
+           AND ${LEARNED_ITEM_SQL}
            ${subjectClause}
          ORDER BY i.due_at, i.id`
       )
@@ -2148,12 +2196,12 @@ export function createVocabStore(db) {
     }
     if (scope === "review") {
       const reviewStatus = status || "active";
-      const resolved = resolveTextbook(studentId, subject);
       const reviewItems = listItems({
         studentId,
         subject,
         status: reviewStatus,
-        scope: "textbook"
+        scope: "textbook",
+        learned: true
       });
       for (const item of reviewItems) {
         items.push({
@@ -2172,63 +2220,6 @@ export function createVocabStore(db) {
               ? item.occurrencePinyin || item.pinyin || ""
               : item.phonetic || "",
           meaning: item.meaning || ""
-        });
-      }
-      const existingTermIds = new Set(reviewItems.map((item) => item.termId));
-      const unstartedWords = subjectBookWords(
-        studentId,
-        subject,
-        resolved.textbookId
-      ).filter(
-        (entry) =>
-          !existingTermIds.has(entry.row.term_id) &&
-          matchesSubjectStatus(entry, reviewStatus)
-      );
-      for (const candidate of unstartedWords) {
-        const { row, location } = candidate;
-        const item = createItem({
-          studentId,
-          subject,
-          termId: row.term_id,
-          sourceOccurrenceId: location.occurrenceId
-        }).item;
-        const prompt = resolveDictationPrompt({
-          subject,
-          mode: resolvedMode,
-          term:
-            subject === "chinese"
-              ? {
-                  pinyinPrimary: row.pinyin_primary,
-                  word: row.word
-                }
-              : {
-                  term: row.word,
-                  meaningZh: row.occurrence_meaning_zh || row.meaning_zh
-                },
-          occurrence:
-            subject === "chinese"
-              ? { pinyinInBook: row.pinyin_in_book }
-              : undefined
-        });
-        items.push({
-          itemId: item.id,
-          termId: row.term_id,
-          occurrenceId: location.occurrenceId,
-          unitId: location.unitId,
-          lessonId: location.lessonId,
-          listType: location.listType,
-          intervalIndex: item.intervalIndex,
-          dueAt: item.dueAt,
-          prompt: prompt.prompt,
-          answer: row.word,
-          detail:
-            subject === "chinese"
-              ? row.pinyin_in_book || row.pinyin_primary || ""
-              : row.occurrence_phonetic || row.phonetic || "",
-          meaning:
-            subject === "chinese"
-              ? row.meaning || ""
-              : row.occurrence_meaning_zh || row.meaning_zh || ""
         });
       }
       return { subject, mode: resolvedMode, status: reviewStatus, items };
