@@ -226,8 +226,16 @@ export class OpenAICompatibleGateway {
     messages,
     tools = [],
     temperature = this.temperature,
-    responseFormat = { type: "json_object" }
+    responseFormat = { type: "json_object" },
+    signal = null
   }) {
+    if (signal?.aborted) {
+      throw new LlmGatewayError(
+        "LLM_REQUEST_ABORTED",
+        "LLM 请求已取消",
+        { status: 409, retryable: false }
+      );
+    }
     if (!this.isConfigured()) {
       throw new LlmGatewayError(
         "LLM_NOT_CONFIGURED",
@@ -285,6 +293,8 @@ export class OpenAICompatibleGateway {
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+      const abortFromCaller = () => controller.abort(signal?.reason);
+      signal?.addEventListener("abort", abortFromCaller, { once: true });
       const startedAt = performance.now();
       try {
         const response = await this.fetchImpl(
@@ -359,6 +369,13 @@ export class OpenAICompatibleGateway {
           raw: resolved.raw || resolved
         };
       } catch (error) {
+        if (signal?.aborted) {
+          throw new LlmGatewayError(
+            "LLM_REQUEST_ABORTED",
+            "LLM 请求已取消",
+            { status: 409, retryable: false }
+          );
+        }
         const normalized =
           error?.name === "AbortError"
             ? new LlmGatewayError(
@@ -380,6 +397,7 @@ export class OpenAICompatibleGateway {
         await this.sleepImpl(this.retryDelayMs * 2 ** attempt);
       } finally {
         clearTimeout(timeout);
+        signal?.removeEventListener("abort", abortFromCaller);
       }
     }
     throw lastError;

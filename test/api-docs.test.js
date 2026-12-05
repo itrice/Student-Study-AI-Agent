@@ -76,6 +76,7 @@ const DOCUMENTED_PATHS = [
   "/api/question-tags",
   "/api/questions/scans",
   "/api/questions/scans/{id}",
+  "/api/questions/scans/{id}/cancel",
   "/api/questions/scans/{id}/selection",
   "/api/questions/scans/{id}/analyze",
   "/api/questions/scans/{id}/import",
@@ -177,7 +178,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 94);
+      assert.equal(operations.length, 95);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -424,6 +425,16 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
     document.components.schemas.CreateQuestionScanInput.required,
     ["subject", "attachmentIds"]
   );
+  assert.equal(
+    document.paths["/api/questions/scans"].post.parameters.find(
+      (parameter) => parameter.name === "Idempotency-Key"
+    ).required,
+    true
+  );
+  assert.equal(
+    document.paths["/api/questions/scans"].post.responses[202] !== undefined,
+    true
+  );
   assert.equal(document.servers[0].url, "https://example.test");
   assert.deepEqual(
     TAGS.map((tag) => tag.name),
@@ -447,7 +458,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    94
+    95
   );
 });
 

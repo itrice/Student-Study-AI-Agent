@@ -1453,13 +1453,17 @@ export class InternalOcrClient {
     mimeType,
     imageIndex = 0,
     sourceWidth,
-    sourceHeight
+    sourceHeight,
+    signal = null
   }) {
     if (!this.isConfigured()) {
       throw new InternalOcrError("OCR_NOT_CONFIGURED", "内部 OCR 未配置");
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const abortFromCaller = () => controller.abort(signal?.reason);
+    if (signal?.aborted) abortFromCaller();
+    else signal?.addEventListener("abort", abortFromCaller, { once: true });
     try {
       const response = await this.fetchImpl(`${this.baseUrl}/v1/ocr/raw`, {
         method: "POST",
@@ -1567,6 +1571,9 @@ export class InternalOcrClient {
           .filter((block) => block?.text)
       };
     } catch (error) {
+      if (signal?.aborted) {
+        throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+      }
       if (error instanceof QuestionScanError) throw error;
       throw new InternalOcrError(
         error.name === "AbortError"
@@ -1579,6 +1586,7 @@ export class InternalOcrClient {
       );
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abortFromCaller);
     }
   }
 }
@@ -1637,8 +1645,19 @@ export class OcrTextQuestionScanner {
     mode = "single",
     subject = "math",
     studentGrade = "",
-    ocrResults: providedOcrResults = null
+    ocrResults: providedOcrResults = null,
+    signal = null,
+    onProgress = null
   }) {
+    const reportProgress = async (stage, current = 0, total = 1) => {
+      if (signal?.aborted) {
+        throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+      }
+      if (onProgress) await onProgress({ stage, current, total });
+      if (signal?.aborted) {
+        throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+      }
+    };
     if (String(subject || "").trim().toLowerCase() !== "math") {
       throw new QuestionScanError(
         "QUESTION_SUBJECT_ANALYSIS_UNSUPPORTED",
@@ -1679,6 +1698,7 @@ export class OcrTextQuestionScanner {
         { status: 422 }
       );
     }
+    await reportProgress("ocr", 0, Math.max(1, imageCount));
     if (!providedOcr) {
       try {
         for (const [index, image] of images.entries()) {
@@ -1693,11 +1713,16 @@ export class OcrTextQuestionScanner {
               mimeType: prepared.mimeType,
               imageIndex: index,
               sourceWidth: prepared.sourceWidth,
-              sourceHeight: prepared.sourceHeight
+              sourceHeight: prepared.sourceHeight,
+              signal
             })
           );
+          await reportProgress("ocr", index + 1, imageCount);
         }
       } catch (error) {
+        if (signal?.aborted) {
+          throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+        }
         if (error instanceof QuestionScanError) throw error;
         throw new QuestionScanError(
           "SCAN_OCR_FAILED",
@@ -1705,6 +1730,8 @@ export class OcrTextQuestionScanner {
           { status: 502, details: { cause: error.name || "Error" } }
         );
       }
+    } else {
+      await reportProgress("ocr", imageCount, imageCount);
     }
     const blocks = ocrResults
       .flatMap((result) => result.blocks)
@@ -1718,6 +1745,7 @@ export class OcrTextQuestionScanner {
         "OCR 没有识别到文字，可重拍或改用手动录入"
       );
     }
+    await reportProgress("grouping", 0, 1);
     const warningsByBlock = detectOcrBlockWarnings(
       blocks,
       this.ocrClient.lowConfidence
@@ -1745,7 +1773,8 @@ export class OcrTextQuestionScanner {
                   ocrText
               }
             ],
-            responseFormat: { type: "json_object" }
+            responseFormat: { type: "json_object" },
+            signal
           });
           rawOutput = responseContent(result.message);
           candidates = normalizeDiscoveredCandidates(
@@ -1758,6 +1787,9 @@ export class OcrTextQuestionScanner {
           }`;
           model = result.model || this.llmGateway.model;
         } catch {
+          if (signal?.aborted) {
+            throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+          }
           fallbackReason = "BOUNDARY_FROM_RULES";
         }
       } else {
@@ -1770,6 +1802,7 @@ export class OcrTextQuestionScanner {
           fallbackReason
         );
       }
+      await reportProgress("grouping", 1, 1);
       await attachInkCoverage(candidates, preparedImages);
       console.log(
         `[question-scan] 多题边界完成 blocks=${blocks.length} ` +
@@ -1797,6 +1830,7 @@ export class OcrTextQuestionScanner {
     let model = "rules";
     if (this.llmGateway?.isConfigured?.()) {
       try {
+        await reportProgress("question_analysis", 0, 1);
         const result = await this.llmGateway.chat({
             messages: [
               {
@@ -1810,7 +1844,8 @@ export class OcrTextQuestionScanner {
                 ocrText
             }
           ],
-          responseFormat: { type: "json_object" }
+          responseFormat: { type: "json_object" },
+          signal
         });
         rawOutput = responseContent(result.message);
         if (candidateNeedsPartRepair(rawOutput)) {
@@ -1840,7 +1875,8 @@ export class OcrTextQuestionScanner {
                     candidateText
                 }
               ],
-              responseFormat: { type: "json_object" }
+              responseFormat: { type: "json_object" },
+              signal
             });
             const merged = mergePartRepair(
               rawOutput,
@@ -1860,6 +1896,9 @@ export class OcrTextQuestionScanner {
         provider = `${this.ocrClient.provider || "ocr"}+${result.provider || "llm"}`;
         model = result.model || this.llmGateway.model;
       } catch (error) {
+        if (signal?.aborted) {
+          throw new QuestionScanError("SCAN_CANCELLED", "扫描任务已取消");
+        }
         if (error?.code === "UNGROUNDED_TEXT") throw error;
         fallbackReason =
           error?.code === "LLM_TIMEOUT"
@@ -1876,6 +1915,7 @@ export class OcrTextQuestionScanner {
         fallbackReason
       );
     }
+    await reportProgress("question_analysis", 1, 1);
     await attachInkCoverage(candidates, preparedImages);
     console.log(
       `[question-scan] OCR 完成 blocks=${blocks.length} ` +

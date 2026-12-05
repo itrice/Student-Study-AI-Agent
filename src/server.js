@@ -46,9 +46,10 @@ import {
 import {
   analyzeQuestionScan,
   confirmQuestionScanBoxes,
-  createQuestionScan,
+  enqueueQuestionScan,
   importQuestionScan
 } from "./question-bank/scan-service.js";
+import { QuestionScanWorker } from "./question-bank/scan-worker.js";
 import { normalizeQuestionTag } from "./question-bank/tags.js";
 import {
   assertQuestionScanSupported,
@@ -92,6 +93,11 @@ const internalOcrTextExtractor =
   createInternalOcrTextExtractorFromEnvironment(process.env);
 const questionScanner = createQuestionScannerFromEnvironment(process.env, {
   gateway: llmGateway
+});
+const questionScanWorker = new QuestionScanWorker({
+  repository,
+  attachmentStore,
+  scanner: questionScanner
 });
 const diagnosisAgent = createDiagnosisAgent({
   repository,
@@ -1039,18 +1045,38 @@ async function handleApi(request, response, url) {
     if (!["single", "multi"].includes(scanMode)) {
       throw new HttpError(400, "扫描模式无效");
     }
-    return sendJson(
-      response,
-      201,
-      await createQuestionScan({
-        repository,
-        attachmentStore,
-        scanner: questionScanner,
-        subject,
-        attachmentIds,
-        scanMode
-      })
+    const idempotencyKey = optionalText(
+      firstHeaderValue(request.headers["idempotency-key"]),
+      200
     );
+    if (!idempotencyKey) {
+      throw new HttpError(400, "创建扫描任务必须提供 Idempotency-Key", {
+        code: "IDEMPOTENCY_KEY_REQUIRED"
+      });
+    }
+    const requestFingerprint = createHash("sha256")
+      .update(
+        JSON.stringify({
+          subject,
+          scanMode,
+          attachmentIds: [...attachmentIds].sort((left, right) => left - right)
+        })
+      )
+      .digest("hex");
+    const queued = await enqueueQuestionScan({
+      repository,
+      subject,
+      attachmentIds,
+      scanMode,
+      idempotencyKey,
+      requestFingerprint
+    });
+    questionScanWorker.enqueue(queued.scan.id);
+    return sendJson(response, 202, {
+      scanId: queued.scan.id,
+      status: queued.scan.status,
+      statusUrl: `/api/questions/scans/${queued.scan.id}`
+    });
   }
 
   const scanImageMatch = url.pathname.match(
@@ -1421,6 +1447,17 @@ async function handleApi(request, response, url) {
         parseId(scanCandidateMatch[2]),
         input
       )
+    );
+  }
+
+  const scanCancelMatch = url.pathname.match(
+    /^\/api\/questions\/scans\/(\d+)\/cancel$/
+  );
+  if (scanCancelMatch && request.method === "POST") {
+    return sendJson(
+      response,
+      200,
+      questionScanWorker.cancel(parseId(scanCancelMatch[1]))
     );
   }
 
@@ -3394,10 +3431,13 @@ server.listen(port, host, () => {
       ? `OCR 扫描：${questionScanner.model}`
       : "OCR 扫描：未配置"
   );
+  questionScanWorker.start();
 });
 
 function shutdown() {
-  server.close(() => {
+  const scanWorkerStopped = questionScanWorker.stop();
+  server.close(async () => {
+    await scanWorkerStopped;
     repository.close();
     process.exit(0);
   });

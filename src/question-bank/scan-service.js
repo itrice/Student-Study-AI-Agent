@@ -28,6 +28,224 @@ function failedScan(
   });
 }
 
+function scanProgressPercent(stage, current, total) {
+  const ratio =
+    Number(total) > 0
+      ? Math.max(0, Math.min(1, Number(current) / Number(total)))
+      : 0;
+  const ranges = {
+    queued: [0, 0],
+    ocr: [5, 30],
+    grouping: [30, 40],
+    question_analysis: [40, 70],
+    evidence_validation: [70, 80],
+    content_validation: [80, 95],
+    complete: [100, 100]
+  };
+  const [start, end] = ranges[stage] || ranges.queued;
+  return Math.round(start + (end - start) * ratio);
+}
+
+function questionScanCancelledError() {
+  const error = new LearningValidationError(
+    "SCAN_CANCELLED",
+    "扫描任务已取消"
+  );
+  error.status = 409;
+  return error;
+}
+
+export async function enqueueQuestionScan({
+  repository,
+  subject: subjectValue,
+  attachmentIds,
+  scanMode = "single",
+  idempotencyKey,
+  requestFingerprint
+}) {
+  const subject = assertQuestionScanSupported(subjectValue);
+  const ids = (Array.isArray(attachmentIds) ? attachmentIds : []).map(Number);
+  if (ids.length !== 1) {
+    throw analysisError(
+      "SCAN_SINGLE_IMAGE_ONLY",
+      "首期只支持单页单图，多图请分别扫描"
+    );
+  }
+  if (!idempotencyKey) {
+    throw analysisError(
+      "IDEMPOTENCY_KEY_REQUIRED",
+      "创建扫描任务必须提供 Idempotency-Key"
+    );
+  }
+  const existing = repository.findQuestionScanByIdempotencyKey(
+    String(idempotencyKey)
+  );
+  if (existing) {
+    if (
+      existing.requestFingerprint &&
+      existing.requestFingerprint !== String(requestFingerprint || "")
+    ) {
+      throw analysisError(
+        "IDEMPOTENCY_KEY_CONFLICT",
+        "该 Idempotency-Key 已用于其他扫描请求",
+        409
+      );
+    }
+    return { scan: existing.scan, replayed: true };
+  }
+  const active = repository.findActiveQuestionScanForAttachment(ids[0]);
+  if (active) {
+    throw analysisError(
+      "SCAN_ALREADY_PROCESSING",
+      "这张图片已有扫描任务正在处理",
+      409
+    );
+  }
+  try {
+    const scan = repository.createQuestionScanTask({
+      subject,
+      attachmentIds: ids,
+      scanMode,
+      status: "queued",
+      stage: "queued",
+      idempotencyKey: String(idempotencyKey),
+      requestFingerprint: String(requestFingerprint || "")
+    });
+    return { scan, replayed: false };
+  } catch (error) {
+    const raced = repository.findQuestionScanByIdempotencyKey(
+      String(idempotencyKey)
+    );
+    if (raced) {
+      if (
+        raced.requestFingerprint &&
+        raced.requestFingerprint !== String(requestFingerprint || "")
+      ) {
+        throw analysisError(
+          "IDEMPOTENCY_KEY_CONFLICT",
+          "该 Idempotency-Key 已用于其他扫描请求",
+          409
+        );
+      }
+      return { scan: raced.scan, replayed: true };
+    }
+    throw error;
+  }
+}
+
+export async function processQuestionScan({
+  repository,
+  attachmentStore,
+  scanner,
+  scanId,
+  signal = null,
+  onProgress = null
+}) {
+  const claimed = repository.claimQuestionScanTask(scanId);
+  if (!claimed) return repository.getQuestionScan(scanId);
+
+  const report = async (stage, current = 0, total = 1) => {
+    if (signal?.aborted) throw questionScanCancelledError();
+    const updated = repository.updateQuestionScanTaskProgress(scanId, {
+      stage,
+      current,
+      total,
+      percent: scanProgressPercent(stage, current, total)
+    });
+    if (!updated) throw questionScanCancelledError();
+    if (onProgress) await onProgress({ stage, current, total });
+  };
+
+  try {
+    if (!scanner?.isConfigured()) {
+      throw analysisError(
+        "SCAN_NOT_CONFIGURED",
+        "当前没有配置内部 OCR，请改用手动录入或在配置后重试",
+        503
+      );
+    }
+    const images = [];
+    for (const image of claimed.images) {
+      const attachment = repository.getAttachment(image.attachmentId, {
+        includeStorageKey: true
+      });
+      if (!attachment) {
+        throw analysisError(
+          "ATTACHMENT_NOT_FOUND",
+          "扫描图片不存在或已被清理",
+          404
+        );
+      }
+      const content = readAttachmentContent(attachment, attachmentStore);
+      images.push({
+        mimeType: content.mimeType,
+        buffer: content.buffer
+      });
+    }
+    await report("ocr", 0, Math.max(1, images.length));
+    const result = await scanner.scan({
+      images,
+      mode: claimed.scanMode,
+      subject: claimed.subject,
+      studentGrade: repository.getStudent()?.grade || "",
+      signal,
+      onProgress: async ({ stage, current, total }) => {
+        await report(stage, current, total);
+      }
+    });
+    if (signal?.aborted) throw questionScanCancelledError();
+    await report("grouping", 1, 1);
+    const candidates = (result.candidates || []).map((candidate) => ({
+      ...candidate,
+      analysisRawJson: result.rawOutput || "",
+      analysisVersion: result.promptVersion || "",
+      promptVersion: result.promptVersion || "",
+      ocrRunId: result.ocr?.runId || "",
+      pageNo: Number(candidate.pageNo) || 1
+    }));
+    const total = Math.max(1, candidates.length);
+    await report("question_analysis", candidates.length, total);
+    await report("evidence_validation", candidates.length, total);
+    await report("content_validation", candidates.length, total);
+    const partial = candidates.some(
+      (candidate) =>
+        candidate.status === "failed" ||
+        candidate.analysisStatus === "failed"
+    );
+    return repository.completeQuestionScanTask(scanId, {
+      candidates,
+      scanner: {
+        provider: result.provider,
+        model: result.model,
+        promptVersion: result.promptVersion
+      },
+      ocr: {
+        ...(result.ocr || {}),
+        runId: result.ocr?.runId || randomUUID()
+      },
+      status: partial ? "partial" : "ready"
+    });
+  } catch (error) {
+    const latest = repository.getQuestionScan(scanId);
+    if (
+      latest?.status === "cancelled" ||
+      error?.code === "SCAN_CANCELLED"
+    ) {
+      return latest;
+    }
+    console.warn("[question-scan] 异步识别失败", {
+      scanId: Number(scanId),
+      code: error?.code || "UNKNOWN",
+      provider: scanner?.provider || "",
+      model: scanner?.model || ""
+    });
+    return repository.failQuestionScanTask(scanId, {
+      code: error?.code || "SCAN_FAILED",
+      message: error?.message || "OCR 识别失败，可重拍或改用手动录入。"
+    });
+  }
+}
+
 export async function createQuestionScan({
   repository,
   attachmentStore,
@@ -269,7 +487,7 @@ export async function analyzeQuestionScan({
   if (scan.status === "expired") {
     throw analysisError("SCAN_EXPIRED", "扫描任务已失效，请重新扫描", 409);
   }
-  if (scan.storedStatus !== "ready") {
+  if (!["ready", "partial"].includes(scan.storedStatus)) {
     throw analysisError(
       "SCAN_NOT_ANALYZABLE",
       "这次扫描没有可分析的候选题目",
@@ -843,7 +1061,7 @@ export async function importQuestionScan({
     throw scanImportError("SCAN_EXPIRED", "扫描任务已失效，请重新扫描", 409);
   }
   assertQuestionScanSupported(scan.subject);
-  if (scan.storedStatus !== "ready") {
+  if (!["ready", "partial"].includes(scan.storedStatus)) {
     throw scanImportError(
       "SCAN_NOT_IMPORTABLE",
       "这次扫描没有可导入的候选题目",

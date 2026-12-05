@@ -4645,9 +4645,13 @@ export class LearningRepository {
     candidates = [],
     scanMode = "single",
     status = "ready",
+    stage = null,
+    errorCode = "",
     errorMessage = "",
     scanner = {},
-    ocr = {}
+    ocr = {},
+    idempotencyKey = "",
+    requestFingerprint = ""
   } = {}) {
     const subject = parseQuestionSubject(subjectValue);
     if (!Array.isArray(attachmentIds) || !attachmentIds.length) {
@@ -4701,16 +4705,42 @@ export class LearningRepository {
         `单次扫描最多 ${MAX_SCAN_CANDIDATES} 道候选，请分批扫描`
       );
     }
-    const normalizedStatus = ["ready", "failed"].includes(status)
+    const normalizedStatus = [
+      "queued",
+      "processing",
+      "ready",
+      "partial",
+      "failed",
+      "cancelled",
+      "expired"
+    ].includes(status)
       ? status
       : "ready";
     const normalizedScanMode = scanMode === "multi" ? "multi" : "single";
-    if (normalizedStatus === "ready" && !candidates.length) {
+    if (
+      ["ready", "partial"].includes(normalizedStatus) &&
+      !candidates.length
+    ) {
       throw new LearningValidationError(
         "SCAN_EMPTY_RESULT",
         "没有识别到候选题，请重拍或改用手动录入"
       );
     }
+    const normalizedStage = [
+      "queued",
+      "ocr",
+      "grouping",
+      "question_analysis",
+      "evidence_validation",
+      "content_validation",
+      "complete"
+    ].includes(stage)
+      ? stage
+      : normalizedStatus === "queued"
+        ? "queued"
+        : normalizedStatus === "processing"
+          ? "ocr"
+          : "complete";
 
     const timestamp = nowIso();
     const expiresAt = new Date(
@@ -4723,20 +4753,29 @@ export class LearningRepository {
       const task = this.db
         .prepare(
           `INSERT INTO question_scan_tasks (
-            student_id, subject, status, scan_mode, error_message, candidate_count,
+            student_id, subject, status, scan_mode, stage, error_code,
+            error_message, candidate_count,
             scanner_provider, scanner_model, prompt_version,
             ocr_provider, ocr_model, ocr_blocks_json, ocr_run_id,
-            ocr_service_version, progress_json,
-            created_at, updated_at, expires_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ocr_service_version, progress_json, idempotency_key,
+            request_fingerprint, created_at, updated_at, expires_at,
+            started_at, completed_at
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?
+          )`
         )
         .run(
           student.id,
           subject,
           normalizedStatus,
           normalizedScanMode,
+          normalizedStage,
+          String(errorCode || "").slice(0, 100),
           String(errorMessage || "").slice(0, 1000),
-          normalizedStatus === "ready" ? candidates.length : 0,
+          ["ready", "partial"].includes(normalizedStatus)
+            ? candidates.length
+            : 0,
           String(scanner.provider || "").slice(0, 100),
           String(scanner.model || "").slice(0, 200),
           String(scanner.promptVersion || "").slice(0, 100),
@@ -4745,10 +4784,34 @@ export class LearningRepository {
           JSON.stringify(Array.isArray(ocr.blocks) ? ocr.blocks : []),
           String(ocr.runId || "").slice(0, 200),
           String(ocr.version || "").slice(0, 200),
-          "{}",
+          JSON.stringify(
+            ["ready", "partial"].includes(normalizedStatus)
+              ? {
+                  current: 1,
+                  total: 1,
+                  percent: 100,
+                  candidates: candidates.length,
+                  updatedAt: timestamp
+                }
+              : {
+                  current: 0,
+                  total: 1,
+                  percent: 0,
+                  candidates: 0,
+                  updatedAt: timestamp
+                }
+          ),
+          String(idempotencyKey || "").slice(0, 200),
+          String(requestFingerprint || "").slice(0, 64),
           timestamp,
           timestamp,
-          expiresAt
+          expiresAt,
+          null,
+          ["ready", "partial", "failed", "cancelled", "expired"].includes(
+            normalizedStatus
+          )
+            ? timestamp
+            : null
         );
       taskId = Number(task.lastInsertRowid);
       const insertImage = this.db.prepare(
@@ -4765,7 +4828,7 @@ export class LearningRepository {
           timestamp
         );
       });
-      if (normalizedStatus === "ready") {
+      if (["ready", "partial"].includes(normalizedStatus)) {
         const insertCandidate = this.db.prepare(
           `INSERT INTO question_scan_candidates (
             scan_task_id, candidate_no, status, completeness_status,
@@ -4883,23 +4946,433 @@ export class LearningRepository {
           this.replaceCandidateFailures(candidateRow.id, failures, timestamp);
         });
       }
-      this.db
-        .prepare(
-          "UPDATE question_scan_tasks SET progress_json = ? WHERE id = ?"
-        )
-        .run(
-          JSON.stringify({
-            candidates: normalizedStatus === "ready" ? candidates.length : 0,
-            updatedAt: timestamp
-          }),
-          taskId
-        );
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
     return this.getQuestionScan(taskId);
+  }
+
+  findQuestionScanByIdempotencyKey(idempotencyKey) {
+    const key = String(idempotencyKey || "").trim();
+    if (!key) return null;
+    const row = this.db
+      .prepare(
+        `SELECT id, request_fingerprint
+         FROM question_scan_tasks
+         WHERE idempotency_key = ?`
+      )
+      .get(key);
+    if (!row) return null;
+    return {
+      id: row.id,
+      requestFingerprint: row.request_fingerprint || "",
+      scan: this.getQuestionScan(row.id)
+    };
+  }
+
+  findActiveQuestionScanForAttachment(attachmentId) {
+    const row = this.db
+      .prepare(
+        `SELECT qst.id
+         FROM question_scan_images qsi
+         JOIN question_scan_tasks qst ON qst.id = qsi.scan_task_id
+         WHERE qsi.attachment_id = ?
+           AND qst.status IN ('queued', 'processing')
+         ORDER BY qst.id DESC
+         LIMIT 1`
+      )
+      .get(Number(attachmentId));
+    return row ? this.getQuestionScan(row.id) : null;
+  }
+
+  claimQuestionScanTask(scanId) {
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = 'processing',
+             stage = 'ocr',
+             progress_json = ?,
+             started_at = COALESCE(started_at, ?),
+             updated_at = ?
+         WHERE id = ? AND status = 'queued'`
+      )
+      .run(
+        JSON.stringify({
+          current: 0,
+          total: 1,
+          percent: 5,
+          updatedAt: timestamp
+        }),
+        timestamp,
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes ? this.getQuestionScan(scanId) : null;
+  }
+
+  updateQuestionScanTaskProgress(
+    scanId,
+    {
+      stage,
+      current = 0,
+      total = 1,
+      percent = 0,
+      errorCode = "",
+      errorMessage = ""
+    } = {}
+  ) {
+    const normalizedStage = [
+      "queued",
+      "ocr",
+      "grouping",
+      "question_analysis",
+      "evidence_validation",
+      "content_validation",
+      "complete"
+    ].includes(stage)
+      ? stage
+      : "ocr";
+    const normalizedTotal = Math.max(1, Number(total) || 1);
+    const normalizedCurrent = Math.max(
+      0,
+      Math.min(normalizedTotal, Number(current) || 0)
+    );
+    const normalizedPercent = Math.max(
+      0,
+      Math.min(100, Number(percent) || 0)
+    );
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET stage = ?,
+             progress_json = ?,
+             error_code = CASE WHEN ? <> '' THEN ? ELSE error_code END,
+             error_message = CASE WHEN ? <> '' THEN ? ELSE error_message END,
+             updated_at = ?
+         WHERE id = ? AND status = 'processing'`
+      )
+      .run(
+        normalizedStage,
+        JSON.stringify({
+          current: normalizedCurrent,
+          total: normalizedTotal,
+          percent: Math.round(normalizedPercent),
+          updatedAt: timestamp
+        }),
+        String(errorCode || ""),
+        String(errorCode || "").slice(0, 100),
+        String(errorMessage || ""),
+        String(errorMessage || "").slice(0, 1000),
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes > 0;
+  }
+
+  failQuestionScanTask(scanId, { code = "", message = "" } = {}) {
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = 'failed',
+             stage = 'complete',
+             error_code = ?,
+             error_message = ?,
+             progress_json = ?,
+             completed_at = ?,
+             updated_at = ?
+         WHERE id = ? AND status IN ('queued', 'processing')`
+      )
+      .run(
+        String(code || "SCAN_FAILED").slice(0, 100),
+        String(message || "题目扫描失败，请重试").slice(0, 1000),
+        JSON.stringify({
+          current: 0,
+          total: 1,
+          percent: 100,
+          updatedAt: timestamp
+        }),
+        timestamp,
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes ? this.getQuestionScan(scanId) : null;
+  }
+
+  cancelQuestionScanTask(scanId) {
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare("SELECT status FROM question_scan_tasks WHERE id = ?")
+        .get(Number(scanId));
+      if (!row) {
+        throw new LearningValidationError(
+          "SCAN_NOT_FOUND",
+          "没有找到这次扫描任务"
+        );
+      }
+      if (!["queued", "processing"].includes(row.status)) {
+        const error = new LearningValidationError(
+          "SCAN_NOT_CANCELLABLE",
+          "当前扫描任务已结束，不能取消"
+        );
+        error.status = 409;
+        throw error;
+      }
+      this.db
+        .prepare(
+          `UPDATE question_scan_tasks
+           SET status = 'cancelled',
+               completed_at = ?,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(timestamp, timestamp, Number(scanId));
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestionScan(scanId);
+  }
+
+  recoverQuestionScanTasks() {
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = 'expired',
+             completed_at = ?,
+             updated_at = ?
+         WHERE status IN ('queued', 'processing')
+           AND expires_at <= ?`
+      )
+      .run(timestamp, timestamp, timestamp);
+    this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = 'queued',
+             stage = 'queued',
+             progress_json = ?,
+             started_at = NULL,
+             updated_at = ?
+         WHERE status = 'processing'`
+      )
+      .run(
+        JSON.stringify({
+          current: 0,
+          total: 1,
+          percent: 0,
+          updatedAt: timestamp
+        }),
+        timestamp
+      );
+    return this.db
+      .prepare(
+        `SELECT id FROM question_scan_tasks
+         WHERE status = 'queued'
+         ORDER BY created_at, id`
+      )
+      .all()
+      .map((row) => Number(row.id));
+  }
+
+  completeQuestionScanTask(
+    scanId,
+    {
+      candidates = [],
+      scanner = {},
+      ocr = {},
+      status = "ready"
+    } = {}
+  ) {
+    const normalizedStatus = status === "partial" ? "partial" : "ready";
+    if (!Array.isArray(candidates) || !candidates.length) {
+      throw new LearningValidationError(
+        "SCAN_EMPTY_RESULT",
+        "没有识别到候选题，请重拍或改用手动录入"
+      );
+    }
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const task = this.db
+        .prepare("SELECT status FROM question_scan_tasks WHERE id = ?")
+        .get(Number(scanId));
+      if (!task) {
+        throw new LearningValidationError(
+          "SCAN_NOT_FOUND",
+          "没有找到这次扫描任务"
+        );
+      }
+      if (task.status !== "processing") {
+        this.db.exec("ROLLBACK");
+        return this.getQuestionScan(scanId);
+      }
+      const insertCandidate = this.db.prepare(
+        `INSERT INTO question_scan_candidates (
+          scan_task_id, candidate_no, status, completeness_status,
+          suspected_wrong, answer_pending, selected, manually_selected,
+          recognized_text, confidence, region_json, analysis_json,
+          imported_question_id, recognition_error, analysis_status,
+          review_status, version, analysis_raw_json, analysis_version,
+          prompt_version, ocr_run_id, page_no, reviewed_by, reviewed_at,
+          imported_at, import_batch_id, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, NULL, ?, ?, ?, 1,
+          ?, ?, ?, ?, ?, '', NULL, NULL, NULL, ?, ?
+        )`
+      );
+      candidates.forEach((candidate, index) => {
+        const candidateNo = index + 1;
+        const analysisStage =
+          candidate.analysisStage === "discovered"
+            ? "discovered"
+            : "analyzed";
+        const candidateStatus = candidate.status === "failed"
+          ? "failed"
+          : candidate.status === "excluded"
+            ? "excluded"
+            : "ready";
+        const analysisStatus = normalizeAnalysisStatus(
+          candidate.analysisStatus,
+          candidateStatus === "failed"
+            ? "failed"
+            : analysisStage === "discovered"
+              ? "pending"
+              : "succeeded"
+        );
+        const reviewStatus = normalizeReviewStatus(
+          candidate.reviewStatus,
+          candidateStatus === "excluded" ? "excluded" : "pending"
+        );
+        const parts =
+          analysisStage === "discovered"
+            ? []
+            : normalizeScanCandidateParts(candidate.parts, {
+                prompt: candidate.text,
+                studentAnswer: candidate.studentAnswer,
+                suggestedAnswer: candidate.suggestedAnswer,
+                confidence: candidate.confidence,
+                pendingReasons: candidate.pendingReasons
+              });
+        const studentAnswer = parts
+          .map((part) => part.studentAnswer)
+          .filter(Boolean)
+          .join("；");
+        const suggestedAnswer = parts
+          .map((part) => part.suggestedAnswer)
+          .filter(Boolean)
+          .join("；");
+        const failures = deriveCandidateFailures({ ...candidate, parts });
+        const answerPending =
+          normalizeScanBoolean(candidate.answerPending) ||
+          parts.some((part) => part.pendingReasons.length > 0) ||
+          failures.some((failure) =>
+            ["ANSWER_MISSING", "NO_ANSWER_REQUIRED"].includes(failure.code)
+          );
+        insertCandidate.run(
+          Number(scanId),
+          candidateNo,
+          candidateStatus,
+          normalizeScanCompleteness(candidate.completenessStatus),
+          normalizeScanBoolean(candidate.suspectedWrong) ? 1 : 0,
+          answerPending ? 1 : 0,
+          String(candidate.text || "").slice(0, 5000),
+          normalizeOptionalConfidence(candidate.confidence),
+          JSON.stringify(normalizeScanRegion(candidate.region)),
+          JSON.stringify({
+            analysisStage,
+            questionNo: Number(candidate.questionNo) || candidateNo,
+            questionType: candidate.questionType || "general",
+            options: Array.isArray(candidate.options)
+              ? candidate.options.slice(0, 20)
+              : [],
+            studentAnswer,
+            suggestedAnswer,
+            parts,
+            fieldOrigins: candidate.fieldOrigins || {},
+            fieldEvidence: candidate.fieldEvidence || {},
+            sourceBlocks: Array.isArray(candidate.sourceBlocks)
+              ? candidate.sourceBlocks.slice(0, 80)
+              : []
+          }),
+          String(candidate.recognitionError || "").slice(0, 1000),
+          analysisStatus,
+          reviewStatus,
+          String(candidate.analysisRawJson || "").slice(0, 1_000_000),
+          String(
+            candidate.analysisVersion || scanner.promptVersion || ""
+          ).slice(0, 100),
+          String(candidate.promptVersion || scanner.promptVersion || "")
+            .slice(0, 100),
+          String(candidate.ocrRunId || ocr.runId || "").slice(0, 200),
+          Number.isInteger(Number(candidate.pageNo))
+            ? Math.max(1, Number(candidate.pageNo))
+            : 1,
+          timestamp,
+          timestamp
+        );
+        const candidateRow = this.db
+          .prepare(
+            `SELECT id FROM question_scan_candidates
+             WHERE scan_task_id = ? AND candidate_no = ?`
+          )
+          .get(Number(scanId), candidateNo);
+        this.replaceCandidateFailures(candidateRow.id, failures, timestamp);
+      });
+      this.db
+        .prepare(
+          `UPDATE question_scan_tasks
+           SET status = ?,
+               stage = 'complete',
+               candidate_count = ?,
+               scanner_provider = ?,
+               scanner_model = ?,
+               prompt_version = ?,
+               ocr_provider = ?,
+               ocr_model = ?,
+               ocr_blocks_json = ?,
+               ocr_run_id = ?,
+               ocr_service_version = ?,
+               progress_json = ?,
+               completed_at = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'processing'`
+        )
+        .run(
+          normalizedStatus,
+          candidates.length,
+          String(scanner.provider || "").slice(0, 100),
+          String(scanner.model || "").slice(0, 200),
+          String(scanner.promptVersion || "").slice(0, 100),
+          String(ocr.provider || "").slice(0, 100),
+          String(ocr.model || "").slice(0, 200),
+          JSON.stringify(Array.isArray(ocr.blocks) ? ocr.blocks : []),
+          String(ocr.runId || "").slice(0, 200),
+          String(ocr.version || "").slice(0, 200),
+          JSON.stringify({
+            current: 1,
+            total: 1,
+            percent: 100,
+            candidates: candidates.length,
+            updatedAt: timestamp
+          }),
+          timestamp,
+          timestamp,
+          Number(scanId)
+        );
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestionScan(scanId);
   }
 
   getQuestionScan(scanId) {
@@ -4909,7 +5382,9 @@ export class LearningRepository {
     if (!row) return null;
     const expired = Date.parse(row.expires_at) <= Date.now();
     const effectiveStatus =
-      row.status === "ready" && expired ? "expired" : row.status;
+      !["failed", "cancelled", "expired"].includes(row.status) && expired
+        ? "expired"
+        : row.status;
     const images = this.db
       .prepare(
         `SELECT si.*,
@@ -4975,14 +5450,37 @@ export class LearningRepository {
           : !analyzedCandidates.length
             ? "discovered"
             : "partially_analyzed";
+    const storedProgress = parseJsonObject(row.progress_json);
+    const progressTotal = Math.max(1, Number(storedProgress.total) || 1);
+    const progressCurrent = Math.max(
+      0,
+      Math.min(progressTotal, Number(storedProgress.current) || 0)
+    );
+    const progressPercent = Math.max(
+      0,
+      Math.min(
+        100,
+        Number.isFinite(Number(storedProgress.percent))
+          ? Number(storedProgress.percent)
+          : Math.round((progressCurrent / progressTotal) * 100)
+      )
+    );
     return {
       id: row.id,
       subject: row.subject,
       status: effectiveStatus,
       storedStatus: row.status,
+      stage: row.stage || "complete",
       expired,
       scanMode: row.scan_mode === "multi" ? "multi" : "single",
       analysisStage,
+      error:
+        row.status === "failed" && row.error_message
+          ? {
+              code: row.error_code || "SCAN_FAILED",
+              message: row.error_message
+            }
+          : null,
       errorMessage: row.error_message,
       candidateCount: row.candidate_count,
       selectedCount: selectedCandidates.length,
@@ -5003,7 +5501,12 @@ export class LearningRepository {
         runId: row.ocr_run_id || "",
         blocks: parseJson(row.ocr_blocks_json)
       },
-      progress: parseJsonObject(row.progress_json),
+      progress: {
+        ...storedProgress,
+        current: progressCurrent,
+        total: progressTotal,
+        percent: progressPercent
+      },
       confirmedCount: candidates.filter(
         (candidate) => candidate.reviewStatus === "confirmed"
       ).length,
@@ -5016,10 +5519,10 @@ export class LearningRepository {
       images,
       candidates,
       canImport:
-        effectiveStatus === "ready" &&
+        ["ready", "partial"].includes(effectiveStatus) &&
         candidates.some((candidate) => candidate.canImport),
       canAnalyze:
-        effectiveStatus === "ready" &&
+        ["ready", "partial"].includes(effectiveStatus) &&
         selectedDiscoveredCandidates.length > 0,
       importStage: "ready",
       createdAt: row.created_at,
@@ -5044,7 +5547,7 @@ export class LearningRepository {
       error.status = 409;
       throw error;
     }
-    if (scan.storedStatus !== "ready") {
+    if (!["ready", "partial"].includes(scan.storedStatus)) {
       throw new LearningValidationError(
         "SCAN_NOT_SELECTABLE",
         "这次扫描没有可选择的候选题目"
@@ -5901,6 +6404,18 @@ export class LearningRepository {
         "SCAN_NOT_FOUND",
         "没有找到这次扫描任务"
       );
+    }
+    if (
+      ["queued", "processing", "cancelled", "expired"].includes(scan.status)
+    ) {
+      const error = new LearningValidationError(
+        "SCAN_NOT_READY_FOR_MANUAL_ENTRY",
+        scan.status === "cancelled"
+          ? "扫描任务已取消，不能补录候选"
+          : "扫描任务尚未结束或已失效，不能补录候选"
+      );
+      error.status = 409;
+      throw error;
     }
     const safeQuestionType = parseQuestionType(scan.subject, questionType);
     const safeRegion = normalizeScanRegion(region, { strict: true });

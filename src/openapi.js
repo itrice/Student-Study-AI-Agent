@@ -1882,6 +1882,7 @@ const questionScanSchema = {
     "id",
     "subject",
     "status",
+    "stage",
     "scanMode",
     "analysisStage",
     "candidateCount",
@@ -1893,6 +1894,7 @@ const questionScanSchema = {
     "importableCount",
     "blockedCount",
     "progress",
+    "error",
     "images",
     "candidates",
     "canAnalyze",
@@ -1907,11 +1909,41 @@ const questionScanSchema = {
     subject: questionSubjectSchema,
     status: {
       type: "string",
-      enum: ["ready", "failed", "expired"],
-      description: "任务有效 24 小时；过期后只读。"
+      enum: [
+        "queued",
+        "processing",
+        "ready",
+        "partial",
+        "failed",
+        "cancelled",
+        "expired"
+      ],
+      description:
+        "queued/processing 为处理中；ready/partial/failed/cancelled/expired 为终态。"
     },
     storedStatus: { type: "string" },
     expired: { type: "boolean" },
+    stage: {
+      type: "string",
+      enum: [
+        "queued",
+        "ocr",
+        "grouping",
+        "question_analysis",
+        "evidence_validation",
+        "content_validation",
+        "complete"
+      ]
+    },
+    error: anyOfNullable({
+      type: "object",
+      required: ["code", "message"],
+      properties: {
+        code: { type: "string" },
+        message: { type: "string" }
+      },
+      additionalProperties: false
+    }),
     scanMode: {
       type: "string",
       enum: ["single", "multi"]
@@ -1929,7 +1961,16 @@ const questionScanSchema = {
     confirmedCount: { type: "integer", minimum: 0 },
     importableCount: { type: "integer", minimum: 0 },
     blockedCount: { type: "integer", minimum: 0 },
-    progress: { type: "object", additionalProperties: true },
+    progress: {
+      type: "object",
+      required: ["current", "total", "percent"],
+      properties: {
+        current: { type: "integer", minimum: 0 },
+        total: { type: "integer", minimum: 1 },
+        percent: { type: "integer", minimum: 0, maximum: 100 }
+      },
+      additionalProperties: true
+    },
     scanner: {
       type: "object",
       properties: {
@@ -2058,7 +2099,7 @@ const createQuestionScanInputSchema = {
       enum: ["single", "multi"],
       default: "single",
       description:
-        "single 直接使用现有单题 OCR+LLM；multi 先只识别题目边界，勾选后再逐题分析。"
+        "single 在后台完成单题 OCR+LLM；multi 在后台先识别题目边界，勾选后再逐题分析。"
     }
   },
   additionalProperties: false
@@ -5138,14 +5179,49 @@ Object.assign(paths, {
   "/api/questions/scans": {
     post: {
       tags: ["题库"],
-      summary: "创建扫描候选任务",
+      summary: "异步创建扫描任务",
       description:
-        "subject 必填，本阶段 OCR 与分析仅开放 math，且必须先通过学科检查。首期只接收一张图片，多图明确拒绝。默认 single 模式直接分析；multi 模式只识别题目边界与题号。OCR 保留书写类型、segments、页码和 null 置信度。候选必须独立确认后才能导入。",
+        "subject 必填，本阶段 OCR 与分析仅开放 math。首期只接收一张图片。接口只创建并排队任务，立即返回 202；客户端轮询 statusUrl。相同 Idempotency-Key 重放返回同一任务，不同请求复用同键返回 409。",
       operationId: "createQuestionScan",
+      parameters: [
+        {
+          name: "Idempotency-Key",
+          in: "header",
+          required: true,
+          description: "扫描请求幂等键，最长 200 字符。",
+          schema: { type: "string", minLength: 1, maxLength: 200 }
+        }
+      ],
       requestBody: requestBody(ref("CreateQuestionScanInput")),
       responses: {
-        201: jsonResponse("扫描任务", ref("QuestionScan")),
-        400: errorResponse("缺少或非法 subject，或当前学科 OCR 尚未开放、图片无效")
+        202: jsonResponse(
+          "扫描任务已排队",
+          {
+            type: "object",
+            required: ["scanId", "status", "statusUrl"],
+            properties: {
+              scanId: { type: "integer", minimum: 1 },
+              status: {
+                type: "string",
+                enum: [
+                  "queued",
+                  "processing",
+                  "ready",
+                  "partial",
+                  "failed",
+                  "cancelled",
+                  "expired"
+                ]
+              },
+              statusUrl: { type: "string" }
+            },
+            additionalProperties: false
+          }
+        ),
+        400: errorResponse(
+          "缺少幂等键、subject 或图片无效，或当前学科 OCR 尚未开放"
+        ),
+        409: errorResponse("幂等键已用于不同请求，或图片已有扫描任务处理中")
       }
     }
   },
@@ -5168,6 +5244,29 @@ Object.assign(paths, {
       responses: {
         200: jsonResponse("扫描任务", ref("QuestionScan")),
         404: errorResponse("没有找到这次扫描任务")
+      }
+    }
+  },
+  "/api/questions/scans/{id}/cancel": {
+    post: {
+      tags: ["题库"],
+      summary: "取消扫描任务",
+      description:
+        "仅 queued/processing 任务可取消。取消后会中止后台 OCR/分析，不再写入后续候选；已经原子提交的结果保留。",
+      operationId: "cancelQuestionScan",
+      parameters: [
+        {
+          name: "id",
+          in: "path",
+          required: true,
+          description: "扫描任务编号",
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      responses: {
+        200: jsonResponse("已取消的扫描任务", ref("QuestionScan")),
+        404: errorResponse("没有找到这次扫描任务"),
+        409: errorResponse("扫描任务已结束，不能取消")
       }
     }
   },

@@ -2565,6 +2565,102 @@ const QUESTION_INTAKE_OCR_AGENT_CHECKSUM_SOURCE = JSON.stringify({
   schema: QUESTION_INTAKE_OCR_AGENT_SCHEMA_SQL
 });
 
+const QUESTION_SCAN_ASYNC_SCHEMA_SQL = `
+  CREATE TABLE question_scan_tasks_v25 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL
+      CHECK (subject IN ('math', 'chinese', 'english')),
+    status TEXT NOT NULL DEFAULT 'ready'
+      CHECK (status IN (
+        'queued', 'processing', 'ready', 'partial', 'failed',
+        'cancelled', 'expired'
+      )),
+    stage TEXT NOT NULL DEFAULT 'complete'
+      CHECK (stage IN (
+        'queued', 'ocr', 'grouping', 'question_analysis',
+        'evidence_validation', 'content_validation', 'complete'
+      )),
+    error_code TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT '',
+    candidate_count INTEGER NOT NULL DEFAULT 0 CHECK (candidate_count >= 0),
+    scanner_provider TEXT NOT NULL DEFAULT '',
+    scanner_model TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    ocr_provider TEXT NOT NULL DEFAULT '',
+    ocr_model TEXT NOT NULL DEFAULT '',
+    ocr_blocks_json TEXT NOT NULL DEFAULT '[]',
+    scan_mode TEXT NOT NULL DEFAULT 'single'
+      CHECK (scan_mode IN ('single', 'multi')),
+    ocr_run_id TEXT NOT NULL DEFAULT '',
+    ocr_service_version TEXT NOT NULL DEFAULT '',
+    progress_json TEXT NOT NULL DEFAULT '{}',
+    idempotency_key TEXT NOT NULL DEFAULT '',
+    request_fingerprint TEXT NOT NULL DEFAULT '',
+    started_at TEXT,
+    completed_at TEXT,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  INSERT INTO question_scan_tasks_v25 (
+    id, student_id, subject, status, stage, error_code, error_message,
+    candidate_count, scanner_provider, scanner_model, prompt_version,
+    created_at, updated_at, expires_at, ocr_provider, ocr_model,
+    ocr_blocks_json, scan_mode, ocr_run_id, ocr_service_version,
+    progress_json, idempotency_key, request_fingerprint, started_at,
+    completed_at
+  )
+  SELECT
+    id, student_id, subject, status,
+    CASE
+      WHEN status IN ('ready', 'failed', 'expired') THEN 'complete'
+      ELSE 'queued'
+    END,
+    '', error_message, candidate_count, scanner_provider, scanner_model,
+    prompt_version, created_at, updated_at, expires_at, ocr_provider,
+    ocr_model, ocr_blocks_json, scan_mode, ocr_run_id,
+    ocr_service_version, progress_json, '', '', NULL,
+    CASE
+      WHEN status IN ('ready', 'failed', 'expired') THEN updated_at
+      ELSE NULL
+    END
+  FROM question_scan_tasks;
+
+  DROP TABLE question_scan_tasks;
+  ALTER TABLE question_scan_tasks_v25 RENAME TO question_scan_tasks;
+
+  CREATE INDEX idx_question_scan_tasks_student
+  ON question_scan_tasks(student_id, created_at, id);
+
+  CREATE INDEX idx_question_scan_tasks_student_subject
+  ON question_scan_tasks(student_id, subject, created_at, id);
+
+  CREATE INDEX idx_question_scan_tasks_status
+  ON question_scan_tasks(status, created_at, id);
+
+  CREATE UNIQUE INDEX idx_question_scan_tasks_idempotency
+  ON question_scan_tasks(idempotency_key)
+  WHERE idempotency_key <> '';
+`;
+
+const QUESTION_SCAN_ASYNC_REQUIRED_COLUMNS = {
+  question_scan_tasks: [
+    "stage",
+    "error_code",
+    "idempotency_key",
+    "request_fingerprint",
+    "started_at",
+    "completed_at"
+  ]
+};
+
+const QUESTION_SCAN_ASYNC_CHECKSUM_SOURCE = JSON.stringify({
+  schema: QUESTION_SCAN_ASYNC_SCHEMA_SQL
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -2868,6 +2964,20 @@ export const SCHEMA_MIGRATIONS = [
       db.exec(QUESTION_INTAKE_OCR_AGENT_SCHEMA_SQL);
       for (const [table, columns] of Object.entries(
         QUESTION_INTAKE_OCR_AGENT_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 25,
+    name: "question_scan_async",
+    checksumSource: QUESTION_SCAN_ASYNC_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(QUESTION_SCAN_ASYNC_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        QUESTION_SCAN_ASYNC_REQUIRED_COLUMNS
       )) {
         assertRequiredColumns(db, table, columns);
       }

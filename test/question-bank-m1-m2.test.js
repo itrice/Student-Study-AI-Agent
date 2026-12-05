@@ -86,6 +86,22 @@ function tableCount(db, table) {
   return db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count;
 }
 
+async function waitForQuestionScan(baseUrl, scanId) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const response = await fetch(
+      `${baseUrl}/api/questions/scans/${scanId}`
+    );
+    assert.equal(response.status, 200);
+    const scan = await response.json();
+    if (["ready", "partial", "failed", "cancelled", "expired"].includes(scan.status)) {
+      return scan;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("扫描任务未在预期时间内结束");
+}
+
 function seedV13Database(databasePath) {
   const db = new DatabaseSync(databasePath);
   migrateDatabase(db, { migrations: SCHEMA_MIGRATIONS.slice(0, 13) });
@@ -418,7 +434,7 @@ test("v13 升级到 v16 保留 15 条现有数据并回填兼容层", () => {
     });
 
     const repository = new LearningRepository(databasePath);
-    assert.equal(repository.getSchemaVersion(), 24);
+    assert.equal(repository.getSchemaVersion(), 25);
     assert.ok(repository.lastBackupPath);
 
     const after = {
@@ -1265,15 +1281,33 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
 
       const scanResponse = await fetch(`${baseUrl}/api/questions/scans`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "http-ocr-pipeline-1"
+        },
         body: JSON.stringify({
           subject: "math",
           attachmentIds: [attachment.id]
         })
       });
-      assert.equal(scanResponse.status, 201);
-      const task = await scanResponse.json();
+      assert.equal(scanResponse.status, 202);
+      const accepted = await scanResponse.json();
+      assert.equal(accepted.status, "queued");
+      assert.equal(
+        accepted.statusUrl,
+        `/api/questions/scans/${accepted.scanId}`
+      );
+      const task = await waitForQuestionScan(baseUrl, accepted.scanId);
       assert.equal(task.status, "ready");
+      assert.equal(task.stage, "complete");
+      assert.deepEqual(
+        {
+          current: task.progress.current,
+          total: task.progress.total,
+          percent: task.progress.percent
+        },
+        { current: 1, total: 1, percent: 100 }
+      );
       assert.equal(task.candidateCount, 2);
       assert.equal(task.selectedCount, 0);
       assert.equal(task.canImport, false);
@@ -1588,15 +1622,19 @@ test("HTTP 多题扫描先定位，勾选后逐题分析", async () => {
 
       const scanResponse = await fetch(`${baseUrl}/api/questions/scans`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "http-multi-pipeline-1"
+        },
         body: JSON.stringify({
           subject: "math",
           attachmentIds: [attachment.id],
           scanMode: "multi"
         })
       });
-      assert.equal(scanResponse.status, 201);
-      const task = await scanResponse.json();
+      assert.equal(scanResponse.status, 202);
+      const accepted = await scanResponse.json();
+      const task = await waitForQuestionScan(baseUrl, accepted.scanId);
       assert.equal(task.scanMode, "multi");
       assert.equal(task.analysisStage, "discovered");
       assert.equal(task.candidateCount, 2);
