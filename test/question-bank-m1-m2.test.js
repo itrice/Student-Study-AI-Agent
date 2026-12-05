@@ -242,8 +242,73 @@ function createScanTask(repository, attachmentId) {
         suspectedWrong: true,
         region: { x: 0, y: 0.9, width: 1, height: 0.1 }
       }
-    ]
+    ].map((candidate) =>
+      candidate.status === "failed"
+        ? candidate
+        : {
+            ...candidate,
+            analysisStatus: "succeeded",
+            reviewStatus: "confirmed"
+          }
+    )
   });
+}
+
+function evidenceForFixtureField(field, value, blocks, preferredIds = []) {
+  const text = String(value || "").trim();
+  if (!text) return null;
+  const preferred = new Set(preferredIds.map(String));
+  const ordered = blocks
+    .map((block, index) => ({
+      ...block,
+      id: block.id || `i1b${index + 1}`
+    }))
+    .sort(
+    (left, right) =>
+      Number(preferred.has(String(right.id))) -
+      Number(preferred.has(String(left.id)))
+    );
+  for (const block of ordered) {
+    const blockText = String(block.text || "");
+    const startCodePoints = Array.from(blockText);
+    const needle = Array.from(text).join("");
+    const start = startCodePoints.join("").indexOf(needle);
+    if (start < 0) continue;
+    return {
+      field,
+      blockId: String(block.id),
+      start: Array.from(startCodePoints.join("").slice(0, start)).length,
+      end:
+        Array.from(startCodePoints.join("").slice(0, start)).length +
+        Array.from(text).length
+    };
+  }
+  return null;
+}
+
+function groundFixtureCandidate(candidate, blocks) {
+  if (!candidate || Array.isArray(candidate.evidence)) return candidate;
+  const preferredIds = Array.isArray(candidate.sourceBlockIds)
+    ? candidate.sourceBlockIds
+    : [];
+  const evidence = [];
+  const add = (field, value) => {
+    const item = evidenceForFixtureField(field, value, blocks, preferredIds);
+    if (item) evidence.push(item);
+  };
+  add("text", candidate.text || candidate.question);
+  (candidate.parts || []).forEach((part, index) => {
+    add(`parts[${index}].prompt`, part.prompt || part.text);
+    add(`parts[${index}].studentAnswer`, part.studentAnswer);
+    add(`parts[${index}].printedAnswer`, part.printedAnswer);
+  });
+  (candidate.options || []).forEach((option, index) => {
+    add(`options[${index}].text`, option.text || option.content);
+  });
+  return {
+    ...candidate,
+    evidence
+  };
 }
 
 function startFakeScanPipeline({
@@ -303,6 +368,11 @@ function startFakeScanPipeline({
               message.content.includes("题目边界整理助手")
           )
         : false;
+      const candidatePayload = isDiscovery
+        ? discoveryCandidates
+        : (isRepair ? repairCandidates : llmCandidates).map((candidate) =>
+            groundFixtureCandidate(candidate, ocrBlocks)
+          );
       response.writeHead(llmStatus, { "Content-Type": "application/json" });
       response.end(
         JSON.stringify(
@@ -314,11 +384,7 @@ function startFakeScanPipeline({
                       content: JSON.stringify({
                         ...(isDiscovery
                           ? { questions: discoveryCandidates }
-                          : {
-                              candidates: isRepair
-                                ? repairCandidates
-                                : llmCandidates
-                            })
+                          : { candidates: candidatePayload })
                       })
                     }
                   }
@@ -352,7 +418,7 @@ test("v13 升级到 v16 保留 15 条现有数据并回填兼容层", () => {
     });
 
     const repository = new LearningRepository(databasePath);
-    assert.equal(repository.getSchemaVersion(), 23);
+    assert.equal(repository.getSchemaVersion(), 24);
     assert.ok(repository.lastBackupPath);
 
     const after = {
@@ -649,6 +715,7 @@ test("拍照选题使用原图的裁剪区域进行 OCR", async () => {
     const task = await createQuestionScan({
       repository,
       attachmentStore: store,
+      subject: "math",
       scanner: {
         isConfigured: () => true,
         provider: "fixture",
@@ -707,6 +774,7 @@ test("扫描未配置和图片读取失败都保留图片且不写正式题库",
     const unconfigured = await createQuestionScan({
       repository,
       attachmentStore: store,
+      subject: "math",
       scanner: { isConfigured: () => false },
       attachmentIds: [attachment.id]
     });
@@ -720,6 +788,7 @@ test("扫描未配置和图片读取失败都保留图片且不写正式题库",
     const readFailure = await createQuestionScan({
       repository,
       attachmentStore: store,
+      subject: "math",
       scanner: {
         isConfigured: () => true,
         scan: async () => {
@@ -736,6 +805,7 @@ test("扫描未配置和图片读取失败都保留图片且不写正式题库",
     const ready = await createQuestionScan({
       repository,
       attachmentStore: store,
+      subject: "math",
       scanner: {
         isConfigured: () => true,
         provider: "fixture",
@@ -839,7 +909,7 @@ test("多题扫描首轮只返回题号和边界，不提前生成小问或答�
     prompts[0].messages[0].content,
     /不分析小问|不建议标准答案/
   );
-  assert.equal(result.promptVersion, "m2-ocr-boundaries-1");
+  assert.equal(result.promptVersion, "m2-ocr-boundaries-2");
   assert.equal(result.candidates.length, 2);
   assert.deepEqual(
     result.candidates.map((candidate) => candidate.questionNo),
@@ -962,6 +1032,7 @@ test("多题勾选后逐题裁剪并复用单题分析，未选题保持边界�
     const task = await createQuestionScan({
       repository,
       attachmentStore: store,
+      subject: "math",
       scanner,
       attachmentIds: [attachment.id],
       scanMode: "multi"
@@ -978,15 +1049,15 @@ test("多题勾选后逐题裁剪并复用单题分析，未选题保持边界�
     });
     assert.ok(allSelected.candidates.every((candidate) => candidate.selected));
     repository.updateQuestionScanSelection(task.id, { action: "clear_all" });
-    await assert.rejects(
-      () =>
-        importQuestionScan({
-          repository,
-          attachmentStore: store,
-          scanId: task.id,
-          candidateIds: [task.candidates[0].id]
-        }),
-      (error) => error.code === "SCAN_CANDIDATE_NOT_SELECTED"
+    const boundaryImport = await importQuestionScan({
+      repository,
+      attachmentStore: store,
+      scanId: task.id,
+      candidateIds: [task.candidates[0].id]
+    });
+    assert.equal(
+      boundaryImport.results[0].errorCode,
+      "CANDIDATE_ANALYSIS_REQUIRED"
     );
 
     const selected = repository.updateQuestionScanSelection(task.id, {
@@ -995,15 +1066,15 @@ test("多题勾选后逐题裁剪并复用单题分析，未选题保持边界�
     });
     assert.equal(selected.canAnalyze, true);
     assert.equal(selected.canImport, false);
-    await assert.rejects(
-      () =>
-        importQuestionScan({
-          repository,
-          attachmentStore: store,
-          scanId: task.id,
-          candidateIds: [task.candidates[0].id]
-        }),
-      (error) => error.code === "SCAN_ANALYSIS_REQUIRED"
+    const unanalyzedImport = await importQuestionScan({
+      repository,
+      attachmentStore: store,
+      scanId: task.id,
+      candidateIds: [task.candidates[0].id]
+    });
+    assert.equal(
+      unanalyzedImport.results[0].errorCode,
+      "CANDIDATE_ANALYSIS_REQUIRED"
     );
 
     const analyzed = await analyzeQuestionScan({
@@ -1038,7 +1109,13 @@ test("多题勾选后逐题裁剪并复用单题分析，未选题保持边界�
     );
     assert.equal(second.analysisStage, "discovered");
     assert.equal(second.parts.length, 0);
-    assert.equal(analyzed.scan.canImport, true);
+    assert.equal(analyzed.scan.canImport, false);
+    const confirmed = repository.confirmQuestionScanCandidate(
+      task.id,
+      first.id,
+      { expectedVersion: first.version }
+    );
+    assert.equal(confirmed.canImport, true);
     assert.equal(repository.listQuestions().length, 0);
     repository.close();
   });
@@ -1050,7 +1127,8 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       ocrBlocks: [
         {
           order: 1,
-          text: "1. 完整题",
+          text:
+            "1. 完整题\nA. 41 B. 42\n圆的半径是多少？3\n圆的面积是多少？28.26",
           bbox: [0, 0, 500, 400],
           confidence: 0.77
         },
@@ -1177,7 +1255,8 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       assert.equal(extractResponse.status, 200);
       const extracted = await extractResponse.json();
       assert.equal(extracted.available, true);
-      assert.equal(extracted.text, "1. 完整题\n2. 残缺题");
+      assert.match(extracted.text, /1\. 完整题/);
+      assert.match(extracted.text, /2\. 残缺题/);
       assert.equal(extracted.provider, "rapidocr");
       assert.equal(extracted.model, "PP-OCRv6-small");
       assert.equal(fake.requests.length, 1);
@@ -1221,7 +1300,9 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       assert.equal(task.candidates[0].questionType, "fill_blank");
       assert.equal(task.candidates[0].options.length, 2);
       assert.equal(task.candidates[0].answerPending, true);
-      assert.ok(task.candidates[0].pendingReasons.includes("LOW_CONFIDENCE"));
+      assert.ok(
+        task.candidates[0].pendingReasons.includes("LOW_OCR_CONFIDENCE")
+      );
       assert.equal(fake.requests.length, 4);
       assert.equal(fake.requests[1].contentType, "image/jpeg");
       assert.equal(fake.requests[1].url, "/v1/ocr/raw");
@@ -1250,7 +1331,10 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
         }
       );
       assert.equal(unselectedImport.status, 400);
-      assert.match((await unselectedImport.json()).error, /已选择/);
+      assert.match(
+        (await unselectedImport.json()).error,
+        /Idempotency-Key/
+      );
 
       const selectWrong = await fetch(
         `${baseUrl}/api/questions/scans/${task.id}/selection`,
@@ -1285,7 +1369,7 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       assert.equal(selected.selectedCount, 1, "只选择完整候选");
       assert.equal(selected.candidates[0].selected, true);
       assert.equal(selected.candidates[1].selected, false);
-      assert.equal(selected.canImport, true);
+      assert.equal(selected.canImport, false);
 
       const editedPartsResponse = await fetch(
         `${baseUrl}/api/questions/scans/${task.id}/candidates/${task.candidates[0].id}`,
@@ -1293,6 +1377,7 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            expectedVersion: task.candidates[0].version,
             parts: [
               {
                 ...task.candidates[0].parts[1],
@@ -1320,15 +1405,35 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
         editedTask.candidates[0].studentAnswer,
         "28.26；3"
       );
+      const confirmedResponse = await fetch(
+        `${baseUrl}/api/questions/scans/${task.id}/candidates/${task.candidates[0].id}/confirm`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            expectedVersion: editedTask.candidates[0].version
+          })
+        }
+      );
+      assert.equal(confirmedResponse.status, 200);
+      const confirmedTask = await confirmedResponse.json();
+      assert.equal(confirmedTask.canImport, true);
 
       const imported = await fetch(
         `${baseUrl}/api/questions/scans/${task.id}/import`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "question-scan-http-1"
+          },
           body: JSON.stringify({
             candidateIds: [task.candidates[0].id],
-            confirmIncomplete: false
+            expectedVersions: {
+              [task.candidates[0].id]:
+                confirmedTask.candidates[0].version
+            },
+            tags: ["期末复习"]
           })
         }
       );
@@ -1348,7 +1453,8 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       assert.equal(final.questions[0].parts.length, 2);
       assert.equal(final.questions[0].parts[0].prompt, "圆的面积是多少？");
       assert.equal(final.questions[0].questionType, "fill_blank");
-      assert.equal(final.questions[0].answerReviewStatus, "pending");
+      assert.equal(final.questions[0].answerReviewStatus, "confirmed");
+      assert.deepEqual(final.questions[0].tags, ["期末复习"]);
       assert.equal(final.questions[0].attachments.length, 1);
       const importedQuestion = await fetch(
         `${baseUrl}/api/questions/${importResult.results[0].questionId}`
@@ -1402,7 +1508,7 @@ test("HTTP 多题扫描先定位，勾选后逐题分析", async () => {
       ocrBlocks: [
         {
           order: 1,
-          text: "6. 第一题",
+          text: "6. 第一题\n第一题答案是多少？",
           bbox: [0, 0, 500, 400],
           confidence: 0.96
         },
@@ -1544,7 +1650,20 @@ test("HTTP 多题扫描先定位，勾选后逐题分析", async () => {
         analyzed.scan.candidates[1].analysisStage,
         "discovered"
       );
-      assert.equal(analyzed.scan.canImport, true);
+      assert.equal(analyzed.scan.canImport, false);
+      const confirmResponse = await fetch(
+        `${baseUrl}/api/questions/scans/${task.id}/candidates/${analyzed.scan.candidates[0].id}/confirm`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            expectedVersion: analyzed.scan.candidates[0].version
+          })
+        }
+      );
+      assert.equal(confirmResponse.status, 200);
+      const confirmed = await confirmResponse.json();
+      assert.equal(confirmed.canImport, true);
 
       const llmRequests = fake.requests.filter(
         (request) => request.url === "/chat/completions"
@@ -1643,6 +1762,20 @@ test("OCR 文本模型不可用时降级为待确认候选并保留字块", asyn
 });
 
 test("答案引用未声明的低置信字块时仍标记待确认", async () => {
+  const blocks = [
+    {
+      order: 1,
+      text: "1. 计算圆的面积",
+      bbox: [20, 20, 700, 100],
+      confidence: 0.96
+    },
+    {
+      order: 2,
+      text: "28.26",
+      bbox: [40, 120, 180, 180],
+      confidence: 0.62
+    }
+  ];
   const scanner = new OcrTextQuestionScanner({
     ocrClient: new InternalOcrClient({
       baseUrl: "https://example.invalid",
@@ -1653,20 +1786,7 @@ test("答案引用未声明的低置信字块时仍标记待确认", async () =>
             modelVersion: "PP-OCRv6-small",
             width: 1000,
             height: 800,
-            blocks: [
-              {
-                order: 1,
-                text: "1. 计算圆的面积",
-                bbox: [20, 20, 700, 100],
-                confidence: 0.96
-              },
-              {
-                order: 2,
-                text: "28.26",
-                bbox: [40, 120, 180, 180],
-                confidence: 0.62
-              }
-            ]
+            blocks
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
@@ -1680,15 +1800,23 @@ test("答案引用未声明的低置信字块时仍标记待确认", async () =>
         message: {
           content: JSON.stringify({
             candidates: [
-              {
-                text: "1. 计算圆的面积",
-                questionType: "fill_blank",
-                studentAnswer: "28.26",
-                suggestedAnswer: "28.26",
-                completeness: "complete",
-                answerPending: false,
-                sourceBlockIds: ["i1b1"]
-              }
+              groundFixtureCandidate(
+                {
+                  text: "1. 计算圆的面积",
+                  questionType: "fill_blank",
+                  completeness: "complete",
+                  answerPending: false,
+                  parts: [
+                    {
+                      prompt: "1. 计算圆的面积",
+                      studentAnswer: "28.26",
+                      suggestedAnswer: "28.26",
+                      answerType: "number"
+                    }
+                  ]
+                },
+                blocks
+              )
             ]
           })
         }
@@ -1702,7 +1830,7 @@ test("答案引用未声明的低置信字块时仍标记待确认", async () =>
   assert.ok(result.candidates[0].pendingReasons.includes("LOW_CONFIDENCE"));
 });
 
-test("模型漏报 sourceBlockIds 时按 OCR 文本补齐两行候选区域", async () => {
+test("模型没有字段证据时拒绝不可追溯的文字", async () => {
   const scanner = new OcrTextQuestionScanner({
     ocrClient: new InternalOcrClient({
       baseUrl: "https://example.invalid",
@@ -1766,23 +1894,25 @@ test("模型漏报 sourceBlockIds 时按 OCR 文本补齐两行候选区域", as
       })
     }
   });
-  const result = await scanner.scan({
-    images: [{ mimeType: "image/png", buffer: SCAN_SHORT_PNG }]
-  });
-  const candidate = result.candidates[0];
-  assert.deepEqual(
-    candidate.sourceBlocks.map((block) => block.id),
-    ["i1b2", "i1b3", "i1b4"]
-  );
-  assert.ok(candidate.region.height > 0.35);
-  assert.equal(
-    candidate.pendingReasons.includes("MISSING_SOURCE_BLOCKS"),
-    false
+  await assert.rejects(
+    () =>
+      scanner.scan({
+        images: [{ mimeType: "image/png", buffer: SCAN_SHORT_PNG }]
+      }),
+    (error) => error.code === "UNGROUNDED_TEXT"
   );
 });
 
 test("结构修复失败时按问句拆分两个小问", async () => {
   let calls = 0;
+  const blocks = [
+    {
+      order: 1,
+      text: "人民公园有一个半径为200 dm的圆形人工湖。至少需要多少米护栏？这个人工湖的占地面积是多少平方米？",
+      bbox: [20, 30, 950, 150],
+      confidence: 0.98
+    }
+  ];
   const scanner = new OcrTextQuestionScanner({
     ocrClient: new InternalOcrClient({
       baseUrl: "https://example.invalid",
@@ -1793,14 +1923,7 @@ test("结构修复失败时按问句拆分两个小问", async () => {
             modelVersion: "PP-OCRv6-small",
             width: 1000,
             height: 200,
-            blocks: [
-              {
-                order: 1,
-                text: "人民公园有一个半径为200 dm的圆形人工湖。至少需要多少米护栏？这个人工湖的占地面积是多少平方米？",
-                bbox: [20, 30, 950, 150],
-                confidence: 0.98
-              }
-            ]
+            blocks
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
@@ -1817,14 +1940,17 @@ test("结构修复失败时按问句拆分两个小问", async () => {
           message: {
             content: JSON.stringify({
               candidates: [
-                {
-                  text: "人民公园有一个半径为200 dm的圆形人工湖。至少需要多少米护栏？这个人工湖的占地面积是多少平方米？",
-                  questionType: "short_answer",
-                  completeness: "complete",
-                  answerPending: false,
-                  confidence: 0.98,
-                  region: { x: 0.02, y: 0.15, width: 0.93, height: 0.6 }
-                }
+                groundFixtureCandidate(
+                  {
+                    text: "人民公园有一个半径为200 dm的圆形人工湖。至少需要多少米护栏？这个人工湖的占地面积是多少平方米？",
+                    questionType: "short_answer",
+                    completeness: "complete",
+                    answerPending: false,
+                    confidence: 0.98,
+                    region: { x: 0.02, y: 0.15, width: 0.93, height: 0.6 }
+                  },
+                  blocks
+                )
               ]
             })
           }
@@ -1844,6 +1970,15 @@ test("结构修复失败时按问句拆分两个小问", async () => {
 });
 
 test("多小问保留系统答案建议并对公式不足标记待确认", async () => {
+  const blocks = [
+    {
+      order: 1,
+      text:
+        "求圆的面积和周长\n求面积\n28.26\n根据图中公式求周长",
+      bbox: [20, 20, 700, 100],
+      confidence: 0.98
+    }
+  ];
   const scanner = new OcrTextQuestionScanner({
     ocrClient: new InternalOcrClient({
       baseUrl: "https://example.invalid",
@@ -1854,14 +1989,7 @@ test("多小问保留系统答案建议并对公式不足标记待确认", async
             modelVersion: "PP-OCRv6-small",
             width: 1000,
             height: 800,
-            blocks: [
-              {
-                order: 1,
-                text: "求圆的面积和周长",
-                bbox: [20, 20, 700, 100],
-                confidence: 0.98
-              }
-            ]
+            blocks
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
@@ -1875,7 +2003,7 @@ test("多小问保留系统答案建议并对公式不足标记待确认", async
         message: {
           content: JSON.stringify({
             candidates: [
-              {
+              groundFixtureCandidate({
                 text: "求圆的面积和周长",
                 questionType: "composite",
                 parts: [
@@ -1906,7 +2034,7 @@ test("多小问保留系统答案建议并对公式不足标记待确认", async
                 answerPending: false,
                 sourceBlockIds: ["i1b1"],
                 region: { x: 0, y: 0, width: 1, height: 1 }
-              }
+              }, blocks)
             ]
           })
         }
@@ -2078,6 +2206,7 @@ test("题框确认未修改时复用 OCR，修改或低置信时回退重新识�
     const cached = await confirmQuestionScanBoxes({
       repository,
       attachmentStore: store,
+      subject: "math",
       scanner,
       attachmentId: attachment.id,
       scanMode: "single",
@@ -2101,6 +2230,7 @@ test("题框确认未修改时复用 OCR，修改或低置信时回退重新识�
     const modified = await confirmQuestionScanBoxes({
       repository,
       attachmentStore: store,
+      subject: "math",
       scanner,
       attachmentId: attachment.id,
       scanMode: "multi",

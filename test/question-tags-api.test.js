@@ -85,6 +85,8 @@ async function createScanFixture(directory, candidateCount = 1) {
     suspectedWrong: true,
     answerPending: false,
     suggestedAnswer: "42",
+    reviewStatus: "confirmed",
+    analysisStatus: "succeeded",
     region: {
       x: 0,
       y: index / candidateCount,
@@ -494,7 +496,7 @@ test("题库索引迁移兼容已有数据库并保留现有标签", async () =>
 
     const migrated = new LearningRepository(databasePath);
     try {
-      assert.equal(migrated.getSchemaVersion(), 23);
+      assert.equal(migrated.getSchemaVersion(), 24);
       assert.deepEqual(migrated.getQuestion(questionId).tags, ["历史标签"]);
       assert.equal(migrated.getQuestion(questionId).subject, "math");
       assert.ok(

@@ -83,8 +83,8 @@ export function assertQuestionScanSupported(subject) {
   const parsed = parseQuestionSubject(subject);
   if (parsed !== "math") {
     throw new LearningValidationError(
-      "QUESTION_SUBJECT_OCR_UNAVAILABLE",
-      "当前学科识别尚未开放"
+      "QUESTION_SUBJECT_ANALYSIS_UNSUPPORTED",
+      "当前只支持数学题目的 OCR 与结构化分析"
     );
   }
   return parsed;

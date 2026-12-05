@@ -126,7 +126,7 @@ test("v22 升级为 v23 时保留依赖数据且 subject 无默认值", () => {
 
     const repository = new LearningRepository(databasePath);
     try {
-      assert.equal(repository.getSchemaVersion(), 23);
+      assert.equal(repository.getSchemaVersion(), 24);
       const question = repository.getQuestion(mistakeId);
       assert.equal(question.subject, "math");
       assert.deepEqual(question.tags, ["旧标签"]);
@@ -266,7 +266,10 @@ test("HTTP 题库、扫描、题框、标签和复习接口强制显式学科", 
       body: { subject: "chinese", attachmentIds: [1] }
     });
     assert.equal(nonMathScan.status, 400);
-    assert.equal(nonMathScan.body.code, "QUESTION_SUBJECT_OCR_UNAVAILABLE");
+    assert.equal(
+      nonMathScan.body.code,
+      "QUESTION_SUBJECT_ANALYSIS_UNSUPPORTED"
+    );
 
     const nonMathBoxes = await api(
       server.baseUrl,
@@ -274,7 +277,10 @@ test("HTTP 题库、扫描、题框、标签和复习接口强制显式学科", 
       { method: "POST", body: { subject: "english" } }
     );
     assert.equal(nonMathBoxes.status, 400);
-    assert.equal(nonMathBoxes.body.code, "QUESTION_SUBJECT_OCR_UNAVAILABLE");
+    assert.equal(
+      nonMathBoxes.body.code,
+      "QUESTION_SUBJECT_ANALYSIS_UNSUPPORTED"
+    );
 
     const chinese = await api(server.baseUrl, "/api/mistakes", {
       method: "POST",

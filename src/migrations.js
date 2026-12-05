@@ -2375,6 +2375,196 @@ const QUESTION_MULTISUBJECT_CHECKSUM_SOURCE = JSON.stringify({
   schema: QUESTION_MULTISUBJECT_SCHEMA_SQL
 });
 
+const QUESTION_INTAKE_OCR_AGENT_SCHEMA_SQL = `
+  ALTER TABLE question_scan_tasks
+    ADD COLUMN ocr_run_id TEXT NOT NULL DEFAULT '';
+  ALTER TABLE question_scan_tasks
+    ADD COLUMN ocr_service_version TEXT NOT NULL DEFAULT '';
+  ALTER TABLE question_scan_tasks
+    ADD COLUMN progress_json TEXT NOT NULL DEFAULT '{}';
+
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN analysis_status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (analysis_status IN ('pending', 'running', 'succeeded', 'failed'));
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN review_status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (review_status IN ('pending', 'confirmed', 'excluded'));
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0);
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN analysis_raw_json TEXT NOT NULL DEFAULT '';
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN analysis_version TEXT NOT NULL DEFAULT '';
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN prompt_version TEXT NOT NULL DEFAULT '';
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN ocr_run_id TEXT NOT NULL DEFAULT '';
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN page_no INTEGER NOT NULL DEFAULT 1 CHECK (page_no > 0);
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN reviewed_by TEXT NOT NULL DEFAULT '';
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN reviewed_at TEXT;
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN imported_at TEXT;
+  ALTER TABLE question_scan_candidates
+    ADD COLUMN import_batch_id INTEGER;
+
+  UPDATE question_scan_candidates
+  SET analysis_status = CASE
+        WHEN status = 'failed' THEN 'failed'
+        WHEN json_extract(analysis_json, '$.analysisStage') = 'discovered'
+          THEN 'pending'
+        ELSE 'succeeded'
+      END,
+      review_status = CASE
+        WHEN imported_question_id IS NOT NULL THEN 'confirmed'
+        WHEN status = 'excluded' THEN 'excluded'
+        ELSE 'pending'
+      END,
+      imported_at = CASE
+        WHEN imported_question_id IS NOT NULL THEN updated_at
+        ELSE NULL
+      END;
+
+  CREATE TABLE candidate_failures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id INTEGER NOT NULL,
+    code TEXT NOT NULL,
+    severity TEXT NOT NULL CHECK (severity IN ('blocker', 'warning')),
+    retryable INTEGER NOT NULL DEFAULT 0 CHECK (retryable IN (0, 1)),
+    target_json TEXT NOT NULL DEFAULT '{}',
+    resolution TEXT NOT NULL DEFAULT 'user_override',
+    resolved_by TEXT NOT NULL DEFAULT '',
+    resolved_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(candidate_id)
+      REFERENCES question_scan_candidates(id) ON DELETE CASCADE,
+    UNIQUE(candidate_id, code)
+  );
+
+  CREATE INDEX idx_candidate_failures_unresolved
+  ON candidate_failures(candidate_id, severity, resolved_at);
+
+  CREATE TABLE question_source_regions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL,
+    attachment_id INTEGER NOT NULL,
+    page_no INTEGER NOT NULL DEFAULT 1 CHECK (page_no > 0),
+    region_json TEXT NOT NULL DEFAULT '{}',
+    candidate_id INTEGER,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(question_id) REFERENCES mistakes(id) ON DELETE CASCADE,
+    FOREIGN KEY(attachment_id) REFERENCES attachments(id) ON DELETE CASCADE,
+    FOREIGN KEY(candidate_id)
+      REFERENCES question_scan_candidates(id) ON DELETE SET NULL,
+    UNIQUE(question_id, candidate_id)
+  );
+
+  CREATE INDEX idx_question_source_regions_question
+  ON question_source_regions(question_id, page_no, id);
+
+  CREATE TABLE question_scan_import_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_task_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_json TEXT NOT NULL DEFAULT '{}',
+    response_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'in_progress'
+      CHECK (status IN ('in_progress', 'completed', 'failed')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    FOREIGN KEY(scan_task_id)
+      REFERENCES question_scan_tasks(id) ON DELETE CASCADE,
+    UNIQUE(idempotency_key)
+  );
+
+  CREATE TABLE question_scan_import_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id INTEGER NOT NULL,
+    candidate_id INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    question_id INTEGER,
+    error_code TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(batch_id)
+      REFERENCES question_scan_import_batches(id) ON DELETE CASCADE,
+    FOREIGN KEY(candidate_id)
+      REFERENCES question_scan_candidates(id) ON DELETE CASCADE,
+    UNIQUE(batch_id, candidate_id)
+  );
+`;
+
+const QUESTION_INTAKE_OCR_AGENT_REQUIRED_COLUMNS = {
+  question_scan_tasks: [
+    "ocr_run_id",
+    "ocr_service_version",
+    "progress_json"
+  ],
+  question_scan_candidates: [
+    "analysis_status",
+    "review_status",
+    "version",
+    "analysis_raw_json",
+    "analysis_version",
+    "prompt_version",
+    "ocr_run_id",
+    "page_no",
+    "reviewed_by",
+    "reviewed_at",
+    "imported_at",
+    "import_batch_id"
+  ],
+  candidate_failures: [
+    "candidate_id",
+    "code",
+    "severity",
+    "retryable",
+    "target_json",
+    "resolution",
+    "resolved_by",
+    "resolved_at",
+    "created_at",
+    "updated_at"
+  ],
+  question_source_regions: [
+    "question_id",
+    "attachment_id",
+    "page_no",
+    "region_json",
+    "candidate_id",
+    "created_at"
+  ],
+  question_scan_import_batches: [
+    "scan_task_id",
+    "idempotency_key",
+    "request_json",
+    "response_json",
+    "status",
+    "created_at",
+    "updated_at",
+    "completed_at"
+  ],
+  question_scan_import_items: [
+    "batch_id",
+    "candidate_id",
+    "status",
+    "question_id",
+    "error_code",
+    "error_message",
+    "tags_json",
+    "created_at"
+  ]
+};
+
+const QUESTION_INTAKE_OCR_AGENT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: QUESTION_INTAKE_OCR_AGENT_SCHEMA_SQL
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -2668,6 +2858,19 @@ export const SCHEMA_MIGRATIONS = [
       db.exec(QUESTION_MULTISUBJECT_SCHEMA_SQL);
       assertRequiredColumnWithoutDefault(db, "mistakes", "subject");
       assertRequiredColumnWithoutDefault(db, "question_scan_tasks", "subject");
+    }
+  },
+  {
+    version: 24,
+    name: "question_intake_ocr_agent",
+    checksumSource: QUESTION_INTAKE_OCR_AGENT_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(QUESTION_INTAKE_OCR_AGENT_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        QUESTION_INTAKE_OCR_AGENT_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
     }
   }
 ];
