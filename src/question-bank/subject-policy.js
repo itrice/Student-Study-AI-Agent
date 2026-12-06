@@ -4,6 +4,8 @@ export const QUESTION_SUBJECTS = Object.freeze(["math", "chinese", "english"]);
 
 const MATH_QUESTION_TYPES = Object.freeze([
   "general",
+  "calculation",
+  "word_problem",
   "single_choice",
   "multiple_choice",
   "true_false",
@@ -12,6 +14,12 @@ const MATH_QUESTION_TYPES = Object.freeze([
   "proof",
   "drawing",
   "composite"
+]);
+
+export const CALCULATION_LAYOUTS = Object.freeze([
+  "horizontal",
+  "vertical",
+  "stepwise"
 ]);
 
 export const QUESTION_SUBJECT_POLICIES = Object.freeze({
@@ -77,6 +85,24 @@ export function parseQuestionType(
     );
   }
   return questionType;
+}
+
+export function parseCalculationLayout(questionType, value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (questionType !== "calculation") {
+    throw new LearningValidationError(
+      "QUESTION_LAYOUT_NOT_APPLICABLE",
+      "只有计算题可以设置计算布局"
+    );
+  }
+  const layout = String(value).trim();
+  if (!CALCULATION_LAYOUTS.includes(layout)) {
+    throw new LearningValidationError(
+      "QUESTION_CALCULATION_LAYOUT_INVALID",
+      "计算布局必须为 horizontal、vertical 或 stepwise"
+    );
+  }
+  return layout;
 }
 
 export function assertQuestionScanSupported(subject) {

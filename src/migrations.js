@@ -2661,6 +2661,149 @@ const QUESTION_SCAN_ASYNC_CHECKSUM_SOURCE = JSON.stringify({
   schema: QUESTION_SCAN_ASYNC_SCHEMA_SQL
 });
 
+const QUESTION_BASIC_TYPES_SCHEMA_SQL = `
+  PRAGMA defer_foreign_keys = ON;
+
+  CREATE TABLE mistakes_v26 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL
+      CHECK (subject IN ('math', 'chinese', 'english')),
+    question TEXT NOT NULL,
+    student_answer TEXT NOT NULL DEFAULT '',
+    correct_answer TEXT NOT NULL,
+    analysis TEXT NOT NULL DEFAULT '',
+    knowledge_point TEXT NOT NULL,
+    error_type TEXT NOT NULL,
+    hint TEXT NOT NULL,
+    method_steps TEXT NOT NULL DEFAULT '[]',
+    common_errors TEXT NOT NULL DEFAULT '[]',
+    diagnosis TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'new',
+    consecutive_correct INTEGER NOT NULL DEFAULT 0,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    due_at TEXT,
+    last_reviewed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    textbook_id INTEGER REFERENCES textbooks(id),
+    curriculum_point_id INTEGER REFERENCES curriculum_points(id),
+    curriculum_status TEXT NOT NULL DEFAULT 'legacy'
+      CHECK (curriculum_status IN (
+        'legacy', 'mapped', 'unmapped', 'needs_confirmation'
+      )),
+    question_type TEXT NOT NULL DEFAULT 'general'
+      CHECK (question_type IN (
+        'general', 'calculation', 'word_problem', 'single_choice',
+        'multiple_choice', 'true_false', 'fill_blank', 'short_answer',
+        'proof', 'drawing', 'composite'
+      )),
+    calculation_layout TEXT
+      CHECK (
+        calculation_layout IS NULL OR (
+          question_type = 'calculation' AND
+          calculation_layout IN ('horizontal', 'vertical', 'stepwise')
+        )
+      ),
+    completeness_status TEXT NOT NULL DEFAULT 'confirmed'
+      CHECK (completeness_status IN ('confirmed', 'incomplete', 'unknown')),
+    source_status TEXT NOT NULL DEFAULT 'legacy'
+      CHECK (source_status IN ('legacy', 'none', 'pending', 'confirmed')),
+    answer_review_status TEXT NOT NULL DEFAULT 'confirmed'
+      CHECK (answer_review_status IN ('confirmed', 'pending', 'conflict')),
+    eink_fit_status TEXT NOT NULL DEFAULT 'unchecked'
+      CHECK (eink_fit_status IN ('unchecked', 'fit', 'unfit')),
+    FOREIGN KEY(student_id) REFERENCES students(id)
+  );
+
+  INSERT INTO mistakes_v26 (
+    id, student_id, subject, question, student_answer, correct_answer,
+    analysis, knowledge_point, error_type, hint, method_steps, common_errors,
+    diagnosis, status, consecutive_correct, attempt_count, due_at,
+    last_reviewed_at, created_at, updated_at, revision, textbook_id,
+    curriculum_point_id, curriculum_status, question_type, calculation_layout,
+    completeness_status, source_status, answer_review_status, eink_fit_status
+  )
+  SELECT
+    id, student_id, subject, question, student_answer, correct_answer,
+    analysis, knowledge_point, error_type, hint, method_steps, common_errors,
+    diagnosis, status, consecutive_correct, attempt_count, due_at,
+    last_reviewed_at, created_at, updated_at, revision, textbook_id,
+    curriculum_point_id, curriculum_status, question_type, NULL,
+    completeness_status, source_status, answer_review_status, eink_fit_status
+  FROM mistakes;
+
+  DROP TABLE mistakes;
+  ALTER TABLE mistakes_v26 RENAME TO mistakes;
+
+  CREATE INDEX idx_mistakes_curriculum
+  ON mistakes(student_id, textbook_id, curriculum_point_id);
+
+  CREATE INDEX idx_mistakes_due
+  ON mistakes(status, due_at);
+
+  CREATE INDEX idx_mistakes_student_subject_status_due
+  ON mistakes(student_id, subject, status, due_at);
+
+  CREATE TABLE question_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL
+      CHECK (subject IN ('math', 'chinese', 'english')),
+    title TEXT NOT NULL DEFAULT '',
+    group_type TEXT NOT NULL DEFAULT 'general'
+      CHECK (group_type IN ('calculation_set', 'reading_set', 'general')),
+    source_attachment_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(source_attachment_id) REFERENCES attachments(id)
+      ON DELETE SET NULL
+  );
+
+  CREATE TABLE question_group_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id INTEGER NOT NULL,
+    question_id INTEGER NOT NULL,
+    position INTEGER NOT NULL CHECK (position > 0),
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(group_id) REFERENCES question_groups(id) ON DELETE CASCADE,
+    FOREIGN KEY(question_id) REFERENCES mistakes(id) ON DELETE CASCADE,
+    UNIQUE(group_id, question_id),
+    UNIQUE(question_id)
+  );
+
+  CREATE INDEX idx_question_groups_student_subject
+  ON question_groups(student_id, subject, created_at, id);
+
+  CREATE INDEX idx_question_group_items_group_position
+  ON question_group_items(group_id, position);
+`;
+
+const QUESTION_BASIC_TYPES_REQUIRED_COLUMNS = {
+  mistakes: ["question_type", "calculation_layout"],
+  question_groups: [
+    "student_id",
+    "subject",
+    "title",
+    "group_type",
+    "source_attachment_id",
+    "created_at",
+    "updated_at"
+  ],
+  question_group_items: [
+    "group_id",
+    "question_id",
+    "position",
+    "created_at"
+  ]
+};
+
+const QUESTION_BASIC_TYPES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: QUESTION_BASIC_TYPES_SCHEMA_SQL
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -2978,6 +3121,20 @@ export const SCHEMA_MIGRATIONS = [
       db.exec(QUESTION_SCAN_ASYNC_SCHEMA_SQL);
       for (const [table, columns] of Object.entries(
         QUESTION_SCAN_ASYNC_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 26,
+    name: "question_basic_types_and_groups",
+    checksumSource: QUESTION_BASIC_TYPES_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(QUESTION_BASIC_TYPES_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        QUESTION_BASIC_TYPES_REQUIRED_COLUMNS
       )) {
         assertRequiredColumns(db, table, columns);
       }

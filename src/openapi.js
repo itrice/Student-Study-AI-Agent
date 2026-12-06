@@ -1274,6 +1274,8 @@ const createMistakeInputSchema = {
       type: "string",
       enum: [
         "general",
+        "calculation",
+        "word_problem",
         "single_choice",
         "multiple_choice",
         "true_false",
@@ -1285,6 +1287,13 @@ const createMistakeInputSchema = {
       ],
       default: "general",
       description: "必须属于该学科允许的题型；语文、英语当前仅支持 general。"
+    },
+    calculationLayout: {
+      ...anyOfNullable({
+        type: "string",
+        enum: ["horizontal", "vertical", "stepwise"]
+      }),
+      description: "仅计算题可设置。"
     },
     question: { type: "string", maxLength: 3000 },
     studentAnswer: { type: "string", maxLength: 1000 },
@@ -1336,6 +1345,8 @@ const updateMistakeInputSchema = {
       type: "string",
       enum: [
         "general",
+        "calculation",
+        "word_problem",
         "single_choice",
         "multiple_choice",
         "true_false",
@@ -1346,6 +1357,13 @@ const updateMistakeInputSchema = {
         "composite"
       ],
       description: "按原题学科校验；语文、英语当前仅支持 general。"
+    },
+    calculationLayout: {
+      ...anyOfNullable({
+        type: "string",
+        enum: ["horizontal", "vertical", "stepwise"]
+      }),
+      description: "仅计算题可设置；改为其他题型时自动清空。"
     },
     question: { type: "string", maxLength: 3000 },
     studentAnswer: { type: "string", maxLength: 1000 },
@@ -1578,6 +1596,13 @@ const questionSchema = {
     errorType: { type: "string" },
     revision: { type: "integer", minimum: 1 },
     questionType: { type: "string" },
+    calculationLayout: anyOfNullable({
+      type: "string",
+      enum: ["horizontal", "vertical", "stepwise"]
+    }),
+    groupId: anyOfNullable({ type: "integer", minimum: 1 }),
+    groupPosition: anyOfNullable({ type: "integer", minimum: 1 }),
+    groupTitle: { type: "string" },
     completenessStatus: {
       type: "string",
       enum: ["confirmed", "incomplete", "unknown"]
@@ -1786,6 +1811,8 @@ const questionScanCandidateSchema = {
       type: "string",
       enum: [
         "general",
+        "calculation",
+        "word_problem",
         "single_choice",
         "multiple_choice",
         "true_false",
@@ -1796,6 +1823,10 @@ const questionScanCandidateSchema = {
         "composite"
       ]
     },
+    calculationLayout: anyOfNullable({
+      type: "string",
+      enum: ["horizontal", "vertical", "stepwise"]
+    }),
     options: {
       type: "array",
       maxItems: 20,
@@ -2044,6 +2075,77 @@ const questionListSchema = {
   additionalProperties: false
 };
 
+const questionGroupSchema = {
+  type: "object",
+  required: [
+    "id",
+    "subject",
+    "title",
+    "groupType",
+    "questionCount",
+    "questions",
+    "createdAt",
+    "updatedAt"
+  ],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    subject: questionSubjectSchema,
+    title: { type: "string" },
+    groupType: {
+      type: "string",
+      enum: ["calculation_set", "reading_set", "general"]
+    },
+    sourceAttachmentId: anyOfNullable({ type: "integer", minimum: 1 }),
+    questionCount: { type: "integer", minimum: 0 },
+    questions: { type: "array", items: ref("Question") },
+    createdAt: { type: "string", format: "date-time" },
+    updatedAt: { type: "string", format: "date-time" }
+  },
+  additionalProperties: false
+};
+
+const createQuestionGroupInputSchema = {
+  type: "object",
+  required: ["subject"],
+  properties: {
+    subject: questionSubjectSchema,
+    title: { type: "string", maxLength: 200 },
+    groupType: {
+      type: "string",
+      enum: ["calculation_set", "reading_set", "general"],
+      default: "general"
+    },
+    sourceAttachmentId: anyOfNullable({ type: "integer", minimum: 1 })
+  },
+  additionalProperties: false
+};
+
+const updateQuestionGroupInputSchema = {
+  type: "object",
+  properties: {
+    title: { type: "string", maxLength: 200 },
+    groupType: {
+      type: "string",
+      enum: ["calculation_set", "reading_set", "general"]
+    }
+  },
+  additionalProperties: false
+};
+
+const addQuestionGroupItemsInputSchema = {
+  type: "object",
+  required: ["questionIds"],
+  properties: {
+    questionIds: {
+      type: "array",
+      minItems: 1,
+      maxItems: 200,
+      items: { type: "integer", minimum: 1 }
+    }
+  },
+  additionalProperties: false
+};
+
 const tagSummarySchema = {
   type: "object",
   required: ["name", "questionCount", "lastUsedAt"],
@@ -2153,6 +2255,8 @@ const updateQuestionScanCandidateInputSchema = {
       type: "string",
       enum: [
         "general",
+        "calculation",
+        "word_problem",
         "single_choice",
         "multiple_choice",
         "true_false",
@@ -2163,6 +2267,10 @@ const updateQuestionScanCandidateInputSchema = {
         "composite"
       ]
     },
+    calculationLayout: anyOfNullable({
+      type: "string",
+      enum: ["horizontal", "vertical", "stepwise"]
+    }),
     studentAnswer: { type: "string", maxLength: 2000 },
     suggestedAnswer: { type: "string", maxLength: 2000 },
     parts: {
@@ -2209,6 +2317,21 @@ const importQuestionScanInputSchema = {
       maxItems: 5,
       items: { type: "string", minLength: 1, maxLength: 20 },
       description: "导入后合并到每道成功题目的自定义标签。"
+    },
+    questionGroupId: {
+      type: "integer",
+      minimum: 1,
+      description: "可选。将成功导入的题目加入现有题组。"
+    },
+    createGroup: {
+      type: "boolean",
+      description:
+        "可选。未指定 questionGroupId 时，多道计算题默认自动创建 calculation_set。"
+    },
+    groupTitle: { type: "string", maxLength: 200 },
+    groupType: {
+      type: "string",
+      enum: ["calculation_set", "reading_set", "general"]
     }
   },
   additionalProperties: false
@@ -2285,7 +2408,26 @@ const createManualQuestionScanCandidateInputSchema = {
   required: ["text"],
   properties: {
     text: { type: "string", minLength: 1, maxLength: 5000 },
-    questionType: { type: "string" },
+    questionType: {
+      type: "string",
+      enum: [
+        "general",
+        "calculation",
+        "word_problem",
+        "single_choice",
+        "multiple_choice",
+        "true_false",
+        "fill_blank",
+        "short_answer",
+        "proof",
+        "drawing",
+        "composite"
+      ]
+    },
+    calculationLayout: anyOfNullable({
+      type: "string",
+      enum: ["horizontal", "vertical", "stepwise"]
+    }),
     questionNo: { type: "integer", minimum: 1 },
     studentAnswer: { type: "string", maxLength: 2000 },
     suggestedAnswer: { type: "string", maxLength: 2000 },
@@ -3306,6 +3448,10 @@ const components = {
     QuestionScanOcrQuestion: questionScanOcrQuestionSchema,
     QuestionScanOcr: questionScanOcrSchema,
     QuestionList: questionListSchema,
+    QuestionGroup: questionGroupSchema,
+    CreateQuestionGroupInput: createQuestionGroupInputSchema,
+    UpdateQuestionGroupInput: updateQuestionGroupInputSchema,
+    AddQuestionGroupItemsInput: addQuestionGroupItemsInputSchema,
     TagSummary: tagSummarySchema,
     TagList: tagListSchema,
     SetQuestionTagsInput: setQuestionTagsInputSchema,
@@ -5078,6 +5224,100 @@ Object.assign(paths, {
 });
 
 Object.assign(paths, {
+  "/api/question-groups": {
+    post: {
+      tags: ["题库"],
+      summary: "创建题组",
+      description:
+        "创建只负责组织子题的题组；题组不保存掌握状态或复习时间。",
+      operationId: "createQuestionGroup",
+      requestBody: requestBody(ref("CreateQuestionGroupInput")),
+      responses: {
+        201: jsonResponse("创建的题组", ref("QuestionGroup")),
+        400: errorResponse("学科、题组类型或来源图片无效")
+      }
+    }
+  },
+  "/api/question-groups/{id}": {
+    get: {
+      tags: ["题库"],
+      summary: "读取题组及子题",
+      operationId: "getQuestionGroup",
+      parameters: [idParameter("题组编号")],
+      responses: {
+        200: jsonResponse("题组", ref("QuestionGroup")),
+        404: errorResponse("没有找到这个题组")
+      }
+    },
+    patch: {
+      tags: ["题库"],
+      summary: "修改题组标题或类型",
+      operationId: "updateQuestionGroup",
+      parameters: [idParameter("题组编号")],
+      requestBody: requestBody(ref("UpdateQuestionGroupInput")),
+      responses: {
+        200: jsonResponse("更新后的题组", ref("QuestionGroup")),
+        400: errorResponse("没有修改字段或题组类型无效"),
+        404: errorResponse("没有找到这个题组")
+      }
+    },
+    delete: {
+      tags: ["题库"],
+      summary: "删除题组并保留全部子题",
+      operationId: "deleteQuestionGroup",
+      parameters: [idParameter("题组编号")],
+      responses: {
+        200: jsonResponse("删除结果", {
+          type: "object",
+          required: ["deleted"],
+          properties: { deleted: { type: "boolean" } },
+          additionalProperties: false
+        }),
+        404: errorResponse("没有找到这个题组")
+      }
+    }
+  },
+  "/api/question-groups/{id}/items": {
+    post: {
+      tags: ["题库"],
+      summary: "按请求顺序向题组追加题目",
+      operationId: "addQuestionGroupItems",
+      parameters: [idParameter("题组编号")],
+      requestBody: requestBody(ref("AddQuestionGroupItemsInput")),
+      responses: {
+        200: jsonResponse("更新后的题组", ref("QuestionGroup")),
+        400: errorResponse("题目不存在或学科不一致"),
+        404: errorResponse("没有找到这个题组"),
+        409: errorResponse("题目已经属于其他题组")
+      }
+    }
+  },
+  "/api/question-groups/{id}/items/{questionId}": {
+    delete: {
+      tags: ["题库"],
+      summary: "从题组移出一道题",
+      description: "只解除组织关系，不删除题目。",
+      operationId: "removeQuestionGroupItem",
+      parameters: [
+        idParameter("题组编号"),
+        {
+          name: "questionId",
+          in: "path",
+          required: true,
+          schema: { type: "integer", minimum: 1 }
+        }
+      ],
+      responses: {
+        200: jsonResponse("移出结果", {
+          type: "object",
+          required: ["removed"],
+          properties: { removed: { type: "boolean" } },
+          additionalProperties: false
+        }),
+        404: errorResponse("题组或组内题目不存在")
+      }
+    }
+  },
   "/api/questions": {
     get: {
       tags: ["题库"],
@@ -5104,6 +5344,36 @@ Object.assign(paths, {
           required: false,
           description: "按规范化标签精确筛选；与 category 条件取交集。",
           schema: { type: "string", minLength: 1, maxLength: 20 }
+        },
+        {
+          name: "questionType",
+          in: "query",
+          required: false,
+          description: "按基础题型筛选。",
+          schema: {
+            type: "string",
+            enum: [
+              "general",
+              "calculation",
+              "word_problem",
+              "single_choice",
+              "multiple_choice",
+              "true_false",
+              "fill_blank",
+              "short_answer",
+              "proof",
+              "drawing",
+              "composite"
+            ]
+          }
+        },
+        {
+          name: "grouped",
+          in: "query",
+          required: false,
+          description:
+            "true 按题组顺序展示并继续返回散题，false 只返回散题；省略时返回全部。",
+          schema: { type: "boolean" }
         }
       ],
       responses: {
@@ -6283,7 +6553,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.25.0"
+  version = "0.26.0"
 } = {}) {
   return {
     openapi: "3.1.0",

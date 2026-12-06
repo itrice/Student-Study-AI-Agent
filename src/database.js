@@ -57,6 +57,7 @@ import {
   normalizeQuestionTags
 } from "./question-bank/tags.js";
 import {
+  parseCalculationLayout,
   parseQuestionSubject,
   parseQuestionType
 } from "./question-bank/subject-policy.js";
@@ -392,6 +393,7 @@ function mapMistake(row, { includeSolution = false } = {}) {
     errorType: row.error_type,
     revision: row.revision,
     questionType: row.question_type || "general",
+    calculationLayout: row.calculation_layout || null,
     completenessStatus: row.completeness_status || "confirmed",
     sourceStatus: row.source_status || "legacy",
     answerReviewStatus: row.answer_review_status || "confirmed",
@@ -911,6 +913,7 @@ function mapQuestionScanCandidate(row, scanId, failures = []) {
     questionNo: analysis.questionNo || row.candidate_no,
     analysisStage,
     questionType: analysis.questionType || "general",
+    calculationLayout: analysis.calculationLayout || null,
     options: Array.isArray(analysis.options) ? analysis.options : [],
     studentAnswer: analysis.studentAnswer || "",
     suggestedAnswer: analysis.suggestedAnswer || "",
@@ -3913,6 +3916,10 @@ export class LearningRepository {
       defaultSubject: "math"
     });
     const questionType = parseQuestionType(subject, input.questionType);
+    const calculationLayout = parseCalculationLayout(
+      questionType,
+      input.calculationLayout
+    );
     const attachmentIds = normalizeAttachmentIds(input.attachmentIds);
     const question = String(input.question || "").trim();
     if (!question && !attachmentIds.length) {
@@ -3960,6 +3967,7 @@ export class LearningRepository {
       student,
       subject,
       questionType,
+      calculationLayout,
       attachmentIds,
       question,
       studentAnswer: combinedStudentAnswer,
@@ -3975,6 +3983,7 @@ export class LearningRepository {
     student,
     subject,
     questionType,
+    calculationLayout,
     attachmentIds,
     question,
     studentAnswer,
@@ -3991,9 +4000,10 @@ export class LearningRepository {
           student_id, subject, question, student_answer, correct_answer, analysis,
           knowledge_point, textbook_id, curriculum_point_id,
           curriculum_status, error_type, hint, method_steps, common_errors,
-          diagnosis, question_type, status, due_at, created_at, updated_at
+          diagnosis, question_type, calculation_layout, status, due_at,
+          created_at, updated_at
         ) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         )`
       )
       .run(
@@ -4013,6 +4023,7 @@ export class LearningRepository {
         JSON.stringify(diagnosis.commonErrors),
         diagnosis.diagnosis,
         questionType,
+        calculationLayout,
         "new",
         timestamp,
         timestamp,
@@ -4467,8 +4478,19 @@ export class LearningRepository {
   getQuestion(id, { includeSolution = false } = {}) {
     const question = this.getMistake(id, { includeSolution });
     if (!question) return null;
+    const group = this.db
+      .prepare(
+        `SELECT qgi.position, qg.id, qg.title
+         FROM question_group_items qgi
+         JOIN question_groups qg ON qg.id = qgi.group_id
+         WHERE qgi.question_id = ?`
+      )
+      .get(Number(id));
     return {
       ...question,
+      groupId: group?.id || null,
+      groupPosition: group?.position || null,
+      groupTitle: group?.title || "",
       categories: this.listQuestionCategories(id),
       tags: this.listQuestionTags(id),
       contentUnits: this.listQuestionContentUnits(id),
@@ -4479,15 +4501,264 @@ export class LearningRepository {
     };
   }
 
+  createQuestionGroup({
+    subject: subjectValue,
+    title = "",
+    groupType = "general",
+    sourceAttachmentId = null
+  }) {
+    const student = this.getStudent();
+    if (!student) {
+      throw new LearningValidationError(
+        "STUDENT_NOT_FOUND",
+        "没有找到当前学生"
+      );
+    }
+    const subject = parseQuestionSubject(subjectValue);
+    const normalizedType = ["calculation_set", "reading_set", "general"].includes(
+      groupType
+    )
+      ? groupType
+      : null;
+    if (!normalizedType) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_TYPE_INVALID",
+        "题组类型无效"
+      );
+    }
+    const normalizedTitle = String(title || "").trim().slice(0, 200);
+    let attachmentId = null;
+    if (sourceAttachmentId !== null && sourceAttachmentId !== undefined) {
+      attachmentId = Number(sourceAttachmentId);
+      if (!Number.isInteger(attachmentId) || attachmentId <= 0) {
+        throw new LearningValidationError(
+          "INVALID_ATTACHMENT",
+          "题组来源图片编号无效"
+        );
+      }
+      if (!this.getAttachment(attachmentId)) {
+        throw new LearningValidationError(
+          "ATTACHMENT_NOT_FOUND",
+          "题组来源图片不存在"
+        );
+      }
+    }
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `INSERT INTO question_groups (
+          student_id, subject, title, group_type, source_attachment_id,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        student.id,
+        subject,
+        normalizedTitle,
+        normalizedType,
+        attachmentId,
+        timestamp,
+        timestamp
+      );
+    return this.getQuestionGroup(result.lastInsertRowid);
+  }
+
+  getQuestionGroup(groupId) {
+    const student = this.getStudent();
+    if (!student) return null;
+    const row = this.db
+      .prepare(
+        `SELECT qg.*,
+                (SELECT COUNT(*) FROM question_group_items qgi
+                 WHERE qgi.group_id = qg.id) AS question_count
+         FROM question_groups qg
+         WHERE qg.id = ? AND qg.student_id = ?`
+      )
+      .get(Number(groupId), student.id);
+    if (!row) return null;
+    const questions = this.listQuestions({ subject: row.subject }).filter(
+      (question) => question.groupId === row.id
+    );
+    return {
+      id: row.id,
+      subject: row.subject,
+      title: row.title,
+      groupType: row.group_type,
+      sourceAttachmentId: row.source_attachment_id || null,
+      questionCount: Number(row.question_count) || 0,
+      questions,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  updateQuestionGroup(
+    groupId,
+    { title, groupType } = {}
+  ) {
+    const group = this.getQuestionGroup(groupId);
+    if (!group) return null;
+    const nextTitle =
+      title === undefined ? group.title : String(title || "").trim().slice(0, 200);
+    const nextType =
+      groupType === undefined ? group.groupType : String(groupType || "");
+    if (!["calculation_set", "reading_set", "general"].includes(nextType)) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_TYPE_INVALID",
+        "题组类型无效"
+      );
+    }
+    this.db
+      .prepare(
+        `UPDATE question_groups
+         SET title = ?, group_type = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(nextTitle, nextType, nowIso(), group.id);
+    return this.getQuestionGroup(group.id);
+  }
+
+  deleteQuestionGroup(groupId) {
+    const group = this.getQuestionGroup(groupId);
+    if (!group) return false;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare("DELETE FROM question_group_items WHERE group_id = ?")
+        .run(group.id);
+      this.db
+        .prepare("DELETE FROM question_groups WHERE id = ?")
+        .run(group.id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return true;
+  }
+
+  addQuestionGroupItems(groupId, questionIds) {
+    const group = this.getQuestionGroup(groupId);
+    if (!group) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_NOT_FOUND",
+        "没有找到这个题组"
+      );
+    }
+    const ids = [
+      ...new Set(
+        (Array.isArray(questionIds) ? questionIds : [])
+          .map(Number)
+          .filter((id) => Number.isInteger(id) && id > 0)
+      )
+    ];
+    if (!ids.length) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_ITEMS_REQUIRED",
+        "请至少选择一道题目"
+      );
+    }
+    const placeholders = ids.map(() => "?").join(",");
+    const questions = this.db
+      .prepare(
+        `SELECT id, subject, student_id FROM mistakes
+         WHERE id IN (${placeholders})`
+      )
+      .all(...ids);
+    if (questions.length !== ids.length) {
+      throw new LearningValidationError(
+        "QUESTION_NOT_FOUND",
+        "部分题目不存在"
+      );
+    }
+    if (
+      questions.some(
+        (question) =>
+          question.student_id !== this.getStudent().id ||
+          question.subject !== group.subject
+      )
+    ) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_SUBJECT_MISMATCH",
+        "题目学科必须与题组一致"
+      );
+    }
+    const grouped = this.db
+      .prepare(
+        `SELECT question_id FROM question_group_items
+         WHERE question_id IN (${placeholders})`
+      )
+      .all(...ids);
+    if (grouped.length) {
+      const error = new LearningValidationError(
+        "QUESTION_ALREADY_GROUPED",
+        "一道题只能属于一个题组"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const next = this.db
+      .prepare(
+        `SELECT COALESCE(MAX(position), 0) + 1 AS position
+         FROM question_group_items WHERE group_id = ?`
+      )
+      .get(group.id).position;
+    const timestamp = nowIso();
+    const insert = this.db.prepare(
+      `INSERT INTO question_group_items (
+        group_id, question_id, position, created_at
+      ) VALUES (?, ?, ?, ?)`
+    );
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      ids.forEach((questionId, index) => {
+        insert.run(group.id, questionId, next + index, timestamp);
+      });
+      this.db
+        .prepare("UPDATE question_groups SET updated_at = ? WHERE id = ?")
+        .run(timestamp, group.id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestionGroup(group.id);
+  }
+
+  removeQuestionGroupItem(groupId, questionId) {
+    const group = this.getQuestionGroup(groupId);
+    if (!group) return false;
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `DELETE FROM question_group_items
+         WHERE group_id = ? AND question_id = ?`
+      )
+      .run(group.id, Number(questionId));
+    if (result.changes) {
+      this.db
+        .prepare("UPDATE question_groups SET updated_at = ? WHERE id = ?")
+        .run(timestamp, group.id);
+    }
+    return result.changes > 0;
+  }
+
   listQuestions({
     status = "all",
     category = null,
     tag = null,
-    subject: subjectValue = "math"
+    subject: subjectValue = "math",
+    questionType: questionTypeValue = null,
+    grouped = null
   } = {}) {
     const student = this.getStudent();
     if (!student) return [];
     const subject = parseQuestionSubject(subjectValue);
+    const questionType = questionTypeValue
+      ? parseQuestionType(subject, questionTypeValue, {
+          defaultIfMissing: false
+        })
+      : null;
     const validStatus = ["new", "practicing", "mastered", "relearning"].includes(status)
       ? status
       : "all";
@@ -4522,22 +4793,43 @@ export class LearningRepository {
       );
       parameters.push(normalizedTag);
     }
+    if (questionType) {
+      clauses.push("m.question_type = ?");
+      parameters.push(questionType);
+    }
+    if (grouped === false) {
+      clauses.push(
+        `NOT EXISTS (
+          SELECT 1 FROM question_group_items qgi_filter
+          WHERE qgi_filter.question_id = m.id
+        )`
+      );
+    }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(
-        `SELECT m.*, COALESCE(k.name, m.knowledge_point) AS knowledge_point
-         FROM mistakes m
-         LEFT JOIN knowledge_points k ON k.name = m.knowledge_point
-         ${where}
-         ORDER BY
-           CASE m.status
+    const orderBy =
+      grouped === true
+        ? `CASE WHEN qg.id IS NULL THEN 1 ELSE 0 END,
+           qg.id, qgi.position, m.id DESC`
+        : `CASE m.status
              WHEN 'new' THEN 0
              WHEN 'relearning' THEN 1
              WHEN 'practicing' THEN 2
              ELSE 3
            END,
            COALESCE(m.due_at, m.created_at) ASC,
-           m.id DESC`
+           m.id DESC`;
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, COALESCE(k.name, m.knowledge_point) AS knowledge_point,
+                qgi.position AS group_position,
+                qg.id AS question_group_id,
+                qg.title AS question_group_title
+         FROM mistakes m
+         LEFT JOIN knowledge_points k ON k.name = m.knowledge_point
+         LEFT JOIN question_group_items qgi ON qgi.question_id = m.id
+         LEFT JOIN question_groups qg ON qg.id = qgi.group_id
+         ${where}
+         ORDER BY ${orderBy}`
       )
       .all(...parameters);
     const partsByMistake = new Map();
@@ -4574,6 +4866,9 @@ export class LearningRepository {
       const question = mapMistake(row);
       question.parts = partsByMistake.get(row.id) || [];
       question.tags = tagsByQuestion.get(row.id) || [];
+      question.groupId = row.question_group_id || null;
+      question.groupPosition = row.group_position || null;
+      question.groupTitle = row.question_group_title || "";
       question.attachments = this.listMistakeAttachments(question.id);
       question.sourceRegions = this.listQuestionSourceRegions(question.id);
       const categories = this.listQuestionCategories(question.id);
@@ -4909,6 +5204,10 @@ export class LearningRepository {
               analysisStage,
               questionNo: Number(candidate.questionNo) || candidateNo,
               questionType: candidate.questionType || "general",
+              calculationLayout:
+                candidate.questionType === "calculation"
+                  ? candidate.calculationLayout || null
+                  : null,
               options: Array.isArray(candidate.options)
                 ? candidate.options.slice(0, 20)
                 : [],
@@ -5625,6 +5924,10 @@ export class LearningRepository {
             analysisStage,
             questionNo: Number(candidate.questionNo) || candidateNo,
             questionType: candidate.questionType || "general",
+            calculationLayout:
+              candidate.questionType === "calculation"
+                ? candidate.calculationLayout || null
+                : null,
             options: Array.isArray(candidate.options)
               ? candidate.options.slice(0, 20)
               : [],
@@ -6106,6 +6409,15 @@ export class LearningRepository {
         ? currentAnalysis.questionType || "general"
         : String(input.questionType || "general");
     parseQuestionType(scan.subject, questionType);
+    const calculationLayout =
+      input.calculationLayout !== undefined
+        ? parseCalculationLayout(questionType, input.calculationLayout)
+        : questionType === "calculation"
+          ? parseCalculationLayout(
+              questionType,
+              currentAnalysis.calculationLayout
+            )
+          : null;
     const completenessStatus =
       input.completenessStatus === undefined
         ? current.completeness_status
@@ -6178,6 +6490,7 @@ export class LearningRepository {
     const criticalFields = [
       "text",
       "questionType",
+      "calculationLayout",
       "studentAnswer",
       "suggestedAnswer",
       "parts",
@@ -6310,6 +6623,7 @@ export class LearningRepository {
             analysisStage,
             questionNo,
             questionType,
+            calculationLayout,
             options,
             studentAnswer,
             suggestedAnswer,
@@ -6729,6 +7043,7 @@ export class LearningRepository {
     {
       text,
       questionType = "general",
+      calculationLayout = null,
       questionNo = null,
       parts = null,
       suggestedAnswer = "",
@@ -6758,6 +7073,10 @@ export class LearningRepository {
       throw error;
     }
     const safeQuestionType = parseQuestionType(scan.subject, questionType);
+    const safeCalculationLayout = parseCalculationLayout(
+      safeQuestionType,
+      calculationLayout
+    );
     const safeRegion = normalizeScanRegion(region, { strict: true });
     const normalizedText = String(text || "").trim().slice(0, 5000);
     const normalizedParts = normalizeScanCandidateParts(parts, {
@@ -6823,6 +7142,7 @@ export class LearningRepository {
             analysisStage: "analyzed",
             questionNo: safeQuestionNo,
             questionType: safeQuestionType,
+            calculationLayout: safeCalculationLayout,
             options: [],
             studentAnswer: normalizedParts
               .map((part) => part.studentAnswer)
@@ -7208,6 +7528,7 @@ export class LearningRepository {
     questionId,
     subject,
     questionType,
+    calculationLayout,
     completenessStatus,
     answerPending,
     suspectedWrong,
@@ -7224,13 +7545,14 @@ export class LearningRepository {
     this.db
       .prepare(
         `UPDATE mistakes
-         SET question_type = ?, completeness_status = ?,
+         SET question_type = ?, calculation_layout = ?, completeness_status = ?,
              answer_review_status = ?, source_status = 'none',
              updated_at = ?
          WHERE id = ?`
       )
       .run(
         safeQuestionType,
+        calculationLayout || null,
         ["confirmed", "incomplete", "unknown"].includes(completenessStatus)
           ? completenessStatus
           : "unknown",
@@ -7317,6 +7639,7 @@ export class LearningRepository {
     candidateId,
     input,
     questionType,
+    calculationLayout,
     completenessStatus,
     answerPending,
     suspectedWrong,
@@ -7368,7 +7691,8 @@ export class LearningRepository {
     const prepared = this.prepareMistakeCreation({
       ...input,
       subject,
-      questionType: safeQuestionType
+      questionType: safeQuestionType,
+      calculationLayout
     });
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -7437,6 +7761,7 @@ export class LearningRepository {
         questionId: mistakeId,
         subject,
         questionType: safeQuestionType,
+        calculationLayout: prepared.calculationLayout,
         completenessStatus,
         answerPending,
         suspectedWrong,
@@ -7677,6 +8002,12 @@ export class LearningRepository {
       current.subject,
       input.questionType === undefined ? current.questionType : input.questionType
     );
+    const calculationLayout =
+      input.calculationLayout !== undefined
+        ? parseCalculationLayout(questionType, input.calculationLayout)
+        : questionType === "calculation"
+          ? parseCalculationLayout(questionType, current.calculationLayout)
+          : null;
     const student = this.getStudent();
     const attachmentsProvided = Object.hasOwn(input, "attachmentIds");
     const proposedAttachmentIds = attachmentsProvided
@@ -7714,7 +8045,8 @@ export class LearningRepository {
       analysis: input.analysis ?? current.analysis,
       knowledgePoint: input.knowledgePoint ?? current.knowledgePoint,
       errorType: input.errorType ?? current.errorType,
-      questionType
+      questionType,
+      calculationLayout
     };
     if (current.subject === "math") {
       proposedParts.forEach((part) => {
@@ -7872,7 +8204,8 @@ export class LearningRepository {
              question = ?, student_answer = ?, correct_answer = ?, analysis = ?,
              knowledge_point = ?, textbook_id = ?, curriculum_point_id = ?,
              curriculum_status = ?, error_type = ?, hint = ?, method_steps = ?,
-             common_errors = ?, diagnosis = ?, question_type = ?, revision = ?, status = ?,
+             common_errors = ?, diagnosis = ?, question_type = ?,
+             calculation_layout = ?, revision = ?, status = ?,
              consecutive_correct = ?, attempt_count = ?, due_at = ?,
              last_reviewed_at = ?, updated_at = ?
            WHERE id = ?`
@@ -7892,6 +8225,7 @@ export class LearningRepository {
           JSON.stringify(diagnosis.commonErrors),
           diagnosis.diagnosis,
           finalFields.questionType,
+          finalFields.calculationLayout,
           revisionAfter,
           nextLearningState.status,
           nextLearningState.consecutiveCorrect,
@@ -8819,6 +9153,8 @@ export class LearningRepository {
       "question_content_units",
       "question_tags",
       "question_categories",
+      "question_group_items",
+      "question_groups",
       "attachment_extractions",
       "attachment_crops",
       "attachments",

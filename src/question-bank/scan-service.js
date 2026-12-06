@@ -525,6 +525,7 @@ export async function processQuestionAnalysis({
           questionNo: candidate.questionNo,
           text: analyzed.text,
           questionType: analyzed.questionType,
+          calculationLayout: analyzed.calculationLayout,
           options: analyzed.options,
           studentAnswer: analyzed.studentAnswer,
           suggestedAnswer: analyzed.suggestedAnswer,
@@ -627,13 +628,14 @@ async function createCandidateAttachment({
   repository,
   attachmentStore,
   context,
-  candidate
+  candidate,
+  kind = "question"
 }) {
   const cropped = await cropScanContext(attachmentStore, context);
   const saved = attachmentStore.save(cropped, {
     declaredMime: "image/png",
     originalName: `scan-${candidate.candidateNo}.png`,
-    kind: "question"
+    kind
   });
   try {
     return repository.insertAttachment(saved);
@@ -828,6 +830,7 @@ export async function analyzeQuestionScan({
         questionNo: candidate.questionNo,
         text: analyzed.text,
         questionType: analyzed.questionType,
+        calculationLayout: analyzed.calculationLayout,
         options: analyzed.options,
         studentAnswer: analyzed.studentAnswer,
         suggestedAnswer: analyzed.suggestedAnswer,
@@ -1305,7 +1308,11 @@ export async function importQuestionScan({
   candidateIds,
   expectedVersions = {},
   tags = [],
-  idempotencyKey = null
+  idempotencyKey = null,
+  questionGroupId = null,
+  createGroup = undefined,
+  groupTitle = "",
+  groupType = null
 }) {
   const scan = repository.getQuestionScan(scanId);
   if (!scan) {
@@ -1359,6 +1366,16 @@ export async function importQuestionScan({
     !Array.isArray(expectedVersions)
       ? expectedVersions
       : {};
+  let targetGroup = null;
+  if (questionGroupId !== null && questionGroupId !== undefined) {
+    targetGroup = repository.getQuestionGroup(Number(questionGroupId));
+    if (!targetGroup || targetGroup.subject !== scan.subject) {
+      throw scanImportError(
+        "QUESTION_GROUP_SUBJECT_MISMATCH",
+        "题组不存在或学科与扫描不一致"
+      );
+    }
+  }
   let batch = null;
   if (idempotencyKey) {
     batch = repository.beginQuestionScanImportBatch({
@@ -1367,7 +1384,11 @@ export async function importQuestionScan({
       request: {
         candidateIds: ids,
         expectedVersions: versionMap,
-        tags
+        tags,
+        questionGroupId,
+        createGroup,
+        groupTitle,
+        groupType
       }
     });
     if (batch.status === "completed") {
@@ -1378,6 +1399,27 @@ export async function importQuestionScan({
       };
     }
   }
+  const importableCalculationCount = selected.filter(
+    (candidate) =>
+      !candidate.importedQuestionId &&
+      candidate.questionType === "calculation"
+  ).length;
+  const shouldCreateGroup =
+    !targetGroup &&
+    (createGroup === true ||
+      (createGroup === undefined && importableCalculationCount > 1));
+  if (shouldCreateGroup) {
+    targetGroup = repository.createQuestionGroup({
+      subject: scan.subject,
+      title: String(groupTitle || "").trim() || "计算题组",
+      groupType:
+        groupType === "reading_set" || groupType === "general"
+          ? groupType
+          : "calculation_set",
+      sourceAttachmentId: scan.images[0]?.attachmentId || null
+    });
+  }
+  const autoCreatedGroupId = shouldCreateGroup ? targetGroup?.id : null;
 
   const results = [];
   for (const candidate of selected) {
@@ -1455,6 +1497,7 @@ export async function importQuestionScan({
       continue;
     }
     let attachment = null;
+    let answerAttachment = null;
     try {
       const context = repository.getQuestionScanImageContext(
         scanId,
@@ -1467,6 +1510,15 @@ export async function importQuestionScan({
         context,
         candidate
       });
+      if (candidate.calculationLayout === "vertical") {
+        answerAttachment = await createCandidateAttachment({
+          repository,
+          attachmentStore,
+          context,
+          candidate,
+          kind: "answer"
+        });
+      }
       const parts = (
         candidate.parts?.length
           ? candidate.parts
@@ -1507,11 +1559,15 @@ export async function importQuestionScan({
           analysis: "",
           knowledgePoint: "",
           errorType: candidate.suspectedWrong ? "扫描识别待确认" : "",
-          attachmentIds: [attachment.id],
+          attachmentIds: [
+            attachment.id,
+            ...(answerAttachment ? [answerAttachment.id] : [])
+          ],
           sourceRegion: context.region,
           parts
         },
         questionType: candidate.questionType,
+        calculationLayout: candidate.calculationLayout,
         completenessStatus: "confirmed",
         answerPending: false,
         suspectedWrong: candidate.suspectedWrong,
@@ -1523,10 +1579,12 @@ export async function importQuestionScan({
         pageNo: context.pageNo || candidate.pageNo || 1
       });
       if (imported.alreadyImported) {
-        const removed = repository.deleteUnboundAttachment(attachment.id);
-        if (!removed.bound) {
-          for (const storageKey of removed.storageKeys || []) {
-            attachmentStore.delete(storageKey);
+        for (const created of [attachment, answerAttachment].filter(Boolean)) {
+          const removed = repository.deleteUnboundAttachment(created.id);
+          if (!removed.bound) {
+            for (const storageKey of removed.storageKeys || []) {
+              attachmentStore.delete(storageKey);
+            }
           }
         }
         results.push({
@@ -1537,16 +1595,27 @@ export async function importQuestionScan({
         });
         continue;
       }
+      if (targetGroup) {
+        repository.addQuestionGroupItems(targetGroup.id, [
+          imported.question.id
+        ]);
+        targetGroup = repository.getQuestionGroup(targetGroup.id);
+      }
       results.push({
         candidateId: candidate.id,
         status: "imported",
         questionId: imported.question.id,
+        groupId: targetGroup?.id || null,
+        groupPosition:
+          targetGroup?.questions.find(
+            (question) => question.id === imported.question.id
+          )?.groupPosition || null,
         tags: imported.question.tags || []
       });
     } catch (error) {
-      if (attachment) {
+      for (const created of [attachment, answerAttachment].filter(Boolean)) {
         try {
-          const removed = repository.deleteUnboundAttachment(attachment.id);
+          const removed = repository.deleteUnboundAttachment(created.id);
           if (!removed.bound) {
             for (const storageKey of removed.storageKeys || []) {
               attachmentStore.delete(storageKey);
@@ -1564,6 +1633,13 @@ export async function importQuestionScan({
         tags: []
       });
     }
+  }
+  if (
+    autoCreatedGroupId &&
+    !results.some((item) => item.status === "imported")
+  ) {
+    repository.deleteQuestionGroup(autoCreatedGroupId);
+    targetGroup = null;
   }
   const updated = repository.getQuestionScan(scanId);
   const response = {

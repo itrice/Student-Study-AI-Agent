@@ -335,6 +335,8 @@ export function createLearningToolDefinitions(repository) {
             type: "string",
             enum: [
               "general",
+              "calculation",
+              "word_problem",
               "single_choice",
               "multiple_choice",
               "true_false",
@@ -343,6 +345,15 @@ export function createLearningToolDefinitions(repository) {
               "proof",
               "drawing",
               "composite"
+            ]
+          },
+          calculationLayout: {
+            anyOf: [
+              {
+                type: "string",
+                enum: ["horizontal", "vertical", "stepwise"]
+              },
+              { type: "null" }
             ]
           },
           attachmentIds: {
