@@ -2,7 +2,6 @@ services:
   app:
     build:
       context: .
-      network: host
     image: math-mistake-coach:${IMAGE_TAG:-local}
     restart: unless-stopped
     init: true

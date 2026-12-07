@@ -14,3 +14,17 @@ patches:
       - op: replace
         path: /spec/rules/0/host
         value: student-study-ai-agent.home.arpa
+  - target:
+      version: v1
+      kind: Service
+      name: student-study-ai-agent
+    patch: |-
+      - op: replace
+        path: /spec/type
+        value: LoadBalancer
+      - op: replace
+        path: /spec/ports/0/port
+        value: 3000
+      - op: add
+        path: /spec/loadBalancerIP
+        value: 172.27.33.86
