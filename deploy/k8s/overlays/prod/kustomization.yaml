@@ -22,9 +22,6 @@ patches:
       - op: replace
         path: /spec/type
         value: LoadBalancer
-      - op: replace
-        path: /spec/ports/0/port
-        value: 3000
       - op: add
         path: /spec/loadBalancerIP
-        value: 172.27.33.86
+        value: 192.168.1.66
