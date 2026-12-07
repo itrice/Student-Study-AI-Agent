@@ -44,8 +44,8 @@ import {
   QuestionScanError
 } from "./question-bank/scanner.js";
 import {
-  analyzeQuestionScan,
   confirmQuestionScanBoxes,
+  enqueueQuestionAnalysis,
   enqueueQuestionScan,
   importQuestionScan
 } from "./question-bank/scan-service.js";
@@ -53,6 +53,7 @@ import { QuestionScanWorker } from "./question-bank/scan-worker.js";
 import { normalizeQuestionTag } from "./question-bank/tags.js";
 import {
   assertQuestionScanSupported,
+  parseCalculationLayout,
   parseQuestionSubject,
   parseQuestionType
 } from "./question-bank/subject-policy.js";
@@ -741,6 +742,15 @@ function parseMistakeParts(
   });
 }
 
+function parseSolutionSteps(value) {
+  if (!Array.isArray(value) || value.length > 20) {
+    throw new HttpError(400, "解题步骤必须为数组，且最多 20 条");
+  }
+  return value
+    .map((step) => optionalText(step, 2000))
+    .filter(Boolean);
+}
+
 function parseAttemptAnswers(value) {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || !value.length || value.length > 20) {
@@ -834,6 +844,9 @@ async function handleMistakeUpdate(request, response, mistakeId) {
   if (Object.hasOwn(body, "analysis")) {
     input.analysis = optionalText(body.analysis);
   }
+  if (Object.hasOwn(body, "solutionSteps")) {
+    input.solutionSteps = parseSolutionSteps(body.solutionSteps);
+  }
   if (Object.hasOwn(body, "knowledgePoint")) {
     input.knowledgePoint = requireText(body.knowledgePoint, "知识点", 100);
   }
@@ -845,6 +858,12 @@ async function handleMistakeUpdate(request, response, mistakeId) {
   }
   if (Object.hasOwn(body, "questionType")) {
     input.questionType = String(body.questionType || "general");
+  }
+  if (Object.hasOwn(body, "calculationLayout")) {
+    input.calculationLayout =
+      body.calculationLayout === null
+        ? null
+        : String(body.calculationLayout);
   }
   if (Object.hasOwn(body, "attachmentIds")) {
     input.attachmentIds = parseAttachmentIds(body.attachmentIds);
@@ -1019,15 +1038,115 @@ async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/questions") {
     const subject = parseQuestionSubject(url.searchParams.get("subject"));
     const rawTag = url.searchParams.get("tag");
+    const groupedParam = url.searchParams.get("grouped");
+    if (
+      groupedParam !== null &&
+      groupedParam !== "true" &&
+      groupedParam !== "false"
+    ) {
+      throw new HttpError(400, "grouped 必须为 true 或 false");
+    }
     const questions = repository.listQuestions({
       category: optionalText(url.searchParams.get("category"), 40) || null,
       tag: rawTag === null ? null : normalizeQuestionTag(rawTag).name,
-      subject
+      subject,
+      questionType: optionalText(url.searchParams.get("questionType"), 50),
+      grouped:
+        groupedParam === null ? null : groupedParam === "true"
     });
     return sendJson(response, 200, {
       total: questions.length,
       questions
     });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/question-groups") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      repository.createQuestionGroup({
+        subject: body.subject,
+        title: optionalText(body.title, 200),
+        groupType: optionalText(body.groupType, 40) || "general",
+        sourceAttachmentId:
+          body.sourceAttachmentId === undefined ||
+          body.sourceAttachmentId === null
+            ? null
+            : parseId(body.sourceAttachmentId)
+      })
+    );
+  }
+
+  const questionGroupItemMatch = url.pathname.match(
+    /^\/api\/question-groups\/(\d+)\/items\/(\d+)$/
+  );
+  if (questionGroupItemMatch && request.method === "DELETE") {
+    const removed = repository.removeQuestionGroupItem(
+      parseId(questionGroupItemMatch[1]),
+      parseId(questionGroupItemMatch[2])
+    );
+    if (!removed) throw new HttpError(404, "题组中没有这道题");
+    return sendJson(response, 200, { removed: true });
+  }
+
+  const questionGroupItemsMatch = url.pathname.match(
+    /^\/api\/question-groups\/(\d+)\/items$/
+  );
+  if (questionGroupItemsMatch && request.method === "POST") {
+    const body = await readJson(request);
+    if (!Array.isArray(body.questionIds) || !body.questionIds.length) {
+      throw new HttpError(400, "questionIds 不能为空");
+    }
+    if (body.questionIds.length > 200) {
+      throw new HttpError(400, "单次最多添加 200 道题");
+    }
+    return sendJson(
+      response,
+      200,
+      repository.addQuestionGroupItems(
+        parseId(questionGroupItemsMatch[1]),
+        body.questionIds.map(parseId)
+      )
+    );
+  }
+
+  const questionGroupMatch = url.pathname.match(
+    /^\/api\/question-groups\/(\d+)$/
+  );
+  if (questionGroupMatch && request.method === "GET") {
+    const group = repository.getQuestionGroup(parseId(questionGroupMatch[1]));
+    if (!group) throw new HttpError(404, "没有找到这个题组");
+    return sendJson(response, 200, group);
+  }
+  if (questionGroupMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    if (
+      !Object.hasOwn(body, "title") &&
+      !Object.hasOwn(body, "groupType")
+    ) {
+      throw new HttpError(400, "至少提供一个要修改的字段");
+    }
+    const group = repository.updateQuestionGroup(
+      parseId(questionGroupMatch[1]),
+      {
+        title:
+          body.title === undefined ? undefined : optionalText(body.title, 200),
+        groupType:
+          body.groupType === undefined
+            ? undefined
+            : optionalText(body.groupType, 40)
+      }
+    );
+    if (!group) throw new HttpError(404, "没有找到这个题组");
+    return sendJson(response, 200, group);
+  }
+  if (questionGroupMatch && request.method === "DELETE") {
+    const deleted = repository.deleteQuestionGroup(
+      parseId(questionGroupMatch[1])
+    );
+    if (!deleted) throw new HttpError(404, "没有找到这个题组");
+    return sendJson(response, 200, { deleted: true });
   }
 
   if (request.method === "POST" && url.pathname === "/api/questions/scans") {
@@ -1186,7 +1305,18 @@ async function handleApi(request, response, url) {
         candidateIds: body.candidateIds.map(parseId),
         expectedVersions: body.expectedVersions,
         tags: body.tags === undefined ? [] : body.tags,
-        idempotencyKey
+        idempotencyKey,
+        questionGroupId:
+          body.questionGroupId === undefined ||
+          body.questionGroupId === null
+            ? null
+            : parseId(body.questionGroupId),
+        createGroup:
+          typeof body.createGroup === "boolean"
+            ? body.createGroup
+            : undefined,
+        groupTitle: optionalText(body.groupTitle, 200),
+        groupType: optionalText(body.groupType, 40)
       })
     );
   }
@@ -1202,17 +1332,19 @@ async function handleApi(request, response, url) {
     if (body.candidateIds.length > 20) {
       throw new HttpError(400, "单次最多分析 20 道题");
     }
-    return sendJson(
-      response,
-      200,
-      await analyzeQuestionScan({
-        repository,
-        attachmentStore,
-        scanner: questionScanner,
-        scanId: parseId(scanAnalyzeMatch[1]),
-        candidateIds: body.candidateIds.map(parseId)
-      })
-    );
+    const queued = await enqueueQuestionAnalysis({
+      repository,
+      scanId: parseId(scanAnalyzeMatch[1]),
+      candidateIds: body.candidateIds.map(parseId)
+    });
+    if (queued.queued) {
+      questionScanWorker.enqueue(queued.scan.id);
+    }
+    return sendJson(response, 202, {
+      scanId: queued.scan.id,
+      status: queued.scan.status,
+      statusUrl: `/api/questions/scans/${queued.scan.id}`
+    });
   }
 
   const scanManualCandidateMatch = url.pathname.match(
@@ -1230,6 +1362,11 @@ async function handleApi(request, response, url) {
         {
         text,
         questionType: optionalText(body.questionType, 50) || "general",
+        calculationLayout:
+          body.calculationLayout === undefined ||
+          body.calculationLayout === null
+            ? null
+            : String(body.calculationLayout),
         questionNo:
           body.questionNo === undefined ? null : parseId(body.questionNo),
         parts: body.parts,
@@ -1356,8 +1493,20 @@ async function handleApi(request, response, url) {
     if (Object.hasOwn(body, "questionType")) {
       input.questionType = parseQuestionType(scan.subject, body.questionType);
     }
+    if (Object.hasOwn(body, "calculationLayout")) {
+      input.calculationLayout =
+        body.calculationLayout === null
+          ? null
+          : String(body.calculationLayout);
+    }
     if (Object.hasOwn(body, "studentAnswer")) {
       input.studentAnswer = optionalText(body.studentAnswer, 2000);
+    }
+    if (Object.hasOwn(body, "solutionThought")) {
+      input.solutionThought = optionalText(body.solutionThought, 4000);
+    }
+    if (Object.hasOwn(body, "solutionSteps")) {
+      input.solutionSteps = parseSolutionSteps(body.solutionSteps);
     }
     if (Object.hasOwn(body, "suggestedAnswer")) {
       input.suggestedAnswer = optionalText(body.suggestedAnswer, 2000);
@@ -2292,6 +2441,10 @@ async function handleApi(request, response, url) {
     const body = await readJson(request);
     const subject = parseQuestionSubject(body.subject);
     const questionType = parseQuestionType(subject, body.questionType);
+    const calculationLayout = parseCalculationLayout(
+      questionType,
+      body.calculationLayout
+    );
     const parts = parseMistakeParts(body.parts);
     const attachmentIds = parseAttachmentIds(body.attachmentIds);
     const question = optionalText(body.question, 3000);
@@ -2307,10 +2460,15 @@ async function handleApi(request, response, url) {
     const input = {
       subject,
       questionType,
+      calculationLayout,
       question,
       studentAnswer: optionalText(body.studentAnswer),
       correctAnswer,
       analysis: optionalText(body.analysis),
+      solutionSteps:
+        body.solutionSteps === undefined
+          ? []
+          : parseSolutionSteps(body.solutionSteps),
       knowledgePoint: optionalText(body.knowledgePoint, 100),
       errorType: optionalText(body.errorType, 100),
       attachmentIds,

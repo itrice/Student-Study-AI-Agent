@@ -39,11 +39,30 @@ async function makeImage() {
     .toBuffer();
 }
 
-function startFakeOcr({ delayMs = 0 } = {}) {
+function startFakeOcr({
+  delayMs = 0,
+  blocks = [
+    {
+      text: "1. 计算 1+1",
+      bbox: [20, 20, 360, 80],
+      confidence: 0.99,
+      writingType: "printed"
+    }
+  ],
+  failOnCall = null
+} = {}) {
+  let requestCount = 0;
   const server = http.createServer((request, response) => {
     request.resume();
     request.on("end", () => {
+      requestCount += 1;
+      const callNumber = requestCount;
       setTimeout(() => {
+        if (callNumber === failOnCall) {
+          response.writeHead(502, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ detail: "fixture OCR failure" }));
+          return;
+        }
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end(
           JSON.stringify({
@@ -52,14 +71,7 @@ function startFakeOcr({ delayMs = 0 } = {}) {
             width: 600,
             height: 800,
             runId: "scan-async-ocr-run",
-            blocks: [
-              {
-                text: "1. 计算 1+1",
-                bbox: [20, 20, 360, 80],
-                confidence: 0.99,
-                writingType: "printed"
-              }
-            ]
+            blocks
           })
         );
       }, delayMs);
@@ -71,6 +83,9 @@ function startFakeOcr({ delayMs = 0 } = {}) {
       resolve({
         server,
         port: server.address().port,
+        get requestCount() {
+          return requestCount;
+        },
         close: () =>
           new Promise((closeResolve) => server.close(closeResolve))
       });
@@ -116,6 +131,33 @@ function scanBody(attachmentId, scanMode = "single") {
     attachmentIds: [attachmentId],
     scanMode
   });
+}
+
+async function createMultiScan(baseUrl, idempotencyKey = "async-multi-create") {
+  const attachment = await uploadImage(baseUrl);
+  const created = await api(baseUrl, "/api/questions/scans", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": idempotencyKey
+    },
+    body: scanBody(attachment.id, "multi")
+  });
+  assert.equal(created.status, 202);
+  const scan = await waitForStatus(baseUrl, created.body.scanId, ["ready"]);
+  assert.equal(scan.analysisStage, "discovered");
+  const selected = await api(
+    baseUrl,
+    `/api/questions/scans/${scan.id}/selection`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "select_all" })
+    }
+  );
+  assert.equal(selected.status, 200);
+  assert.equal(selected.body.canAnalyze, true);
+  return selected.body;
 }
 
 test("扫描创建立即返回 202，幂等重放复用任务且异请求冲突", async () => {
@@ -234,6 +276,281 @@ test("扫描创建立即返回 202，幂等重放复用任务且异请求冲突"
     );
     assert.equal(lateCancel.status, 409);
     assert.equal(lateCancel.body.code, "SCAN_NOT_CANCELLABLE");
+  } finally {
+    await stopServer(server.child);
+    await fake.close();
+    removeTemporaryDirectory(directory);
+  }
+});
+
+test("候选分析立即返回 202，重复提交去重并在后台完成", async () => {
+  const directory = temporaryDirectory("question-analysis-async-");
+  const fake = await startFakeOcr({ delayMs: 350 });
+  const server = await startServer({
+    directory,
+    env: {
+      OCR_BASE_URL: `http://127.0.0.1:${fake.port}`,
+      LLM_BASE_URL: "",
+      LLM_API_KEY: "",
+      LLM_MODEL: ""
+    }
+  });
+  try {
+    const scan = await createMultiScan(server.baseUrl);
+    const candidateId = scan.candidates[0].id;
+    const started = await api(
+      server.baseUrl,
+      `/api/questions/scans/${scan.id}/analyze`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidateIds: [candidateId] })
+      }
+    );
+    assert.equal(started.status, 202);
+    assert.equal(started.body.scanId, scan.id);
+    assert.equal(started.body.status, "queued");
+    assert.equal(
+      started.body.statusUrl,
+      `/api/questions/scans/${scan.id}`
+    );
+
+    const processing = await waitForStatus(
+      server.baseUrl,
+      scan.id,
+      ["processing"]
+    );
+    assert.equal(processing.stage, "question_analysis");
+    assert.equal(
+      processing.candidates.find((candidate) => candidate.id === candidateId)
+        .analysisStatus,
+      "running"
+    );
+    const replay = await api(
+      server.baseUrl,
+      `/api/questions/scans/${scan.id}/analyze`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidateIds: [candidateId] })
+      }
+    );
+    assert.equal(replay.status, 202);
+    assert.equal(replay.body.scanId, scan.id);
+
+    const completed = await waitForStatus(server.baseUrl, scan.id, ["ready"]);
+    const analyzed = completed.candidates.find(
+      (candidate) => candidate.id === candidateId
+    );
+    assert.equal(analyzed.analysisStage, "analyzed");
+    assert.equal(analyzed.analysisStatus, "succeeded");
+    assert.equal(completed.stage, "complete");
+    assert.equal(completed.progress.percent, 100);
+    assert.equal(fake.requestCount, 2);
+  } finally {
+    await stopServer(server.child);
+    await fake.close();
+    removeTemporaryDirectory(directory);
+  }
+});
+
+test("候选分析部分失败时任务进入 partial 并保留成功结果", async () => {
+  const directory = temporaryDirectory("question-analysis-partial-");
+  const fake = await startFakeOcr({
+    delayMs: 80,
+    failOnCall: 3,
+    blocks: [
+      {
+        text: "1. 计算 1+1",
+        bbox: [20, 20, 360, 80],
+        confidence: 0.99,
+        writingType: "printed"
+      },
+      {
+        text: "2. 计算 2+2",
+        bbox: [20, 300, 360, 380],
+        confidence: 0.99,
+        writingType: "printed"
+      }
+    ]
+  });
+  const server = await startServer({
+    directory,
+    env: {
+      OCR_BASE_URL: `http://127.0.0.1:${fake.port}`,
+      LLM_BASE_URL: "",
+      LLM_API_KEY: "",
+      LLM_MODEL: ""
+    }
+  });
+  try {
+    const scan = await createMultiScan(
+      server.baseUrl,
+      "async-analysis-partial-create"
+    );
+    assert.equal(scan.candidates.length, 2);
+    const started = await api(
+      server.baseUrl,
+      `/api/questions/scans/${scan.id}/analyze`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          candidateIds: scan.candidates.map((candidate) => candidate.id)
+        })
+      }
+    );
+    assert.equal(started.status, 202);
+    const differentRequest = await api(
+      server.baseUrl,
+      `/api/questions/scans/${scan.id}/analyze`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidateIds: [scan.candidates[1].id] })
+      }
+    );
+    assert.equal(differentRequest.status, 409);
+    assert.equal(
+      differentRequest.body.code,
+      "SCAN_ANALYSIS_IN_PROGRESS"
+    );
+    const completed = await waitForStatus(
+      server.baseUrl,
+      scan.id,
+      ["partial"]
+    );
+    assert.equal(completed.stage, "complete");
+    assert.equal(completed.progress.current, 2);
+    assert.equal(completed.progress.total, 2);
+    assert.equal(
+      completed.candidates.filter(
+        (candidate) => candidate.analysisStatus === "succeeded"
+      ).length,
+      1
+    );
+    assert.equal(
+      completed.candidates.filter(
+        (candidate) => candidate.analysisStatus === "failed"
+      ).length,
+      1
+    );
+  } finally {
+    await stopServer(server.child);
+    await fake.close();
+    removeTemporaryDirectory(directory);
+  }
+});
+
+test("候选分析进行中可取消且不会继续写入结果", async () => {
+  const directory = temporaryDirectory("question-analysis-cancel-");
+  const fake = await startFakeOcr({ delayMs: 700 });
+  const server = await startServer({
+    directory,
+    env: {
+      OCR_BASE_URL: `http://127.0.0.1:${fake.port}`,
+      LLM_BASE_URL: "",
+      LLM_API_KEY: "",
+      LLM_MODEL: ""
+    }
+  });
+  try {
+    const scan = await createMultiScan(
+      server.baseUrl,
+      "async-analysis-cancel-create"
+    );
+    const candidateId = scan.candidates[0].id;
+    const started = await api(
+      server.baseUrl,
+      `/api/questions/scans/${scan.id}/analyze`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidateIds: [candidateId] })
+      }
+    );
+    assert.equal(started.status, 202);
+    await waitForStatus(server.baseUrl, scan.id, ["processing"]);
+    const cancelled = await api(
+      server.baseUrl,
+      `/api/questions/scans/${scan.id}/cancel`,
+      { method: "POST" }
+    );
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.body.status, "cancelled");
+    const cancelledCandidate = cancelled.body.candidates.find(
+      (candidate) => candidate.id === candidateId
+    );
+    assert.equal(cancelledCandidate.analysisStatus, "pending");
+    assert.equal(cancelledCandidate.analysisStage, "discovered");
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const final = await api(
+      server.baseUrl,
+      `/api/questions/scans/${scan.id}`
+    );
+    assert.equal(final.body.status, "cancelled");
+    assert.equal(
+      final.body.candidates.find((candidate) => candidate.id === candidateId)
+        .analysisStatus,
+      "pending"
+    );
+  } finally {
+    await stopServer(server.child);
+    await fake.close();
+    removeTemporaryDirectory(directory);
+  }
+});
+
+test("进程重启后恢复未完成的候选分析任务", async () => {
+  const directory = temporaryDirectory("question-analysis-restart-");
+  const fake = await startFakeOcr({ delayMs: 700 });
+  let server = await startServer({
+    directory,
+    env: {
+      OCR_BASE_URL: `http://127.0.0.1:${fake.port}`,
+      LLM_BASE_URL: "",
+      LLM_API_KEY: "",
+      LLM_MODEL: ""
+    }
+  });
+  try {
+    const scan = await createMultiScan(
+      server.baseUrl,
+      "async-analysis-recovery-create"
+    );
+    const candidateId = scan.candidates[0].id;
+    const started = await api(
+      server.baseUrl,
+      `/api/questions/scans/${scan.id}/analyze`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidateIds: [candidateId] })
+      }
+    );
+    assert.equal(started.status, 202);
+    await waitForStatus(server.baseUrl, scan.id, ["processing"]);
+
+    await stopServer(server.child);
+    server = await startServer({
+      directory,
+      env: {
+        OCR_BASE_URL: `http://127.0.0.1:${fake.port}`,
+        LLM_BASE_URL: "",
+        LLM_API_KEY: "",
+        LLM_MODEL: ""
+      }
+    });
+    const completed = await waitForStatus(server.baseUrl, scan.id, [
+      "ready",
+      "partial"
+    ]);
+    const candidate = completed.candidates.find(
+      (item) => item.id === candidateId
+    );
+    assert.equal(candidate.analysisStage, "analyzed");
+    assert.equal(candidate.analysisStatus, "succeeded");
+    assert.equal(completed.stage, "complete");
   } finally {
     await stopServer(server.child);
     await fake.close();

@@ -434,7 +434,7 @@ test("v13 升级到 v16 保留 15 条现有数据并回填兼容层", () => {
     });
 
     const repository = new LearningRepository(databasePath);
-    assert.equal(repository.getSchemaVersion(), 25);
+    assert.equal(repository.getSchemaVersion(), 26);
     assert.ok(repository.lastBackupPath);
 
     const after = {
@@ -1163,6 +1163,9 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
             { label: "B", text: "42", sourceBlockIds: ["i1b1"] }
           ],
           questionType: "fill_blank",
+          solutionThought: "先求半径，再按圆的面积公式计算。",
+          solutionSteps: ["由直径或条件求半径", "使用 S=πr² 计算", "整理单位并写答案"],
+          answer: "3厘米；28.26平方厘米",
           studentAnswer: "41",
           suggestedAnswer: "42",
           parts: [
@@ -1317,6 +1320,21 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       assert.equal(task.ocr.blocks.length, 2);
       assert.equal(task.candidates[0].studentAnswer, "3；28.26");
       assert.equal(
+        task.candidates[0].solutionThought,
+        "先求半径，再按圆的面积公式计算。"
+      );
+      assert.deepEqual(task.candidates[0].solutionSteps, [
+        "由直径或条件求半径",
+        "使用 S=πr² 计算",
+        "整理单位并写答案"
+      ]);
+      assert.equal(
+        task.candidates[0].answer,
+        task.candidates[0].suggestedAnswer
+      );
+      assert.equal(task.candidates[0].solutionPending, false);
+      assert.equal(task.candidates[1].solutionPending, true);
+      assert.equal(
         task.candidates[0].suggestedAnswer,
         "3厘米；28.26平方厘米；9π平方厘米"
       );
@@ -1412,6 +1430,8 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             expectedVersion: task.candidates[0].version,
+            solutionThought: "先由直径求半径，再用面积公式计算。",
+            solutionSteps: ["求半径", "代入 S=πr²", "整理单位"],
             parts: [
               {
                 ...task.candidates[0].parts[1],
@@ -1439,6 +1459,15 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
         editedTask.candidates[0].studentAnswer,
         "28.26；3"
       );
+      assert.equal(
+        editedTask.candidates[0].solutionThought,
+        "先由直径求半径，再用面积公式计算。"
+      );
+      assert.deepEqual(editedTask.candidates[0].solutionSteps, [
+        "求半径",
+        "代入 S=πr²",
+        "整理单位"
+      ]);
       const confirmedResponse = await fetch(
         `${baseUrl}/api/questions/scans/${task.id}/candidates/${task.candidates[0].id}/confirm`,
         {
@@ -1674,28 +1703,33 @@ test("HTTP 多题扫描先定位，勾选后逐题分析", async () => {
           body: JSON.stringify({ candidateIds: [task.candidates[0].id] })
         }
       );
-      assert.equal(analyzeResponse.status, 200);
-      const analyzed = await analyzeResponse.json();
-      assert.equal(analyzed.analyzedCount, 1);
-      assert.equal(analyzed.failedCount, 0);
-      assert.equal(analyzed.scan.candidates[0].analysisStage, "analyzed");
-      assert.equal(analyzed.scan.candidates[0].parts.length, 1);
+      assert.equal(analyzeResponse.status, 202);
+      const queuedAnalysis = await analyzeResponse.json();
+      assert.equal(queuedAnalysis.scanId, task.id);
+      assert.equal(queuedAnalysis.status, "queued");
       assert.equal(
-        analyzed.scan.candidates[0].parts[0].suggestedAnswer,
+        queuedAnalysis.statusUrl,
+        `/api/questions/scans/${task.id}`
+      );
+      const analyzed = await waitForQuestionScan(baseUrl, task.id);
+      assert.equal(analyzed.candidates[0].analysisStage, "analyzed");
+      assert.equal(analyzed.candidates[0].parts.length, 1);
+      assert.equal(
+        analyzed.candidates[0].parts[0].suggestedAnswer,
         "42"
       );
       assert.equal(
-        analyzed.scan.candidates[1].analysisStage,
+        analyzed.candidates[1].analysisStage,
         "discovered"
       );
-      assert.equal(analyzed.scan.canImport, false);
+      assert.equal(analyzed.canImport, false);
       const confirmResponse = await fetch(
-        `${baseUrl}/api/questions/scans/${task.id}/candidates/${analyzed.scan.candidates[0].id}/confirm`,
+        `${baseUrl}/api/questions/scans/${task.id}/candidates/${analyzed.candidates[0].id}/confirm`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            expectedVersion: analyzed.scan.candidates[0].version
+            expectedVersion: analyzed.candidates[0].version
           })
         }
       );

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { shanghaiDayBounds } from "../feedback-calendar.js";
 import {
   applyVocabReview,
   addDays,
@@ -71,11 +72,8 @@ function mapItem(row) {
 }
 
 function localDayBounds(dateKey) {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return {
-    start: new Date(year, month - 1, day, 0, 0, 0, 0).toISOString(),
-    end: new Date(year, month - 1, day + 1, 0, 0, 0, 0).toISOString()
-  };
+  const { from, to } = shanghaiDayBounds(dateKey);
+  return { start: from, end: to };
 }
 
 function dateKeyDistance(fromDateKey, toDateKey) {

@@ -1,3 +1,5 @@
+import { shanghaiDateKey } from "../feedback-calendar.js";
+
 export const VOCAB_INTERVALS = [1, 2, 4, 7, 15];
 export const VOCAB_MAX_INTERVAL_INDEX = VOCAB_INTERVALS.length - 1;
 export const VOCAB_SUBJECTS = ["chinese", "english"];
@@ -13,9 +15,7 @@ function pad2(value) {
 }
 
 export function toDateKey(date = new Date()) {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(
-    date.getDate()
-  )}`;
+  return shanghaiDateKey(date);
 }
 
 export function parseDateKey(value) {
@@ -25,11 +25,11 @@ export function parseDateKey(value) {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  const date = new Date(year, month - 1, day);
+  const date = new Date(Date.UTC(year, month - 1, day));
   if (
-    date.getFullYear() !== year ||
-    date.getMonth() !== month - 1 ||
-    date.getDate() !== day
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
   ) {
     return null;
   }
@@ -40,9 +40,10 @@ export function addDays(dateKey, days) {
   const parsed = parseDateKey(dateKey);
   if (!parsed) throw new Error(`无效的日期：${dateKey}`);
   const [year, month, day] = parsed.split("-").map(Number);
-  const date = new Date(year, month - 1, day);
-  date.setDate(date.getDate() + days);
-  return toDateKey(date);
+  const date = new Date(Date.UTC(year, month - 1, day + days));
+  return `${date.getUTCFullYear()}-${pad2(
+    date.getUTCMonth() + 1
+  )}-${pad2(date.getUTCDate())}`;
 }
 
 function assertIntervalIndex(value, label = "interval_index") {

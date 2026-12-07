@@ -325,6 +325,11 @@ export function createLearningToolDefinitions(repository) {
           studentAnswer: { type: "string", maxLength: 1000 },
           correctAnswer: { type: "string", minLength: 1, maxLength: 1000 },
           analysis: { type: "string", maxLength: 3000 },
+          solutionSteps: {
+            type: "array",
+            maxItems: 20,
+            items: { type: "string", minLength: 1, maxLength: 2000 }
+          },
           knowledgePoint: { type: "string", minLength: 1, maxLength: 100 },
           errorType: { type: "string", minLength: 1, maxLength: 100 },
           subject: {
@@ -335,6 +340,8 @@ export function createLearningToolDefinitions(repository) {
             type: "string",
             enum: [
               "general",
+              "calculation",
+              "word_problem",
               "single_choice",
               "multiple_choice",
               "true_false",
@@ -343,6 +350,15 @@ export function createLearningToolDefinitions(repository) {
               "proof",
               "drawing",
               "composite"
+            ]
+          },
+          calculationLayout: {
+            anyOf: [
+              {
+                type: "string",
+                enum: ["horizontal", "vertical", "stepwise"]
+              },
+              { type: "null" }
             ]
           },
           attachmentIds: {

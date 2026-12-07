@@ -284,6 +284,19 @@ POST /api/attachments/:id/ocr-boxes/confirm
 
 纯文本 LLM 只接收 OCR 文字、坐标和置信度。完成分析的候选在 `parts[]` 中保存小问；
 没有明确小问时返回 1 个默认小问，不得把整页其他题目当作该候选的小问。
+每题还必须返回 `solutionThought`、`solutionSteps` 和最终 `answer`。用户确认导入后，
+解题思路写入题目的 `analysis`，步骤写入 `method_steps`，答案继续写入标准答案及
+`accepted_answers`，不会由模型直接覆盖掌握状态。
+
+基础题型新增 `calculation`（计算题）和 `word_problem`（应用题）。计算题可带
+`calculationLayout=horizontal|vertical|stepwise`；其他题型不得携带计算布局。
+竖式计算首期保存算式摘要、最终答案、原题裁剪和 `kind=answer` 的演算图片，
+不建立结构化竖式 AST。旧 `general` 题保持原题型，不自动猜测分类。
+
+题组通过 `POST /api/question-groups` 创建，用
+`POST /api/question-groups/{id}/items` 按请求顺序加入子题。题组只负责组织，
+不承担掌握状态或复习时间；子题继续独立复习。多题扫描导入多道计算题时，
+默认创建一个 `calculation_set` 题组，也可以通过 `questionGroupId` 加入现有题组。
 
 扫描创建：
 
@@ -325,8 +338,13 @@ Content-Type: application/json
 {"candidateIds":[31,33]}
 ```
 
-接口只分析已勾选的 `discovered` 候选，逐题返回成功或失败。成功的候选变为
-`analysisStage=analyzed`；失败项保留原题目区域、错误信息和重新分析能力。
+接口只创建分析任务，立即返回 `202` 和
+`{ scanId, status:"queued", statusUrl }`。后台只分析已勾选的 `discovered`
+候选；前端继续轮询 `GET /api/questions/scans/{id}`，从 `status`、`stage`、
+`progress` 和各候选的 `analysisStatus` 获知进度。成功的候选变为
+`analysisStage=analyzed`；失败项保留原题目区域、错误信息和重新分析能力，
+任务最终为 `ready` 或 `partial`。重复提交同一批候选会复用正在执行的任务。
+分析中可通过现有 cancel 接口取消，进程重启后未完成任务会恢复执行。
 
 导入：
 
