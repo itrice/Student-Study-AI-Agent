@@ -1556,7 +1556,8 @@ export async function importQuestionScan({
           question: candidate.text,
           studentAnswer,
           correctAnswer: suggestedAnswer,
-          analysis: "",
+          analysis: candidate.solutionThought || "",
+          solutionSteps: candidate.solutionSteps || [],
           knowledgePoint: "",
           errorType: candidate.suspectedWrong ? "扫描识别待确认" : "",
           attachmentIds: [

@@ -6,7 +6,7 @@ import {
   normalizeCandidateFailures
 } from "./failures.js";
 
-export const QUESTION_SCAN_PROMPT_VERSION = "m2-ocr-grounded-6";
+export const QUESTION_SCAN_PROMPT_VERSION = "m2-ocr-grounded-7";
 export const QUESTION_DISCOVERY_PROMPT_VERSION = "m2-ocr-boundaries-2";
 export const INTERNAL_OCR_TEXT_VERSION = "internal-ocr-1";
 export { MAX_SCAN_CANDIDATES };
@@ -57,8 +57,10 @@ function buildScanSystemPrompt(studentGrade = "") {
   "标准答案建议只能在题意完整、公式和几何关系足够时给出；信息不足时留空并标记 FORMULA_UNCERTAIN 或 GEOMETRY_UNCERTAIN。",
   "题意完整且可通过六年级数学计算得到时，必须给出 suggestedAnswer；不得因为需要计算而留空。",
   "同一小问的等价标准答案用中文分号“；”分隔。",
+  "每道候选题必须返回 solutionThought（简洁解题思路）、solutionSteps（有序步骤数组）和 answer（最终答案汇总；多小问按小问顺序用中文分号连接）。",
+  "解题思路和步骤属于模型推导内容，不需要 OCR evidence；题干、学生答案和标准答案仍必须遵守证据规则，不得依据模型推导改写 OCR 原文。",
   "返回严格 JSON：",
-  "{\"candidates\":[{\"evidence\":[{\"field\":\"text\",\"blockId\":\"b1\",\"start\":0,\"end\":12}],\"options\":[{\"label\":\"A\",\"evidence\":[{\"field\":\"options[0].text\",\"blockId\":\"b2\",\"start\":2,\"end\":8}]}],\"questionType\":\"general|calculation|word_problem|single_choice|multiple_choice|true_false|fill_blank|short_answer|proof|drawing|composite\",\"calculationLayout\":\"horizontal|vertical|stepwise|null\",\"parts\":[{\"partNo\":1,\"label\":\"小问 1\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":null}],\"completeness\":\"complete|incomplete|unknown\",\"suspectedWrong\":false,\"region\":{\"x\":0,\"y\":0,\"width\":1,\"height\":0.2}}]}",
+  "{\"candidates\":[{\"evidence\":[{\"field\":\"text\",\"blockId\":\"b1\",\"start\":0,\"end\":12}],\"options\":[{\"label\":\"A\",\"evidence\":[{\"field\":\"options[0].text\",\"blockId\":\"b2\",\"start\":2,\"end\":8}]}],\"questionType\":\"general|calculation|word_problem|single_choice|multiple_choice|true_false|fill_blank|short_answer|proof|drawing|composite\",\"calculationLayout\":\"horizontal|vertical|stepwise|null\",\"solutionThought\":\"先确定数量关系，再列式计算\",\"solutionSteps\":[\"找出已知条件\",\"列式计算\",\"写出答案\"],\"answer\":\"最终答案\",\"parts\":[{\"partNo\":1,\"label\":\"小问 1\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":null}],\"completeness\":\"complete|incomplete|unknown\",\"suspectedWrong\":false,\"region\":{\"x\":0,\"y\":0,\"width\":1,\"height\":0.2}}]}",
   "parts[n] 的 prompt、studentAnswer、printedAnswer 也必须以 field=parts[n].prompt 等写入 evidence；空字符串无需 evidence。",
   "候选题必须按阅读顺序，单次最多 20 道；region 是相对主图的 0～1 坐标。",
   "图形没有可识别结构时只保留题目图片关联，不编造几何信息。"
@@ -289,6 +291,19 @@ function normalizeQuestionType(value) {
 function normalizeCalculationLayout(value) {
   const layout = String(value || "").trim();
   return CALCULATION_LAYOUTS.has(layout) ? layout : null;
+}
+
+function normalizeSolutionSteps(value) {
+  return (Array.isArray(value) ? value : [])
+    .slice(0, 20)
+    .map((step) => {
+      if (typeof step === "string") return step.trim();
+      return String(
+        step?.text || step?.content || step?.description || ""
+      ).trim();
+    })
+    .filter(Boolean)
+    .map((step) => step.slice(0, 2000));
 }
 
 function normalizeAnswerType(value) {
@@ -935,11 +950,30 @@ function candidateFromLlm(
   )
     .trim()
     .slice(0, 2000);
-  const suggestedAnswer = String(
+  let suggestedAnswer = String(
     parts.map((part) => part.suggestedAnswer).filter(Boolean).join("；")
   )
     .trim()
     .slice(0, 2000);
+  if (!suggestedAnswer) {
+    suggestedAnswer = String(
+      candidate.answer || candidate.finalAnswer || ""
+    )
+      .trim()
+      .slice(0, 2000);
+  }
+  const solutionThought = String(
+    candidate.solutionThought ||
+      candidate.solution?.thought ||
+      candidate.analysis ||
+      ""
+  )
+    .trim()
+    .slice(0, 4000);
+  const solutionSteps = normalizeSolutionSteps(
+    candidate.solutionSteps || candidate.solution?.steps
+  );
+  const answer = suggestedAnswer;
   return {
     text,
     options,
@@ -948,6 +982,10 @@ function candidateFromLlm(
       normalizeQuestionType(candidate.questionType) === "calculation"
         ? normalizeCalculationLayout(candidate.calculationLayout)
         : null,
+    solutionThought,
+    solutionSteps,
+    solutionPending: !solutionThought || !solutionSteps.length,
+    answer,
     studentAnswer,
     suggestedAnswer,
     parts,
@@ -977,7 +1015,10 @@ function candidateFromLlm(
           [`parts[${partIndex}].studentAnswer`, "ocr"],
           [`parts[${partIndex}].suggestedAnswer`, "model_derived"]
         ])
-      )
+      ),
+      solutionThought: "model_derived",
+      solutionSteps: "model_derived",
+      answer: "model_derived"
     },
     failures: normalizeCandidateFailures(allPendingReasons)
   };

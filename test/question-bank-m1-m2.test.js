@@ -1163,6 +1163,9 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
             { label: "B", text: "42", sourceBlockIds: ["i1b1"] }
           ],
           questionType: "fill_blank",
+          solutionThought: "先求半径，再按圆的面积公式计算。",
+          solutionSteps: ["由直径或条件求半径", "使用 S=πr² 计算", "整理单位并写答案"],
+          answer: "3厘米；28.26平方厘米",
           studentAnswer: "41",
           suggestedAnswer: "42",
           parts: [
@@ -1317,6 +1320,21 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       assert.equal(task.ocr.blocks.length, 2);
       assert.equal(task.candidates[0].studentAnswer, "3；28.26");
       assert.equal(
+        task.candidates[0].solutionThought,
+        "先求半径，再按圆的面积公式计算。"
+      );
+      assert.deepEqual(task.candidates[0].solutionSteps, [
+        "由直径或条件求半径",
+        "使用 S=πr² 计算",
+        "整理单位并写答案"
+      ]);
+      assert.equal(
+        task.candidates[0].answer,
+        task.candidates[0].suggestedAnswer
+      );
+      assert.equal(task.candidates[0].solutionPending, false);
+      assert.equal(task.candidates[1].solutionPending, true);
+      assert.equal(
         task.candidates[0].suggestedAnswer,
         "3厘米；28.26平方厘米；9π平方厘米"
       );
@@ -1412,6 +1430,8 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             expectedVersion: task.candidates[0].version,
+            solutionThought: "先由直径求半径，再用面积公式计算。",
+            solutionSteps: ["求半径", "代入 S=πr²", "整理单位"],
             parts: [
               {
                 ...task.candidates[0].parts[1],
@@ -1439,6 +1459,15 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
         editedTask.candidates[0].studentAnswer,
         "28.26；3"
       );
+      assert.equal(
+        editedTask.candidates[0].solutionThought,
+        "先由直径求半径，再用面积公式计算。"
+      );
+      assert.deepEqual(editedTask.candidates[0].solutionSteps, [
+        "求半径",
+        "代入 S=πr²",
+        "整理单位"
+      ]);
       const confirmedResponse = await fetch(
         `${baseUrl}/api/questions/scans/${task.id}/candidates/${task.candidates[0].id}/confirm`,
         {

@@ -742,6 +742,15 @@ function parseMistakeParts(
   });
 }
 
+function parseSolutionSteps(value) {
+  if (!Array.isArray(value) || value.length > 20) {
+    throw new HttpError(400, "解题步骤必须为数组，且最多 20 条");
+  }
+  return value
+    .map((step) => optionalText(step, 2000))
+    .filter(Boolean);
+}
+
 function parseAttemptAnswers(value) {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || !value.length || value.length > 20) {
@@ -834,6 +843,9 @@ async function handleMistakeUpdate(request, response, mistakeId) {
   }
   if (Object.hasOwn(body, "analysis")) {
     input.analysis = optionalText(body.analysis);
+  }
+  if (Object.hasOwn(body, "solutionSteps")) {
+    input.solutionSteps = parseSolutionSteps(body.solutionSteps);
   }
   if (Object.hasOwn(body, "knowledgePoint")) {
     input.knowledgePoint = requireText(body.knowledgePoint, "知识点", 100);
@@ -1489,6 +1501,12 @@ async function handleApi(request, response, url) {
     }
     if (Object.hasOwn(body, "studentAnswer")) {
       input.studentAnswer = optionalText(body.studentAnswer, 2000);
+    }
+    if (Object.hasOwn(body, "solutionThought")) {
+      input.solutionThought = optionalText(body.solutionThought, 4000);
+    }
+    if (Object.hasOwn(body, "solutionSteps")) {
+      input.solutionSteps = parseSolutionSteps(body.solutionSteps);
     }
     if (Object.hasOwn(body, "suggestedAnswer")) {
       input.suggestedAnswer = optionalText(body.suggestedAnswer, 2000);
@@ -2447,6 +2465,10 @@ async function handleApi(request, response, url) {
       studentAnswer: optionalText(body.studentAnswer),
       correctAnswer,
       analysis: optionalText(body.analysis),
+      solutionSteps:
+        body.solutionSteps === undefined
+          ? []
+          : parseSolutionSteps(body.solutionSteps),
       knowledgePoint: optionalText(body.knowledgePoint, 100),
       errorType: optionalText(body.errorType, 100),
       attachmentIds,

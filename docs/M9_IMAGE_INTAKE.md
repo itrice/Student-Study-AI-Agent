@@ -284,6 +284,9 @@ POST /api/attachments/:id/ocr-boxes/confirm
 
 纯文本 LLM 只接收 OCR 文字、坐标和置信度。完成分析的候选在 `parts[]` 中保存小问；
 没有明确小问时返回 1 个默认小问，不得把整页其他题目当作该候选的小问。
+每题还必须返回 `solutionThought`、`solutionSteps` 和最终 `answer`。用户确认导入后，
+解题思路写入题目的 `analysis`，步骤写入 `method_steps`，答案继续写入标准答案及
+`accepted_answers`，不会由模型直接覆盖掌握状态。
 
 基础题型新增 `calculation`（计算题）和 `word_problem`（应用题）。计算题可带
 `calculationLayout=horizontal|vertical|stepwise`；其他题型不得携带计算布局。

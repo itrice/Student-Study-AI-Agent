@@ -1299,6 +1299,11 @@ const createMistakeInputSchema = {
     studentAnswer: { type: "string", maxLength: 1000 },
     correctAnswer: { type: "string", maxLength: 1000 },
     analysis: { type: "string", maxLength: 3000 },
+    solutionSteps: {
+      type: "array",
+      maxItems: 20,
+      items: { type: "string", minLength: 1, maxLength: 2000 }
+    },
     knowledgePoint: { type: "string", maxLength: 100 },
     errorType: { type: "string", maxLength: 100 },
     attachmentIds: {
@@ -1369,6 +1374,11 @@ const updateMistakeInputSchema = {
     studentAnswer: { type: "string", maxLength: 1000 },
     correctAnswer: { type: "string", maxLength: 1000 },
     analysis: { type: "string", maxLength: 3000 },
+    solutionSteps: {
+      type: "array",
+      maxItems: 20,
+      items: { type: "string", minLength: 1, maxLength: 2000 }
+    },
     knowledgePoint: { type: "string", maxLength: 100 },
     errorType: { type: "string", maxLength: 100 },
     attachmentIds: {
@@ -1759,6 +1769,10 @@ const questionScanCandidateSchema = {
     "questionType",
     "options",
     "studentAnswer",
+    "solutionThought",
+    "solutionSteps",
+    "solutionPending",
+    "answer",
     "suggestedAnswer",
     "parts",
     "pendingReasons",
@@ -1851,6 +1865,24 @@ const questionScanCandidateSchema = {
     studentAnswer: {
       type: "string",
       description: "各小问学生答案的兼容汇总"
+    },
+    solutionThought: {
+      type: "string",
+      description: "LLM 生成的整题解题思路。"
+    },
+    solutionSteps: {
+      type: "array",
+      maxItems: 20,
+      items: { type: "string", maxLength: 2000 },
+      description: "LLM 生成的有序解题步骤。"
+    },
+    solutionPending: {
+      type: "boolean",
+      description: "LLM 未返回完整思路或步骤时为 true。"
+    },
+    answer: {
+      type: "string",
+      description: "最终答案汇总，与各小问 suggestedAnswer 汇总一致。"
     },
     suggestedAnswer: {
       type: "string",
@@ -2271,6 +2303,12 @@ const updateQuestionScanCandidateInputSchema = {
       type: "string",
       enum: ["horizontal", "vertical", "stepwise"]
     }),
+    solutionThought: { type: "string", maxLength: 4000 },
+    solutionSteps: {
+      type: "array",
+      maxItems: 20,
+      items: { type: "string", minLength: 1, maxLength: 2000 }
+    },
     studentAnswer: { type: "string", maxLength: 2000 },
     suggestedAnswer: { type: "string", maxLength: 2000 },
     parts: {

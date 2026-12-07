@@ -880,6 +880,13 @@ function normalizeAnalysisStatus(value, fallback = "pending") {
     : fallback;
 }
 
+function normalizeSolutionSteps(value) {
+  return (Array.isArray(value) ? value : [])
+    .slice(0, 20)
+    .map((step) => String(step || "").trim().slice(0, 2000))
+    .filter(Boolean);
+}
+
 function normalizeReviewStatus(value, fallback = "pending") {
   return ["pending", "confirmed", "excluded"].includes(value)
     ? value
@@ -900,6 +907,13 @@ function mapQuestionScanCandidate(row, scanId, failures = []) {
           confidence: row.confidence,
           pendingReasons: analysis.pendingReasons
         });
+  const solutionThought = String(
+    analysis.solutionThought || analysis.analysis || ""
+  )
+    .trim()
+    .slice(0, 4000);
+  const solutionSteps = normalizeSolutionSteps(analysis.solutionSteps);
+  const suggestedAnswer = String(analysis.suggestedAnswer || "");
   return {
     id: row.id,
     candidateNo: row.candidate_no,
@@ -914,9 +928,13 @@ function mapQuestionScanCandidate(row, scanId, failures = []) {
     analysisStage,
     questionType: analysis.questionType || "general",
     calculationLayout: analysis.calculationLayout || null,
+    solutionThought,
+    solutionSteps,
+    solutionPending: !solutionThought || !solutionSteps.length,
+    answer: String(analysis.answer || suggestedAnswer),
     options: Array.isArray(analysis.options) ? analysis.options : [],
     studentAnswer: analysis.studentAnswer || "",
-    suggestedAnswer: analysis.suggestedAnswer || "",
+    suggestedAnswer,
     parts,
     pendingReasons: failures
       .filter((failure) => !failure.resolvedAt)
@@ -3973,6 +3991,7 @@ export class LearningRepository {
       studentAnswer: combinedStudentAnswer,
       correctAnswer: combinedCorrectAnswer,
       analysis: String(input.analysis || ""),
+      solutionSteps: normalizeSolutionSteps(input.solutionSteps),
       parts,
       diagnosis,
       curriculum
@@ -3989,6 +4008,7 @@ export class LearningRepository {
     studentAnswer,
     correctAnswer,
     analysis,
+    solutionSteps,
     parts,
     diagnosis,
     curriculum
@@ -4019,7 +4039,9 @@ export class LearningRepository {
         curriculum.curriculumStatus,
         diagnosis.errorType,
         diagnosis.hint,
-        JSON.stringify(diagnosis.methodSteps),
+        JSON.stringify(
+          solutionSteps.length ? solutionSteps : diagnosis.methodSteps
+        ),
         JSON.stringify(diagnosis.commonErrors),
         diagnosis.diagnosis,
         questionType,
@@ -5168,7 +5190,8 @@ export class LearningRepository {
               : normalizeScanCandidateParts(candidate.parts, {
                   prompt: candidate.text,
                   studentAnswer: candidate.studentAnswer,
-                  suggestedAnswer: candidate.suggestedAnswer,
+                  suggestedAnswer:
+                    candidate.suggestedAnswer || candidate.answer,
                   confidence: candidate.confidence,
                   pendingReasons: candidate.pendingReasons
                 });
@@ -5208,6 +5231,12 @@ export class LearningRepository {
                 candidate.questionType === "calculation"
                   ? candidate.calculationLayout || null
                   : null,
+              solutionThought: String(candidate.solutionThought || "").slice(
+                0,
+                4000
+              ),
+              solutionSteps: normalizeSolutionSteps(candidate.solutionSteps),
+              answer: String(candidate.answer || suggestedAnswer).slice(0, 2000),
               options: Array.isArray(candidate.options)
                 ? candidate.options.slice(0, 20)
                 : [],
@@ -5891,7 +5920,8 @@ export class LearningRepository {
             : normalizeScanCandidateParts(candidate.parts, {
                 prompt: candidate.text,
                 studentAnswer: candidate.studentAnswer,
-                suggestedAnswer: candidate.suggestedAnswer,
+                suggestedAnswer:
+                  candidate.suggestedAnswer || candidate.answer,
                 confidence: candidate.confidence,
                 pendingReasons: candidate.pendingReasons
               });
@@ -5928,6 +5958,12 @@ export class LearningRepository {
               candidate.questionType === "calculation"
                 ? candidate.calculationLayout || null
                 : null,
+            solutionThought: String(candidate.solutionThought || "").slice(
+              0,
+              4000
+            ),
+            solutionSteps: normalizeSolutionSteps(candidate.solutionSteps),
+            answer: String(candidate.answer || suggestedAnswer).slice(0, 2000),
             options: Array.isArray(candidate.options)
               ? candidate.options.slice(0, 20)
               : [],
@@ -6483,6 +6519,18 @@ export class LearningRepository {
         : input.suggestedAnswer === undefined
         ? String(currentAnalysis.suggestedAnswer || "")
         : String(input.suggestedAnswer || "").trim().slice(0, 2000);
+    const solutionThought =
+      input.solutionThought === undefined
+        ? String(
+            currentAnalysis.solutionThought || currentAnalysis.analysis || ""
+          )
+            .trim()
+            .slice(0, 4000)
+        : String(input.solutionThought || "").trim().slice(0, 4000);
+    const solutionSteps =
+      input.solutionSteps === undefined
+        ? normalizeSolutionSteps(currentAnalysis.solutionSteps)
+        : normalizeSolutionSteps(input.solutionSteps);
     let region = normalizeScanRegion(parseJsonObject(current.region_json));
     if (Object.hasOwn(input, "region")) {
       region = normalizeScanRegion(input.region, { strict: true });
@@ -6491,6 +6539,8 @@ export class LearningRepository {
       "text",
       "questionType",
       "calculationLayout",
+      "solutionThought",
+      "solutionSteps",
       "studentAnswer",
       "suggestedAnswer",
       "parts",
@@ -6624,6 +6674,10 @@ export class LearningRepository {
             questionNo,
             questionType,
             calculationLayout,
+            solutionThought,
+            solutionSteps,
+            solutionPending: !solutionThought || !solutionSteps.length,
+            answer: suggestedAnswer,
             options,
             studentAnswer,
             suggestedAnswer,
@@ -8046,7 +8100,13 @@ export class LearningRepository {
       knowledgePoint: input.knowledgePoint ?? current.knowledgePoint,
       errorType: input.errorType ?? current.errorType,
       questionType,
-      calculationLayout
+      calculationLayout,
+      methodSteps:
+        input.solutionSteps === undefined
+          ? Array.isArray(current.methodSteps)
+            ? current.methodSteps
+            : []
+          : normalizeSolutionSteps(input.solutionSteps)
     };
     if (current.subject === "math") {
       proposedParts.forEach((part) => {
@@ -8129,6 +8189,12 @@ export class LearningRepository {
         );
     const partsChanged = partsContentChanged || partsMetadataChanged;
     if (partsChanged) changedFields.push("parts");
+    if (
+      JSON.stringify(proposed.methodSteps || []) !==
+      JSON.stringify(current.methodSteps || [])
+    ) {
+      changedFields.push("methodSteps");
+    }
     const currentAttachmentIds = (current.attachments || []).map(
       (attachment) => attachment.id
     );
@@ -8221,7 +8287,11 @@ export class LearningRepository {
           finalFields.curriculumStatus,
           finalFields.errorType,
           diagnosis.hint,
-          JSON.stringify(diagnosis.methodSteps),
+          JSON.stringify(
+            finalFields.methodSteps.length
+              ? finalFields.methodSteps
+              : diagnosis.methodSteps
+          ),
           JSON.stringify(diagnosis.commonErrors),
           diagnosis.diagnosis,
           finalFields.questionType,

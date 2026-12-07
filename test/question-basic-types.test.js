@@ -432,6 +432,9 @@ test("OCR 导入多道计算题会创建题组并保存竖式演算图片", asyn
       text: candidateNo === 1 ? "324 ÷ 6" : "125 × 8",
       questionType: "calculation",
       calculationLayout: "vertical",
+      solutionThought: "先确定除数，再完成竖式计算。",
+      solutionSteps: ["写出被除数与除数", "逐位计算并对齐", "写出最终答案"],
+      answer: candidateNo === 1 ? "54" : "1000",
       studentAnswer: candidateNo === 1 ? "54" : "1000",
       suggestedAnswer: candidateNo === 1 ? "54" : "1000",
       parts: [
@@ -491,6 +494,22 @@ test("OCR 导入多道计算题会创建题组并保存竖式演算图片", asyn
     for (const question of group.questions) {
       assert.equal(question.questionType, "calculation");
       assert.equal(question.calculationLayout, "vertical");
+      const withSolution = repository.getQuestion(question.id, {
+        includeSolution: true
+      });
+      assert.equal(
+        withSolution.analysis,
+        "先确定除数，再完成竖式计算。"
+      );
+      assert.deepEqual(withSolution.methodSteps, [
+        "写出被除数与除数",
+        "逐位计算并对齐",
+        "写出最终答案"
+      ]);
+      assert.equal(
+        withSolution.correctAnswer,
+        question.question.includes("324") ? "54" : "1000"
+      );
       assert.deepEqual(
         new Set(question.attachments.map((item) => item.kind)),
         new Set(["question", "answer"])
