@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
 import path from "node:path";
@@ -58,6 +59,7 @@ import {
   parseQuestionType
 } from "./question-bank/subject-policy.js";
 import { createVocabStore } from "./vocab/store.js";
+import { VocabAudioCatalog } from "./vocab/audio.js";
 import { parseVocabTable } from "./vocab/table-import.js";
 import {
   parseDateKey as parseVocabDateKey,
@@ -80,6 +82,9 @@ const repository = createRepository(databasePath, {
   attachmentDirectory: attachmentsDirectory
 });
 const vocabStore = createVocabStore(repository.db);
+const vocabAudioCatalog = new VocabAudioCatalog({
+  rootDir: path.join(publicDir, "vocab-audio")
+});
 const learningTools = createLearningTools(repository);
 const llmGateway = createGatewayFromEnvironment(process.env);
 const attachmentStore = new AttachmentStore({
@@ -119,7 +124,8 @@ const MIME_TYPES = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
-  ".mp3": "audio/mpeg"
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg; codecs=opus"
 };
 const EDIT_SESSION_TTL_MS = 2 * 60 * 1000;
 const REVIEW_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -972,7 +978,12 @@ async function handleApi(request, response, url) {
     request.method === "GET" &&
     (url.pathname === "/api/docs" || url.pathname === "/api/docs/")
   ) {
-    return serveStatic(response, "/api-docs.html", API_DOCS_HEADERS);
+    return serveStatic(
+      request,
+      response,
+      "/api-docs.html",
+      API_DOCS_HEADERS
+    );
   }
 
   if (request.method === "GET" && url.pathname === "/api/health") {
@@ -2185,6 +2196,35 @@ async function handleApi(request, response, url) {
         `cache=${page.cacheHit ? "hit" : "miss"} ` +
         `duration=${Date.now() - startedAt}ms`
     );
+    return;
+  }
+
+  if (
+    request.method === "GET" &&
+    url.pathname === "/api/eink/audio"
+  ) {
+    const subject = parseVocabSubject(url.searchParams.get("subject"));
+    const itemId = parseVocabItemId(url.searchParams.get("id"), "词条编号");
+    let item;
+    try {
+      item = vocabStore.getItem(currentVocabStudentId(), itemId);
+    } catch {
+      throw new HttpError(404, "没有找到这个听写词条", {
+        code: "AUDIO_ITEM_NOT_FOUND"
+      });
+    }
+    if (item.subject !== subject) {
+      throw new HttpError(404, "词条学科与 subject 不匹配", {
+        code: "AUDIO_ITEM_SUBJECT_MISMATCH"
+      });
+    }
+    const asset = await vocabAudioCatalog.resolve(subject, item.term, "ogg");
+    if (!asset) {
+      throw new HttpError(404, "该词条没有可用的 OGG 音频", {
+        code: "AUDIO_NOT_FOUND"
+      });
+    }
+    await serveAudioAsset(request, response, asset);
     return;
   }
 
@@ -3500,7 +3540,76 @@ async function handleApi(request, response, url) {
   throw new HttpError(404, "接口不存在", { code: "ROUTE_NOT_FOUND" });
 }
 
-async function serveStatic(response, pathname, extraHeaders = {}) {
+function parseByteRange(value, size) {
+  const header = String(value || "").trim();
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
+  if (!match || (!match[1] && !match[2])) return { invalid: true };
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isInteger(suffix) || suffix <= 0) return { invalid: true };
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Number(match[2]) : size - 1;
+  }
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    start >= size ||
+    end < start
+  ) {
+    return { invalid: true };
+  }
+  return { start, end: Math.min(end, size - 1) };
+}
+
+async function serveAudioAsset(request, response, asset) {
+  const range = parseByteRange(request.headers.range, asset.size);
+  const commonHeaders = {
+    "Content-Type": asset.contentType,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff"
+  };
+  if (range?.invalid) {
+    response.writeHead(416, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Range": `bytes */${asset.size}`,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
+    });
+    response.end(
+      JSON.stringify({
+        error: "音频 Range 超出文件范围",
+        code: "AUDIO_RANGE_NOT_SATISFIABLE"
+      })
+    );
+    return;
+  }
+  const start = range?.start ?? 0;
+  const end = range?.end ?? asset.size - 1;
+  const length = end - start + 1;
+  response.writeHead(range ? 206 : 200, {
+    ...commonHeaders,
+    "Content-Length": length,
+    ...(range
+      ? { "Content-Range": `bytes ${start}-${end}/${asset.size}` }
+      : {})
+  });
+  await new Promise((resolve, reject) => {
+    const stream = createReadStream(asset.path, { start, end });
+    stream.once("error", reject);
+    response.once("finish", resolve);
+    stream.pipe(response);
+  });
+}
+
+async function serveStatic(request, response, pathname, extraHeaders = {}) {
   const requested = pathname === "/" ? "/index.html" : pathname;
   const resolved = path.resolve(publicDir, `.${requested}`);
   if (!resolved.startsWith(`${publicDir}${path.sep}`)) {
@@ -3508,6 +3617,15 @@ async function serveStatic(response, pathname, extraHeaders = {}) {
   }
 
   try {
+    const extension = path.extname(resolved).toLowerCase();
+    if (extension === ".mp3" || extension === ".ogg") {
+      const stats = await fs.stat(resolved);
+      return serveAudioAsset(request, response, {
+        path: resolved,
+        size: stats.size,
+        contentType: MIME_TYPES[extension]
+      });
+    }
     let content = await fs.readFile(resolved);
     if (requested === "/index.html") {
       const build = await getBuildInfo();
@@ -3523,8 +3641,7 @@ async function serveStatic(response, pathname, extraHeaders = {}) {
     }
     response.writeHead(200, {
       "Content-Type":
-        MIME_TYPES[path.extname(resolved).toLowerCase()] ||
-        "application/octet-stream",
+        MIME_TYPES[extension] || "application/octet-stream",
       "Cache-Control": "no-cache",
       ...extraHeaders
     });
@@ -3546,7 +3663,11 @@ const server = http.createServer(async (request, response) => {
     ) {
       await handleApi(request, response, url);
     } else if (request.method === "GET") {
-      await serveStatic(response, decodeURIComponent(url.pathname));
+      await serveStatic(
+        request,
+        response,
+        decodeURIComponent(url.pathname)
+      );
     } else {
       throw new HttpError(405, "不支持该请求");
     }

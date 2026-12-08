@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import sys
+import subprocess
 from pathlib import Path
 
 import edge_tts
@@ -84,7 +85,7 @@ async def synth_one(
         return ("failed", f"{bucket}:{key}: unknown error")
 
 
-async def run(force: bool, concurrency: int) -> int:
+async def run(force: bool, concurrency: int, skip_ogg: bool) -> int:
     buckets = {bucket: collect_entries(bucket, path) for bucket, path in CATALOGS.items()}
     for bucket in buckets:
         (OUTPUT_ROOT / bucket).mkdir(parents=True, exist_ok=True)
@@ -121,7 +122,10 @@ async def run(force: bool, concurrency: int) -> int:
                     flush=True,
                 )
 
-    manifest: dict[str, object] = {"version": 1}
+    manifest: dict[str, object] = {
+        "version": 1,
+        "formats": ["mp3"] if skip_ogg else ["mp3", "ogg"],
+    }
     for bucket, keys in buckets.items():
         rows: dict[str, str] = {}
         for key in sorted(keys):
@@ -153,6 +157,19 @@ async def run(force: bool, concurrency: int) -> int:
             file=sys.stderr,
         )
         return 2
+    if not skip_ogg:
+        ogg_script = ROOT / "scripts" / "generate-vocab-ogg.py"
+        converted = subprocess.run(
+            [
+                sys.executable,
+                str(ogg_script),
+                "--concurrency",
+                str(max(1, concurrency)),
+            ],
+            check=False,
+        )
+        if converted.returncode != 0:
+            return converted.returncode
     return 1 if failures else 0
 
 
@@ -169,11 +186,16 @@ def main() -> int:
         default=4,
         help="parallel edge-tts requests (default: 4)",
     )
+    parser.add_argument(
+        "--skip-ogg",
+        action="store_true",
+        help="only generate MP3 files; do not create the Ogg Opus pack",
+    )
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
-    return asyncio.run(run(args.force, args.concurrency))
+    return asyncio.run(run(args.force, args.concurrency, args.skip_ogg))
 
 
 if __name__ == "__main__":
