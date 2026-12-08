@@ -5030,6 +5030,49 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/eink/audio": {
+    get: {
+      tags: ["墨水屏"],
+      summary: "读取听写词条的 OGG Opus 音频",
+      description:
+        "按语文或英语词条 itemId 返回预生成的单声道 OGG Opus。响应不重定向、不压缩，支持单段 HTTP Range。",
+      operationId: "getEinkVocabAudio",
+      parameters: [
+        {
+          name: "id",
+          in: "query",
+          required: true,
+          description: "UI 听写接口返回的 vocab itemId。",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "subject",
+          in: "query",
+          required: true,
+          schema: { type: "string", enum: ["chinese", "english"] }
+        },
+        {
+          name: "Range",
+          in: "header",
+          required: false,
+          schema: { type: "string" }
+        }
+      ],
+      responses: {
+        200: binaryResponse("完整 OGG Opus 音频", "audio/ogg; codecs=opus"),
+        206: binaryResponse("OGG Opus 音频片段", "audio/ogg; codecs=opus"),
+        400: errorResponse("subject 或 id 非法"),
+        404: errorResponse("词条不存在、学科不匹配或音频缺失", {
+          error: "该词条没有可用的 OGG 音频",
+          code: "AUDIO_NOT_FOUND"
+        }),
+        416: errorResponse("Range 超出音频文件范围", {
+          error: "音频 Range 超出文件范围",
+          code: "AUDIO_RANGE_NOT_SATISFIABLE"
+        })
+      }
+    }
+  },
   "/api/eink/vocab/page": {
     get: {
       tags: ["墨水屏"],
@@ -6591,7 +6634,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.26.0"
+  version = "0.27.0"
 } = {}) {
   return {
     openapi: "3.1.0",
