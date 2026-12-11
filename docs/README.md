@@ -1,8 +1,16 @@
 # 文档索引与权威分级
 
-> 更新日期：2026-11-26（夜跑整理）
+> 更新日期：2026-12-11（归档整理：三大视图）
 > 用途：docs/ 的唯一导航入口。新文档必须在此登记；冲突按本文分级裁决。
 > 事实优先级：**代码与 CI 测试 > 本索引 L1 现行权威 > L2 计划/验收 > L3 历史快照 > L4 归档**。
+
+## 0. 三大视图
+
+| 视图 | 入口 | 用途 |
+|---|---|---|
+| 软件设计 | [00-设计总览.md](00-设计总览.md) | 先看总体架构和模块边界，再按表格进入模块设计细节 |
+| 项目进度 | [01-项目进度.md](01-项目进度.md) | 已完成、进行中/待验收、未完成/未开始 |
+| 缺陷与修复 | [02-缺陷与修复.md](02-缺陷与修复.md) | 已修复、待复验、未关闭和验收门禁 |
 
 ## 1. 权威分级
 
@@ -37,6 +45,9 @@
 | 文件 | 处置 | 权威归属 | 说明 |
 |---|---|---|---|
 | [README.md](README.md) | 新建 | L0 导航 | 本索引页；替代根 README 中的零散文档列表 |
+| [00-设计总览.md](00-设计总览.md) | 新建 | L1 导航 | 软件设计总览：总体架构概要 + 模块职责表 + 模块设计细节入口 |
+| [01-项目进度.md](01-项目进度.md) | 新建 | L2 派生视图 | 项目进度看板：已完成、进行中/待验收、未完成；权威进度仍以 IMPLEMENTATION_STATUS.md 为准 |
+| [02-缺陷与修复.md](02-缺陷与修复.md) | 新建 | L2 派生视图 | 缺陷与修复台账：已修复/已关闭、待复验、未关闭、验收门禁 |
 | [UI_DEVELOPMENT_SPEC.md](UI_DEVELOPMENT_SPEC.md) | 新建 | L1 | UI 取值唯一权威；R1–R19 + B1–B7 backlog + §6 棘轮基线 |
 | [UI_ACCEPTANCE_CHECKLIST.md](UI_ACCEPTANCE_CHECKLIST.md) | 更新 | L2 | 字号口径 15px→16px，对齐 styles.css:20-22 与 ui-readability.test.js:54；头部登记上游规范 |
 | [TOOL_CONTRACTS.md](TOOL_CONTRACTS.md) | 更新 | L1 | 第 4 行内嵌进度改为链接 IMPLEMENTATION_STATUS.md |
@@ -130,7 +141,7 @@ grep -rho "type=[^ ]*" docs | sort | uniq -c
 ## 5. 维护约定
 
 1. 新增文档必须在本页登记（文件、级别、权威归属）。
-2. 进度只写 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)，其他文档只链接，不复制状态。
+2. 进度权威只写 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)；[01-项目进度.md](01-项目进度.md) 是派生汇总视图，冲突时以权威表为准。其他文档只链接，不复制状态。
 3. `reports/` 只增不改；确需标注时只允许在头部加"历史快照"说明。
 4. 归档必须使用 `_archive/<batch>/<原相对路径>` 结构，并在头部写原因/取代者/还原命令。
 5. UI 取值先查 [UI_DEVELOPMENT_SPEC.md](UI_DEVELOPMENT_SPEC.md)，再查 `public/styles.css` 与 CI 门禁。
