@@ -234,6 +234,16 @@ jobs:
         run: |
           set -euo pipefail
 
+          existing_service="$(
+            kubectl -n "${NAMESPACE}" get "service/${DEPLOYMENT}" \
+              --ignore-not-found -o name
+          )"
+          if [[ -n "${existing_service}" ]]; then
+            kubectl -n "${NAMESPACE}" patch "service/${DEPLOYMENT}" \
+              --type=merge \
+              --patch '{"spec":{"type":"ClusterIP","loadBalancerIP":null,"ports":[{"name":"http","port":80,"protocol":"TCP","targetPort":"http"}]}}'
+          fi
+
           kubectl kustomize "${MANIFESTS_PATH}" |
             sed "s|__PLATFORM_IMAGE__|${IMAGE_URI}|g" |
             kubectl apply -f -
