@@ -84,7 +84,9 @@ export async function startServer({
       PORT: String(port),
       DB_PATH: databasePath,
       ATTACHMENTS_DIR: attachmentsDirectory,
-      ...env
+      ...env,
+      // 生产 ConfigMap 固定使用 Asia/Shanghai；测试服务保持同一自然日口径。
+      TZ: env.TZ || "Asia/Shanghai"
     },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true

@@ -31,11 +31,13 @@
 
 ## 2. 数据库契约
 
-当前 schema 版本为 **v16**。图片相关迁移为 `image_attachments`（v10）、
+当前 schema 版本为 **v23**。图片相关迁移为 `image_attachments`（v10）、
 `image_crops`（v11）、`question_bank_compatibility`（v14）、
-`ocr_scan_candidates`（v15）和 `multi_question_scan`（v16）。
+`ocr_scan_candidates`（v15）、`multi_question_scan`（v16）和
+`question_multisubject_subject`（v23）。
 
 `question_scan_tasks.scan_mode` 保存 `single|multi`，继续用于兼容扫描任务和候选页。
+`question_scan_tasks.subject` 保存 `math|chinese|english`，历史任务回填为 `math`。
 当前拍照选题页面先调用 OCR 题框接口，确认分析后再进入这些扫描任务。
 
 ### `attachments`
@@ -282,18 +284,50 @@ POST /api/attachments/:id/ocr-boxes/confirm
 
 纯文本 LLM 只接收 OCR 文字、坐标和置信度。完成分析的候选在 `parts[]` 中保存小问；
 没有明确小问时返回 1 个默认小问，不得把整页其他题目当作该候选的小问。
+每题还必须返回 `solutionThought`、`solutionSteps` 和最终 `answer`。用户确认导入后，
+解题思路写入题目的 `analysis`，步骤写入 `method_steps`，答案继续写入标准答案及
+`accepted_answers`，不会由模型直接覆盖掌握状态。
+
+基础题型新增 `calculation`（计算题）和 `word_problem`（应用题）。计算题可带
+`calculationLayout=horizontal|vertical|stepwise`；其他题型不得携带计算布局。
+竖式计算首期保存算式摘要、最终答案、原题裁剪和 `kind=answer` 的演算图片，
+不建立结构化竖式 AST。旧 `general` 题保持原题型，不自动猜测分类。
+
+题组通过 `POST /api/question-groups` 创建，用
+`POST /api/question-groups/{id}/items` 按请求顺序加入子题。题组只负责组织，
+不承担掌握状态或复习时间；子题继续独立复习。多题扫描导入多道计算题时，
+默认创建一个 `calculation_set` 题组，也可以通过 `questionGroupId` 加入现有题组。
 
 扫描创建：
 
 ```http
 POST /api/questions/scans
 Content-Type: application/json
+Idempotency-Key: scan-20261205-001
 
-{"attachmentIds":[12,13],"scanMode":"multi"}
+{"subject":"math","attachmentIds":[12],"scanMode":"multi"}
 ```
 
-`scanMode` 只允许 `single|multi`，缺省为 `single`。单题模式直接分析并返回
-`analysisStage=analyzed` 的候选；多题模式首轮返回 `analysisStage=discovered` 的边界候选。
+接口只创建异步任务，立即返回 `202` 和
+`{ scanId, status:"queued", statusUrl }`。相同 `Idempotency-Key` 重放返回同一任务；
+同一个键用于不同请求时返回 `409`。单题任务在后台生成
+`analysisStage=analyzed` 的候选；多题任务首轮完成后返回
+`analysisStage=discovered` 的边界候选。
+`subject` 必填；本阶段扫描和 OCR 题框只开放 `math`，非数学返回
+`400 QUESTION_SUBJECT_ANALYSIS_UNSUPPORTED`。
+
+查询和取消：
+
+```http
+GET /api/questions/scans/{id}
+POST /api/questions/scans/{id}/cancel
+```
+
+任务状态为
+`queued|processing|ready|partial|failed|cancelled|expired`，阶段为
+`queued|ocr|grouping|question_analysis|evidence_validation|content_validation|complete`。
+`progress` 返回 `current`、`total` 和 `percent`。仅 `queued|processing` 可取消；
+取消后不再启动后续分析，也不写入未提交结果。
 
 多题逐题分析：
 
@@ -304,8 +338,13 @@ Content-Type: application/json
 {"candidateIds":[31,33]}
 ```
 
-接口只分析已勾选的 `discovered` 候选，逐题返回成功或失败。成功的候选变为
-`analysisStage=analyzed`；失败项保留原题目区域、错误信息和重新分析能力。
+接口只创建分析任务，立即返回 `202` 和
+`{ scanId, status:"queued", statusUrl }`。后台只分析已勾选的 `discovered`
+候选；前端继续轮询 `GET /api/questions/scans/{id}`，从 `status`、`stage`、
+`progress` 和各候选的 `analysisStatus` 获知进度。成功的候选变为
+`analysisStage=analyzed`；失败项保留原题目区域、错误信息和重新分析能力，
+任务最终为 `ready` 或 `partial`。重复提交同一批候选会复用正在执行的任务。
+分析中可通过现有 cancel 接口取消，进程重启后未完成任务会恢复执行。
 
 导入：
 
@@ -349,11 +388,12 @@ Content-Type: application/json
 
 ### 创建和修改错题
 
-`POST /api/mistakes`、`POST /api/mistakes/:id/update` 和兼容保留的
-`PATCH /api/mistakes/:id` 接受可选字段：
+`POST /api/mistakes` 必须显式传 `subject`；修改接口可传与原题相同的
+`subject` 作为校验，但学科创建后不可修改：
 
 ```json
 {
+  "subject": "math",
   "question": "可直接留空",
   "attachmentIds": [12, 13],
   "correctAnswer": "42",
@@ -364,6 +404,8 @@ Content-Type: application/json
 
 约束：
 
+- 缺少 `subject` 返回 `400 QUESTION_SUBJECT_REQUIRED`，非法值返回
+  `400 QUESTION_SUBJECT_INVALID`。
 - 新建时 `question` 与 `attachmentIds` 至少一项非空。
 - 前端修改错题优先使用 `POST /api/mistakes/:id/update`，避免代理拦截 PATCH；
   遇到旧后端返回“接口不存在”时自动回退到 `PATCH /api/mistakes/:id`。

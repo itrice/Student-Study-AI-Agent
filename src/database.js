@@ -50,6 +50,25 @@ import {
   shanghaiDayBounds,
   shanghaiMonthBounds
 } from "./feedback-calendar.js";
+import {
+  MAX_QUESTION_TAGS,
+  MAX_SCAN_IMPORT_TAGS,
+  normalizeQuestionTag,
+  normalizeQuestionTags
+} from "./question-bank/tags.js";
+import {
+  parseCalculationLayout,
+  parseQuestionSubject,
+  parseQuestionType
+} from "./question-bank/subject-policy.js";
+import {
+  createCandidateFailure,
+  detectQuestionFailureCodes,
+  failureCodesFromReasons,
+  isNoAnswerRequired,
+  normalizeCandidateFailures,
+  unresolvedBlockerCount
+} from "./question-bank/failures.js";
 
 const nowIso = () => new Date().toISOString();
 const toolWriteLeaseStorage = new AsyncLocalStorage();
@@ -154,6 +173,43 @@ function buildMistakeDiagnosis(input) {
       promptVersion: confirmed.promptVersion || "",
       agentRunId: confirmed.agentRunId || null,
       rawOutput: confirmed.rawOutput || confirmed
+    }
+  };
+}
+
+function buildGeneralSubjectDiagnosis(input, subject) {
+  const confirmed =
+    input.confirmedDiagnosis && typeof input.confirmedDiagnosis === "object"
+      ? input.confirmedDiagnosis
+      : {};
+  const knowledgePoint =
+    String(input.knowledgePoint || "").trim() ||
+    String(confirmed.knowledgePoint || "").trim() ||
+    "待归类";
+  const errorType =
+    String(input.errorType || "").trim() ||
+    String(confirmed.errorType || "").trim() ||
+    "待确认";
+  return {
+    knowledgePoint,
+    errorType,
+    errorStep: String(confirmed.errorStep || ""),
+    missingConcept: String(confirmed.missingConcept || ""),
+    hint: String(confirmed.initialHint || ""),
+    methodSteps: [],
+    commonErrors: [],
+    diagnosis: String(confirmed.diagnosis || ""),
+    confidence: confirmed.confidence ?? null,
+    evidence: Array.isArray(confirmed.evidence) ? confirmed.evidence : [],
+    knowledgeSources: Array.isArray(confirmed.knowledgeSources)
+      ? confirmed.knowledgeSources
+      : [],
+    _meta: {
+      acceptedByUser: Boolean(input.confirmedDiagnosis),
+      provider: "manual",
+      model: subject,
+      promptVersion: "",
+      rawOutput: input.confirmedDiagnosis || {}
     }
   };
 }
@@ -327,6 +383,7 @@ function mapMistake(row, { includeSolution = false } = {}) {
   if (!row) return null;
   const mistake = {
     id: row.id,
+    subject: row.subject,
     question: row.question,
     studentAnswer: row.student_answer,
     knowledgePoint: row.knowledge_point,
@@ -336,6 +393,7 @@ function mapMistake(row, { includeSolution = false } = {}) {
     errorType: row.error_type,
     revision: row.revision,
     questionType: row.question_type || "general",
+    calculationLayout: row.calculation_layout || null,
     completenessStatus: row.completeness_status || "confirmed",
     sourceStatus: row.source_status || "legacy",
     answerReviewStatus: row.answer_review_status || "confirmed",
@@ -489,7 +547,7 @@ function curriculumValidationError(code, message, status = 400) {
 
 export const QUESTION_SCAN_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_SCAN_CANDIDATES = 20;
-export const MAX_SCAN_IMAGES = 3;
+export const MAX_SCAN_IMAGES = 1;
 
 const SCAN_COMPLETENESS = new Set(["complete", "incomplete", "unknown"]);
 const SCAN_ANSWER_TYPES = new Set([
@@ -556,6 +614,14 @@ function normalizeScanBoolean(value) {
   return false;
 }
 
+function normalizeOptionalConfidence(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const confidence = Number(value);
+  return Number.isFinite(confidence) && confidence >= 0 && confidence <= 1
+    ? confidence
+    : null;
+}
+
 function normalizeScanCandidateParts(
   value,
   {
@@ -619,12 +685,17 @@ function normalizeScanCandidateParts(
         ? String(part?.answerType || "auto")
         : "auto",
       confidence:
+        part?.confidence !== null &&
+        part?.confidence !== undefined &&
         Number.isFinite(partConfidence) &&
         partConfidence >= 0 &&
         partConfidence <= 1
           ? partConfidence
-          : source.length === 1 && Number.isFinite(Number(confidence))
-            ? Number(confidence)
+          : source.length === 1 &&
+              confidence !== null &&
+              confidence !== undefined &&
+              Number.isFinite(Number(confidence))
+            ? normalizeOptionalConfidence(confidence)
             : null,
       pendingReasons: [
         ...new Set(
@@ -636,9 +707,116 @@ function normalizeScanCandidateParts(
       answerSource:
         part?.answerSource === "user_confirmed"
           ? "user_confirmed"
-          : "system_suggested"
+          : "system_suggested",
+      origin: ["printed", "handwritten", "model", "user"].includes(
+        part?.origin
+      )
+        ? part.origin
+        : "model",
+      suggestedAnswerOrigin: ["model", "user"].includes(
+        part?.suggestedAnswerOrigin
+      )
+        ? part.suggestedAnswerOrigin
+        : part?.answerSource === "user_confirmed"
+          ? "user"
+          : "model",
+      answerReviewStatus: part?.answerReviewStatus === "confirmed"
+        ? "confirmed"
+        : part?.answerSource === "user_confirmed"
+          ? "confirmed"
+          : "pending"
     };
   });
+}
+
+function candidateFailureTargetFields(candidate) {
+  return {
+    candidateId: null,
+    field: candidate?.field || "",
+    partNo: candidate?.partNo || null,
+    blockIds: Array.isArray(candidate?.blockIds)
+      ? candidate.blockIds
+      : [],
+    region: candidate?.region || null
+  };
+}
+
+function deriveCandidateFailures(candidate, { manualEdited = false } = {}) {
+  const failures = normalizeCandidateFailures(candidate?.failures || []);
+  const add = (code, target = {}) => {
+    if (failures.some((failure) => failure.code === code)) return;
+    const failure = createCandidateFailure(code, {
+      ...candidateFailureTargetFields(candidate),
+      ...target
+    });
+    if (failure) failures.push(failure);
+  };
+
+  const text = String(candidate?.text || "").trim();
+  const parts = Array.isArray(candidate?.parts) ? candidate.parts : [];
+  if (!text) add("MISSING_QUESTION", { field: "text" });
+  if (!manualEdited) {
+    for (const reason of Array.isArray(candidate?.pendingReasons)
+      ? candidate.pendingReasons
+      : []) {
+      const code = failureCodesFromReasons([reason])[0];
+      if (code) add(code);
+    }
+    for (const [index, part] of parts.entries()) {
+      for (const reason of Array.isArray(part?.pendingReasons)
+        ? part.pendingReasons
+        : []) {
+        const code = failureCodesFromReasons([reason])[0];
+        if (code) add(code, {
+          scope: "part",
+          partNo: index + 1,
+          field: `parts[${index}]`
+        });
+      }
+    }
+  }
+  for (const [index, part] of parts.entries()) {
+    if (!String(part?.prompt || "").trim()) {
+      add("MISSING_PART", {
+        scope: "part",
+        partNo: index + 1,
+        field: `parts[${index}].prompt`
+      });
+    }
+    const prompt = String(part?.prompt || "");
+    const answer = String(part?.suggestedAnswer || "").trim();
+    if (!answer && isNoAnswerRequired(candidate?.questionType, prompt)) {
+      add("NO_ANSWER_REQUIRED", {
+        scope: "part",
+        partNo: index + 1,
+        field: `parts[${index}].suggestedAnswer`
+      });
+    } else if (!answer) {
+      add("ANSWER_MISSING", {
+        scope: "part",
+        partNo: index + 1,
+        field: `parts[${index}].suggestedAnswer`
+      });
+    }
+    for (const code of detectQuestionFailureCodes(prompt)) {
+      add(code, {
+        scope: "field",
+        partNo: index + 1,
+        field: `parts[${index}].prompt`
+      });
+    }
+  }
+  for (const code of detectQuestionFailureCodes(text)) {
+    add(code, { scope: "field", field: "text" });
+  }
+  if (Number(candidate?.uncoveredInkRatio) >= 0.18) {
+    add("HANDWRITING_UNRECOGNIZED", {
+      scope: "field",
+      field: "studentAnswer",
+      uncoveredInkRatio: Number(candidate.uncoveredInkRatio)
+    });
+  }
+  return normalizeCandidateFailures(failures);
 }
 
 function mapQuestionContentUnit(row) {
@@ -681,7 +859,41 @@ const QUESTION_IS_MISTAKE_SQL = `(
   )
 )`;
 
-function mapQuestionScanCandidate(row, scanId) {
+function mapCandidateFailureRow(row) {
+  return {
+    id: row.id,
+    code: row.code,
+    severity: row.severity,
+    retryable: row.retryable === 1,
+    target: parseJsonObject(row.target_json),
+    resolution: row.resolution,
+    resolvedBy: row.resolved_by || null,
+    resolvedAt: row.resolved_at || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function normalizeAnalysisStatus(value, fallback = "pending") {
+  return ["pending", "running", "succeeded", "failed"].includes(value)
+    ? value
+    : fallback;
+}
+
+function normalizeSolutionSteps(value) {
+  return (Array.isArray(value) ? value : [])
+    .slice(0, 20)
+    .map((step) => String(step || "").trim().slice(0, 2000))
+    .filter(Boolean);
+}
+
+function normalizeReviewStatus(value, fallback = "pending") {
+  return ["pending", "confirmed", "excluded"].includes(value)
+    ? value
+    : fallback;
+}
+
+function mapQuestionScanCandidate(row, scanId, failures = []) {
   const analysis = parseJsonObject(row.analysis_json);
   const analysisStage =
     analysis.analysisStage === "discovered" ? "discovered" : "analyzed";
@@ -695,6 +907,13 @@ function mapQuestionScanCandidate(row, scanId) {
           confidence: row.confidence,
           pendingReasons: analysis.pendingReasons
         });
+  const solutionThought = String(
+    analysis.solutionThought || analysis.analysis || ""
+  )
+    .trim()
+    .slice(0, 4000);
+  const solutionSteps = normalizeSolutionSteps(analysis.solutionSteps);
+  const suggestedAnswer = String(analysis.suggestedAnswer || "");
   return {
     id: row.id,
     candidateNo: row.candidate_no,
@@ -708,13 +927,23 @@ function mapQuestionScanCandidate(row, scanId) {
     questionNo: analysis.questionNo || row.candidate_no,
     analysisStage,
     questionType: analysis.questionType || "general",
+    calculationLayout: analysis.calculationLayout || null,
+    solutionThought,
+    solutionSteps,
+    solutionPending: !solutionThought || !solutionSteps.length,
+    answer: String(analysis.answer || suggestedAnswer),
     options: Array.isArray(analysis.options) ? analysis.options : [],
     studentAnswer: analysis.studentAnswer || "",
-    suggestedAnswer: analysis.suggestedAnswer || "",
+    suggestedAnswer,
     parts,
-    pendingReasons: Array.isArray(analysis.pendingReasons)
-      ? analysis.pendingReasons
-      : [],
+    pendingReasons: failures
+      .filter((failure) => !failure.resolvedAt)
+      .map((failure) => failure.code),
+    failures,
+    unresolvedBlockerCount: unresolvedBlockerCount(failures),
+    warningCount: failures.filter(
+      (failure) => failure.severity === "warning" && !failure.resolvedAt
+    ).length,
     sourceBlocks: Array.isArray(analysis.sourceBlocks)
       ? analysis.sourceBlocks
       : [],
@@ -723,6 +952,29 @@ function mapQuestionScanCandidate(row, scanId) {
     recognitionError: row.recognition_error,
     imageUrl: `/api/questions/scans/${scanId}/candidates/${row.id}/image`,
     importedQuestionId: row.imported_question_id || null,
+    analysisStatus: normalizeAnalysisStatus(row.analysis_status),
+    reviewStatus: normalizeReviewStatus(row.review_status),
+    version: Number(row.version) || 1,
+    pageNo: Number(row.page_no) || 1,
+    reviewedBy: row.reviewed_by || null,
+    reviewedAt: row.reviewed_at || null,
+    importedAt: row.imported_at || null,
+    importBatchId: row.import_batch_id || null,
+    hasAnalysisRaw: Boolean(String(row.analysis_raw_json || "")),
+    analysisVersion: row.analysis_version || "",
+    promptVersion: row.prompt_version || "",
+    ocrRunId: row.ocr_run_id || "",
+    canConfirm:
+      normalizeAnalysisStatus(row.analysis_status) === "succeeded" &&
+      normalizeReviewStatus(row.review_status) !== "excluded" &&
+      !row.imported_question_id &&
+      unresolvedBlockerCount(failures) === 0,
+    canImport:
+      normalizeAnalysisStatus(row.analysis_status) === "succeeded" &&
+      normalizeReviewStatus(row.review_status) === "confirmed" &&
+      !row.imported_question_id &&
+      unresolvedBlockerCount(failures) === 0 &&
+      Boolean(String(row.recognized_text || "").trim()),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -1591,7 +1843,7 @@ export class LearningRepository {
            SET textbook_id = (
              SELECT s.textbook_id FROM students s WHERE s.id = mistakes.student_id
            )
-           WHERE textbook_id IS NULL`
+           WHERE textbook_id IS NULL AND subject = 'math'`
         )
         .run();
 
@@ -1599,7 +1851,8 @@ export class LearningRepository {
         .prepare(
           `SELECT m.id, m.textbook_id, m.knowledge_point
            FROM mistakes m
-           WHERE m.textbook_id IS NOT NULL
+           WHERE m.subject = 'math'
+             AND m.textbook_id IS NOT NULL
              AND (m.curriculum_point_id IS NULL OR m.curriculum_status = 'legacy')`
         )
         .all();
@@ -2064,6 +2317,7 @@ export class LearningRepository {
       .prepare(
         `SELECT id FROM mistakes
          WHERE student_id = ?
+           AND subject = 'math'
            AND curriculum_status IN ('unmapped', 'needs_confirmation')
          ORDER BY id DESC`
       )
@@ -2143,16 +2397,20 @@ export class LearningRepository {
     if (!student) return 0;
     const rows = this.db
       .prepare(
-        `SELECT m.created_at AS created_at FROM mistakes m WHERE m.student_id = ?
+        `SELECT m.created_at AS created_at FROM mistakes m
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT a.created_at FROM attempts a
-           JOIN mistakes m ON m.id = a.mistake_id WHERE m.student_id = ?
+           JOIN mistakes m ON m.id = a.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT h.created_at FROM hint_events h
-           JOIN mistakes m ON m.id = h.mistake_id WHERE m.student_id = ?
+           JOIN mistakes m ON m.id = h.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT e.created_at FROM mastery_evidence e
-           JOIN mistakes m ON m.id = e.mistake_id WHERE m.student_id = ?`
+           JOIN mistakes m ON m.id = e.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'`
       )
       .all(student.id, student.id, student.id, student.id);
     return new Set(
@@ -2229,7 +2487,9 @@ export class LearningRepository {
     }
     const mistakes = this.db
       .prepare(
-        `SELECT * FROM mistakes WHERE student_id = ? ORDER BY id`
+        `SELECT * FROM mistakes
+         WHERE student_id = ? AND subject = 'math'
+         ORDER BY id`
       )
       .all(student.id);
     const fromPoints = this.getCurriculumPoints(fromTextbook.id);
@@ -2965,7 +3225,10 @@ export class LearningRepository {
       };
     }
     const mistake = this.db
-      .prepare("SELECT * FROM mistakes WHERE id = ? AND student_id = ?")
+      .prepare(
+        `SELECT * FROM mistakes
+         WHERE id = ? AND student_id = ? AND subject = 'math'`
+      )
       .get(mistakeId, student.id);
     if (!mistake) {
       throw curriculumValidationError("MISTAKE_NOT_FOUND", "没有找到这道错题", 404);
@@ -3528,14 +3791,18 @@ export class LearningRepository {
       const result = this.db
         .prepare(
           `INSERT INTO mistakes (
-            student_id, question, student_answer, correct_answer, analysis,
+            student_id, subject, question, student_answer, correct_answer, analysis,
             knowledge_point, textbook_id, curriculum_point_id,
             curriculum_status, error_type, hint, method_steps, common_errors,
-            diagnosis, status, due_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)`
+            diagnosis, question_type, status, due_at, created_at, updated_at
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'general',
+            'new', ?, ?, ?
+          )`
         )
         .run(
           draft.studentId,
+          "math",
           draft.question,
           draft.studentAnswer,
           draft.correctAnswer,
@@ -3663,6 +3930,14 @@ export class LearningRepository {
 
   prepareMistakeCreation(input) {
     const student = this.getStudent();
+    const subject = parseQuestionSubject(input.subject, {
+      defaultSubject: "math"
+    });
+    const questionType = parseQuestionType(subject, input.questionType);
+    const calculationLayout = parseCalculationLayout(
+      questionType,
+      input.calculationLayout
+    );
     const attachmentIds = normalizeAttachmentIds(input.attachmentIds);
     const question = String(input.question || "").trim();
     if (!question && !attachmentIds.length) {
@@ -3672,13 +3947,15 @@ export class LearningRepository {
       );
     }
     const parts = normalizeParts(input);
-    for (const part of parts) {
-      if (!part.knowledgePoint) continue;
-      const resolvedPart = this.resolveDiagnosisKnowledgePoint(
-        part.knowledgePoint,
-        student
-      );
-      if (resolvedPart) part.knowledgePoint = resolvedPart.point.name;
+    if (subject === "math") {
+      for (const part of parts) {
+        if (!part.knowledgePoint) continue;
+        const resolvedPart = this.resolveDiagnosisKnowledgePoint(
+          part.knowledgePoint,
+          student
+        );
+        if (resolvedPart) part.knowledgePoint = resolvedPart.point.name;
+      }
     }
     const combinedStudentAnswer = parts
       .map((part) => part.studentAnswer)
@@ -3686,25 +3963,35 @@ export class LearningRepository {
     const combinedCorrectAnswer = parts
       .map((part) => part.acceptedAnswers[0] || "")
       .join("；");
-    const { diagnosis } = this.buildCurriculumAwareDiagnosis(
-      {
-        ...input,
-        studentAnswer: input.studentAnswer || combinedStudentAnswer,
-        correctAnswer: input.correctAnswer || combinedCorrectAnswer
-      },
-      student
-    );
-    const curriculum = this.resolveMistakeCurriculum(
-      diagnosis.knowledgePoint,
-      student
-    );
+    const diagnosisInput = {
+      ...input,
+      studentAnswer: input.studentAnswer || combinedStudentAnswer,
+      correctAnswer: input.correctAnswer || combinedCorrectAnswer
+    };
+    const { diagnosis } =
+      subject === "math"
+        ? this.buildCurriculumAwareDiagnosis(diagnosisInput, student)
+        : { diagnosis: buildGeneralSubjectDiagnosis(diagnosisInput, subject) };
+    const curriculum =
+      subject === "math"
+        ? this.resolveMistakeCurriculum(diagnosis.knowledgePoint, student)
+        : {
+            knowledgePoint: diagnosis.knowledgePoint,
+            textbookId: null,
+            curriculumPointId: null,
+            curriculumStatus: "unmapped"
+          };
     return {
       student,
+      subject,
+      questionType,
+      calculationLayout,
       attachmentIds,
       question,
       studentAnswer: combinedStudentAnswer,
       correctAnswer: combinedCorrectAnswer,
       analysis: String(input.analysis || ""),
+      solutionSteps: normalizeSolutionSteps(input.solutionSteps),
       parts,
       diagnosis,
       curriculum
@@ -3713,11 +4000,15 @@ export class LearningRepository {
 
   insertMistakeRecord({
     student,
+    subject,
+    questionType,
+    calculationLayout,
     attachmentIds,
     question,
     studentAnswer,
     correctAnswer,
     analysis,
+    solutionSteps,
     parts,
     diagnosis,
     curriculum
@@ -3726,14 +4017,18 @@ export class LearningRepository {
     const result = this.db
       .prepare(
         `INSERT INTO mistakes (
-          student_id, question, student_answer, correct_answer, analysis,
+          student_id, subject, question, student_answer, correct_answer, analysis,
           knowledge_point, textbook_id, curriculum_point_id,
           curriculum_status, error_type, hint, method_steps, common_errors,
-          diagnosis, status, due_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)`
+          diagnosis, question_type, calculation_layout, status, due_at,
+          created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        )`
       )
       .run(
         student.id,
+        subject,
         question,
         studentAnswer,
         correctAnswer,
@@ -3744,9 +4039,14 @@ export class LearningRepository {
         curriculum.curriculumStatus,
         diagnosis.errorType,
         diagnosis.hint,
-        JSON.stringify(diagnosis.methodSteps),
+        JSON.stringify(
+          solutionSteps.length ? solutionSteps : diagnosis.methodSteps
+        ),
         JSON.stringify(diagnosis.commonErrors),
         diagnosis.diagnosis,
+        questionType,
+        calculationLayout,
+        "new",
         timestamp,
         timestamp,
         timestamp
@@ -3986,6 +4286,144 @@ export class LearningRepository {
       .map((row) => row.tag);
   }
 
+  insertQuestionTagRecords(questionId, tags, timestamp) {
+    const insert = this.db.prepare(
+      `INSERT OR IGNORE INTO question_tags
+       (question_id, tag, normalized_tag, created_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    for (const tag of tags) {
+      insert.run(questionId, tag.name, tag.normalizedTag, timestamp);
+    }
+  }
+
+  replaceQuestionTags(questionId, values) {
+    assertToolWriteAllowed();
+    const tags = normalizeQuestionTags(values, {
+      maxTags: MAX_QUESTION_TAGS
+    });
+    const id = Number(questionId);
+    const student = this.getStudent();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const question = student
+        ? this.db
+            .prepare(
+              "SELECT id FROM mistakes WHERE id = ? AND student_id = ?"
+            )
+            .get(id, student.id)
+        : null;
+      if (!question) {
+        const error = new LearningValidationError(
+          "QUESTION_NOT_FOUND",
+          "没有找到这道题目"
+        );
+        error.status = 404;
+        throw error;
+      }
+      this.db
+        .prepare("DELETE FROM question_tags WHERE question_id = ?")
+        .run(id);
+      this.insertQuestionTagRecords(id, tags, nowIso());
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestion(id);
+  }
+
+  mergeNormalizedQuestionTags(questionId, tags) {
+    const id = Number(questionId);
+    const student = this.getStudent();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const question = student
+        ? this.db
+            .prepare(
+              "SELECT id FROM mistakes WHERE id = ? AND student_id = ?"
+            )
+            .get(id, student.id)
+        : null;
+      if (!question) {
+        const error = new LearningValidationError(
+          "QUESTION_NOT_FOUND",
+          "没有找到这道题目"
+        );
+        error.status = 404;
+        throw error;
+      }
+      this.insertQuestionTagRecords(id, tags, nowIso());
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestion(id);
+  }
+
+  mergeQuestionTags(questionId, values) {
+    assertToolWriteAllowed();
+    return this.mergeNormalizedQuestionTags(
+      questionId,
+      normalizeQuestionTags(values, { maxTags: MAX_SCAN_IMPORT_TAGS })
+    );
+  }
+
+  listQuestionTagSuggestions({
+    query = null,
+    limit = 20,
+    subject: subjectValue = "math"
+  } = {}) {
+    const student = this.getStudent();
+    if (!student) return { total: 0, tags: [] };
+    const subject = parseQuestionSubject(subjectValue);
+    const clauses = ["m.student_id = ?", "m.subject = ?"];
+    const parameters = [student.id, subject];
+    if (query !== null && query !== undefined) {
+      const normalizedQuery = normalizeQuestionTag(query).normalizedTag;
+      clauses.push("qt.normalized_tag LIKE ? ESCAPE '\\'");
+      parameters.push(
+        `%${normalizedQuery.replace(/[\\%_]/g, "\\$&")}%`
+      );
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT qt.normalized_tag,
+                (
+                  SELECT first_tag.tag
+                  FROM question_tags first_tag
+                  JOIN mistakes first_mistake
+                    ON first_mistake.id = first_tag.question_id
+                  WHERE first_tag.normalized_tag = qt.normalized_tag
+                    AND first_mistake.student_id = ?
+                    AND first_mistake.subject = ?
+                  ORDER BY first_tag.created_at, first_tag.id
+                  LIMIT 1
+                ) AS name,
+                COUNT(*) AS question_count,
+                MAX(qt.created_at) AS last_used_at
+         FROM question_tags qt
+         JOIN mistakes m ON m.id = qt.question_id
+         WHERE ${clauses.join(" AND ")}
+         GROUP BY qt.normalized_tag
+         ORDER BY question_count DESC, name COLLATE NOCASE ASC`
+      )
+      .all(student.id, subject, ...parameters);
+    const safeLimit = Math.max(
+      1,
+      Math.min(50, Number.isInteger(Number(limit)) ? Number(limit) : 20)
+    );
+    return {
+      total: rows.length,
+      tags: rows.slice(0, safeLimit).map((row) => ({
+        name: row.name,
+        questionCount: row.question_count,
+        lastUsedAt: row.last_used_at
+      }))
+    };
+  }
+
   listQuestionContentUnits(questionId) {
     return this.db
       .prepare(
@@ -4041,27 +4479,318 @@ export class LearningRepository {
       }));
   }
 
+  listQuestionSourceRegions(questionId) {
+    return this.db
+      .prepare(
+        `SELECT * FROM question_source_regions
+         WHERE question_id = ?
+         ORDER BY page_no, id`
+      )
+      .all(Number(questionId))
+      .map((row) => ({
+        id: row.id,
+        attachmentId: row.attachment_id,
+        pageNo: row.page_no,
+        region: parseJsonObject(row.region_json),
+        candidateId: row.candidate_id || null,
+        createdAt: row.created_at
+      }));
+  }
+
   getQuestion(id, { includeSolution = false } = {}) {
     const question = this.getMistake(id, { includeSolution });
     if (!question) return null;
+    const group = this.db
+      .prepare(
+        `SELECT qgi.position, qg.id, qg.title
+         FROM question_group_items qgi
+         JOIN question_groups qg ON qg.id = qgi.group_id
+         WHERE qgi.question_id = ?`
+      )
+      .get(Number(id));
     return {
       ...question,
+      groupId: group?.id || null,
+      groupPosition: group?.position || null,
+      groupTitle: group?.title || "",
       categories: this.listQuestionCategories(id),
       tags: this.listQuestionTags(id),
       contentUnits: this.listQuestionContentUnits(id),
       options: this.listQuestionOptions(id),
       sources: this.listQuestionSources(id),
+      sourceRegions: this.listQuestionSourceRegions(id),
       imageDerivations: this.listQuestionImageDerivations(id)
     };
   }
 
-  listQuestions({ status = "all", category = null } = {}) {
+  createQuestionGroup({
+    subject: subjectValue,
+    title = "",
+    groupType = "general",
+    sourceAttachmentId = null
+  }) {
+    const student = this.getStudent();
+    if (!student) {
+      throw new LearningValidationError(
+        "STUDENT_NOT_FOUND",
+        "没有找到当前学生"
+      );
+    }
+    const subject = parseQuestionSubject(subjectValue);
+    const normalizedType = ["calculation_set", "reading_set", "general"].includes(
+      groupType
+    )
+      ? groupType
+      : null;
+    if (!normalizedType) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_TYPE_INVALID",
+        "题组类型无效"
+      );
+    }
+    const normalizedTitle = String(title || "").trim().slice(0, 200);
+    let attachmentId = null;
+    if (sourceAttachmentId !== null && sourceAttachmentId !== undefined) {
+      attachmentId = Number(sourceAttachmentId);
+      if (!Number.isInteger(attachmentId) || attachmentId <= 0) {
+        throw new LearningValidationError(
+          "INVALID_ATTACHMENT",
+          "题组来源图片编号无效"
+        );
+      }
+      if (!this.getAttachment(attachmentId)) {
+        throw new LearningValidationError(
+          "ATTACHMENT_NOT_FOUND",
+          "题组来源图片不存在"
+        );
+      }
+    }
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `INSERT INTO question_groups (
+          student_id, subject, title, group_type, source_attachment_id,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        student.id,
+        subject,
+        normalizedTitle,
+        normalizedType,
+        attachmentId,
+        timestamp,
+        timestamp
+      );
+    return this.getQuestionGroup(result.lastInsertRowid);
+  }
+
+  getQuestionGroup(groupId) {
+    const student = this.getStudent();
+    if (!student) return null;
+    const row = this.db
+      .prepare(
+        `SELECT qg.*,
+                (SELECT COUNT(*) FROM question_group_items qgi
+                 WHERE qgi.group_id = qg.id) AS question_count
+         FROM question_groups qg
+         WHERE qg.id = ? AND qg.student_id = ?`
+      )
+      .get(Number(groupId), student.id);
+    if (!row) return null;
+    const questions = this.listQuestions({ subject: row.subject }).filter(
+      (question) => question.groupId === row.id
+    );
+    return {
+      id: row.id,
+      subject: row.subject,
+      title: row.title,
+      groupType: row.group_type,
+      sourceAttachmentId: row.source_attachment_id || null,
+      questionCount: Number(row.question_count) || 0,
+      questions,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  updateQuestionGroup(
+    groupId,
+    { title, groupType } = {}
+  ) {
+    const group = this.getQuestionGroup(groupId);
+    if (!group) return null;
+    const nextTitle =
+      title === undefined ? group.title : String(title || "").trim().slice(0, 200);
+    const nextType =
+      groupType === undefined ? group.groupType : String(groupType || "");
+    if (!["calculation_set", "reading_set", "general"].includes(nextType)) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_TYPE_INVALID",
+        "题组类型无效"
+      );
+    }
+    this.db
+      .prepare(
+        `UPDATE question_groups
+         SET title = ?, group_type = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(nextTitle, nextType, nowIso(), group.id);
+    return this.getQuestionGroup(group.id);
+  }
+
+  deleteQuestionGroup(groupId) {
+    const group = this.getQuestionGroup(groupId);
+    if (!group) return false;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare("DELETE FROM question_group_items WHERE group_id = ?")
+        .run(group.id);
+      this.db
+        .prepare("DELETE FROM question_groups WHERE id = ?")
+        .run(group.id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return true;
+  }
+
+  addQuestionGroupItems(groupId, questionIds) {
+    const group = this.getQuestionGroup(groupId);
+    if (!group) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_NOT_FOUND",
+        "没有找到这个题组"
+      );
+    }
+    const ids = [
+      ...new Set(
+        (Array.isArray(questionIds) ? questionIds : [])
+          .map(Number)
+          .filter((id) => Number.isInteger(id) && id > 0)
+      )
+    ];
+    if (!ids.length) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_ITEMS_REQUIRED",
+        "请至少选择一道题目"
+      );
+    }
+    const placeholders = ids.map(() => "?").join(",");
+    const questions = this.db
+      .prepare(
+        `SELECT id, subject, student_id FROM mistakes
+         WHERE id IN (${placeholders})`
+      )
+      .all(...ids);
+    if (questions.length !== ids.length) {
+      throw new LearningValidationError(
+        "QUESTION_NOT_FOUND",
+        "部分题目不存在"
+      );
+    }
+    if (
+      questions.some(
+        (question) =>
+          question.student_id !== this.getStudent().id ||
+          question.subject !== group.subject
+      )
+    ) {
+      throw new LearningValidationError(
+        "QUESTION_GROUP_SUBJECT_MISMATCH",
+        "题目学科必须与题组一致"
+      );
+    }
+    const grouped = this.db
+      .prepare(
+        `SELECT question_id FROM question_group_items
+         WHERE question_id IN (${placeholders})`
+      )
+      .all(...ids);
+    if (grouped.length) {
+      const error = new LearningValidationError(
+        "QUESTION_ALREADY_GROUPED",
+        "一道题只能属于一个题组"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const next = this.db
+      .prepare(
+        `SELECT COALESCE(MAX(position), 0) + 1 AS position
+         FROM question_group_items WHERE group_id = ?`
+      )
+      .get(group.id).position;
+    const timestamp = nowIso();
+    const insert = this.db.prepare(
+      `INSERT INTO question_group_items (
+        group_id, question_id, position, created_at
+      ) VALUES (?, ?, ?, ?)`
+    );
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      ids.forEach((questionId, index) => {
+        insert.run(group.id, questionId, next + index, timestamp);
+      });
+      this.db
+        .prepare("UPDATE question_groups SET updated_at = ? WHERE id = ?")
+        .run(timestamp, group.id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestionGroup(group.id);
+  }
+
+  removeQuestionGroupItem(groupId, questionId) {
+    const group = this.getQuestionGroup(groupId);
+    if (!group) return false;
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `DELETE FROM question_group_items
+         WHERE group_id = ? AND question_id = ?`
+      )
+      .run(group.id, Number(questionId));
+    if (result.changes) {
+      this.db
+        .prepare("UPDATE question_groups SET updated_at = ? WHERE id = ?")
+        .run(timestamp, group.id);
+    }
+    return result.changes > 0;
+  }
+
+  listQuestions({
+    status = "all",
+    category = null,
+    tag = null,
+    subject: subjectValue = "math",
+    questionType: questionTypeValue = null,
+    grouped = null
+  } = {}) {
+    const student = this.getStudent();
+    if (!student) return [];
+    const subject = parseQuestionSubject(subjectValue);
+    const questionType = questionTypeValue
+      ? parseQuestionType(subject, questionTypeValue, {
+          defaultIfMissing: false
+        })
+      : null;
     const validStatus = ["new", "practicing", "mastered", "relearning"].includes(status)
       ? status
       : "all";
     const normalizedCategory = String(category || "").trim() || null;
-    const clauses = [];
-    const parameters = [];
+    const normalizedTag =
+      tag === null || tag === undefined
+        ? null
+        : normalizeQuestionTag(tag).normalizedTag;
+    const clauses = ["m.student_id = ?", "m.subject = ?"];
+    const parameters = [student.id, subject];
     if (validStatus !== "all") {
       clauses.push("m.status = ?");
       parameters.push(validStatus);
@@ -4077,59 +4806,171 @@ export class LearningRepository {
       );
       parameters.push(normalizedCategory);
     }
+    if (normalizedTag) {
+      clauses.push(
+        `EXISTS (
+          SELECT 1 FROM question_tags qt
+          WHERE qt.question_id = m.id AND qt.normalized_tag = ?
+        )`
+      );
+      parameters.push(normalizedTag);
+    }
+    if (questionType) {
+      clauses.push("m.question_type = ?");
+      parameters.push(questionType);
+    }
+    if (grouped === false) {
+      clauses.push(
+        `NOT EXISTS (
+          SELECT 1 FROM question_group_items qgi_filter
+          WHERE qgi_filter.question_id = m.id
+        )`
+      );
+    }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(
-        `SELECT m.*, COALESCE(k.name, m.knowledge_point) AS knowledge_point
-         FROM mistakes m
-         LEFT JOIN knowledge_points k ON k.name = m.knowledge_point
-         ${where}
-         ORDER BY
-           CASE m.status
+    const orderBy =
+      grouped === true
+        ? `CASE WHEN qg.id IS NULL THEN 1 ELSE 0 END,
+           qg.id, qgi.position, m.id DESC`
+        : `CASE m.status
              WHEN 'new' THEN 0
              WHEN 'relearning' THEN 1
              WHEN 'practicing' THEN 2
              ELSE 3
            END,
            COALESCE(m.due_at, m.created_at) ASC,
-           m.id DESC`
+           m.id DESC`;
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, COALESCE(k.name, m.knowledge_point) AS knowledge_point,
+                qgi.position AS group_position,
+                qg.id AS question_group_id,
+                qg.title AS question_group_title
+         FROM mistakes m
+         LEFT JOIN knowledge_points k ON k.name = m.knowledge_point
+         LEFT JOIN question_group_items qgi ON qgi.question_id = m.id
+         LEFT JOIN question_groups qg ON qg.id = qgi.group_id
+         ${where}
+         ORDER BY ${orderBy}`
       )
       .all(...parameters);
     const partsByMistake = new Map();
+    const tagsByQuestion = new Map();
     if (rows.length) {
-      const placeholders = rows.map(() => "?").join(",");
+      const questionIds = rows.map((row) => row.id);
+      const placeholders = questionIds.map(() => "?").join(",");
       const partRows = this.db
         .prepare(
           `SELECT mistake_id, label, prompt FROM mistake_parts
            WHERE active = 1 AND mistake_id IN (${placeholders})
            ORDER BY mistake_id, part_no, id`
         )
-        .all(...rows.map((row) => row.id));
+        .all(...questionIds);
       for (const part of partRows) {
         const list = partsByMistake.get(part.mistake_id) || [];
         list.push({ label: part.label, prompt: part.prompt });
         partsByMistake.set(part.mistake_id, list);
       }
+      const tagRows = this.db
+        .prepare(
+          `SELECT question_id, tag FROM question_tags
+           WHERE question_id IN (${placeholders})
+           ORDER BY question_id, id`
+        )
+        .all(...questionIds);
+      for (const tagRow of tagRows) {
+        const list = tagsByQuestion.get(tagRow.question_id) || [];
+        list.push(tagRow.tag);
+        tagsByQuestion.set(tagRow.question_id, list);
+      }
     }
     return rows.map((row) => {
       const question = mapMistake(row);
       question.parts = partsByMistake.get(row.id) || [];
+      question.tags = tagsByQuestion.get(row.id) || [];
+      question.groupId = row.question_group_id || null;
+      question.groupPosition = row.group_position || null;
+      question.groupTitle = row.question_group_title || "";
       question.attachments = this.listMistakeAttachments(question.id);
+      question.sourceRegions = this.listQuestionSourceRegions(question.id);
       const categories = this.listQuestionCategories(question.id);
       question.categories = categories.length ? categories : ["mistake"];
       return question;
     });
   }
 
+  listCandidateFailures(candidateId) {
+    return this.db
+      .prepare(
+        `SELECT * FROM candidate_failures
+         WHERE candidate_id = ?
+         ORDER BY id`
+      )
+      .all(Number(candidateId))
+      .map(mapCandidateFailureRow);
+  }
+
+  replaceCandidateFailures(
+    candidateId,
+    failures,
+    timestamp = nowIso(),
+    { resolvedBy = null } = {}
+  ) {
+    if (resolvedBy) {
+      this.db
+        .prepare(
+          `UPDATE candidate_failures
+           SET resolved_by = ?, resolved_at = ?, updated_at = ?
+           WHERE candidate_id = ? AND resolved_at IS NULL`
+        )
+        .run(resolvedBy, timestamp, timestamp, Number(candidateId));
+    }
+    const upsert = this.db.prepare(
+      `INSERT INTO candidate_failures (
+        candidate_id, code, severity, retryable, target_json, resolution,
+        resolved_by, resolved_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(candidate_id, code) DO UPDATE SET
+        severity = excluded.severity,
+        retryable = excluded.retryable,
+        target_json = excluded.target_json,
+        resolution = excluded.resolution,
+        resolved_by = excluded.resolved_by,
+        resolved_at = excluded.resolved_at,
+        updated_at = excluded.updated_at`
+    );
+    for (const failure of normalizeCandidateFailures(failures)) {
+      upsert.run(
+        Number(candidateId),
+        failure.code,
+        failure.severity,
+        failure.retryable ? 1 : 0,
+        JSON.stringify(failure.target || {}),
+        failure.resolution,
+        failure.resolvedBy || "",
+        failure.resolvedAt || null,
+        timestamp,
+        timestamp
+      );
+    }
+    return this.listCandidateFailures(candidateId);
+  }
+
   createQuestionScanTask({
+    subject: subjectValue = "math",
     attachmentIds,
     candidates = [],
     scanMode = "single",
     status = "ready",
+    stage = null,
+    errorCode = "",
     errorMessage = "",
     scanner = {},
-    ocr = {}
+    ocr = {},
+    idempotencyKey = "",
+    requestFingerprint = ""
   } = {}) {
+    const subject = parseQuestionSubject(subjectValue);
     if (!Array.isArray(attachmentIds) || !attachmentIds.length) {
       throw new LearningValidationError(
         "SCAN_IMAGE_REQUIRED",
@@ -4138,12 +4979,17 @@ export class LearningRepository {
     }
     const ids = [...new Set(attachmentIds.map(Number))];
     if (
-      ids.some((id) => !Number.isInteger(id) || id <= 0) ||
-      ids.length > MAX_SCAN_IMAGES
+      ids.some((id) => !Number.isInteger(id) || id <= 0)
     ) {
       throw new LearningValidationError(
         "INVALID_SCAN_IMAGES",
-        `一次扫描需要 1～${MAX_SCAN_IMAGES} 张图片`
+        "扫描图片编号无效"
+      );
+    }
+    if (ids.length > 1) {
+      throw new LearningValidationError(
+        "SCAN_SINGLE_IMAGE_ONLY",
+        "首期只支持单页单图，多图请分别扫描"
       );
     }
     const attachments = this.db
@@ -4176,16 +5022,42 @@ export class LearningRepository {
         `单次扫描最多 ${MAX_SCAN_CANDIDATES} 道候选，请分批扫描`
       );
     }
-    const normalizedStatus = ["ready", "failed"].includes(status)
+    const normalizedStatus = [
+      "queued",
+      "processing",
+      "ready",
+      "partial",
+      "failed",
+      "cancelled",
+      "expired"
+    ].includes(status)
       ? status
       : "ready";
     const normalizedScanMode = scanMode === "multi" ? "multi" : "single";
-    if (normalizedStatus === "ready" && !candidates.length) {
+    if (
+      ["ready", "partial"].includes(normalizedStatus) &&
+      !candidates.length
+    ) {
       throw new LearningValidationError(
         "SCAN_EMPTY_RESULT",
         "没有识别到候选题，请重拍或改用手动录入"
       );
     }
+    const normalizedStage = [
+      "queued",
+      "ocr",
+      "grouping",
+      "question_analysis",
+      "evidence_validation",
+      "content_validation",
+      "complete"
+    ].includes(stage)
+      ? stage
+      : normalizedStatus === "queued"
+        ? "queued"
+        : normalizedStatus === "processing"
+          ? "ocr"
+          : "complete";
 
     const timestamp = nowIso();
     const expiresAt = new Date(
@@ -4198,27 +5070,65 @@ export class LearningRepository {
       const task = this.db
         .prepare(
           `INSERT INTO question_scan_tasks (
-            student_id, status, scan_mode, error_message, candidate_count,
+            student_id, subject, status, scan_mode, stage, error_code,
+            error_message, candidate_count,
             scanner_provider, scanner_model, prompt_version,
-            ocr_provider, ocr_model, ocr_blocks_json,
-            created_at, updated_at, expires_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ocr_provider, ocr_model, ocr_blocks_json, ocr_run_id,
+            ocr_service_version, progress_json, idempotency_key,
+            request_fingerprint, created_at, updated_at, expires_at,
+            started_at, completed_at
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?
+          )`
         )
         .run(
           student.id,
+          subject,
           normalizedStatus,
           normalizedScanMode,
+          normalizedStage,
+          String(errorCode || "").slice(0, 100),
           String(errorMessage || "").slice(0, 1000),
-          normalizedStatus === "ready" ? candidates.length : 0,
+          ["ready", "partial"].includes(normalizedStatus)
+            ? candidates.length
+            : 0,
           String(scanner.provider || "").slice(0, 100),
           String(scanner.model || "").slice(0, 200),
           String(scanner.promptVersion || "").slice(0, 100),
           String(ocr.provider || "").slice(0, 100),
           String(ocr.model || "").slice(0, 200),
           JSON.stringify(Array.isArray(ocr.blocks) ? ocr.blocks : []),
+          String(ocr.runId || "").slice(0, 200),
+          String(ocr.version || "").slice(0, 200),
+          JSON.stringify(
+            ["ready", "partial"].includes(normalizedStatus)
+              ? {
+                  current: 1,
+                  total: 1,
+                  percent: 100,
+                  candidates: candidates.length,
+                  updatedAt: timestamp
+                }
+              : {
+                  current: 0,
+                  total: 1,
+                  percent: 0,
+                  candidates: 0,
+                  updatedAt: timestamp
+                }
+          ),
+          String(idempotencyKey || "").slice(0, 200),
+          String(requestFingerprint || "").slice(0, 64),
           timestamp,
           timestamp,
-          expiresAt
+          expiresAt,
+          null,
+          ["ready", "partial", "failed", "cancelled", "expired"].includes(
+            normalizedStatus
+          )
+            ? timestamp
+            : null
         );
       taskId = Number(task.lastInsertRowid);
       const insertImage = this.db.prepare(
@@ -4235,15 +5145,21 @@ export class LearningRepository {
           timestamp
         );
       });
-      if (normalizedStatus === "ready") {
+      if (["ready", "partial"].includes(normalizedStatus)) {
         const insertCandidate = this.db.prepare(
           `INSERT INTO question_scan_candidates (
             scan_task_id, candidate_no, status, completeness_status,
             suspected_wrong, answer_pending, selected, manually_selected,
             recognized_text, confidence, region_json, analysis_json,
-            imported_question_id, recognition_error,
+            imported_question_id, recognition_error, analysis_status,
+            review_status, version, analysis_raw_json, analysis_version,
+            prompt_version, ocr_run_id, page_no, reviewed_by, reviewed_at,
+            imported_at, import_batch_id,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, NULL, ?, ?, ?)`
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, NULL, ?, ?, ?, 1,
+            ?, ?, ?, ?, ?, '', NULL, NULL, NULL, ?, ?
+          )`
         );
         candidates.forEach((candidate, index) => {
           const candidateNo = index + 1;
@@ -4253,14 +5169,29 @@ export class LearningRepository {
               : "analyzed";
           const candidateStatus = candidate.status === "failed"
             ? "failed"
+            : candidate.status === "excluded"
+              ? "excluded"
             : "ready";
+          const analysisStatus = normalizeAnalysisStatus(
+            candidate.analysisStatus,
+            candidateStatus === "failed"
+              ? "failed"
+              : analysisStage === "discovered"
+                ? "pending"
+                : "succeeded"
+          );
+          const reviewStatus = normalizeReviewStatus(
+            candidate.reviewStatus,
+            candidateStatus === "excluded" ? "excluded" : "pending"
+          );
           const parts =
             analysisStage === "discovered"
               ? []
               : normalizeScanCandidateParts(candidate.parts, {
                   prompt: candidate.text,
                   studentAnswer: candidate.studentAnswer,
-                  suggestedAnswer: candidate.suggestedAnswer,
+                  suggestedAnswer:
+                    candidate.suggestedAnswer || candidate.answer,
                   confidence: candidate.confidence,
                   pendingReasons: candidate.pendingReasons
                 });
@@ -4272,20 +5203,16 @@ export class LearningRepository {
             .map((part) => part.suggestedAnswer)
             .filter(Boolean)
             .join("；");
-          const pendingReasons = [
-            ...new Set([
-              ...(Array.isArray(candidate.pendingReasons)
-                ? candidate.pendingReasons
-                : []),
-              ...parts.flatMap((part) => part.pendingReasons)
-            ])
-          ]
-            .map((reason) => String(reason || "").trim().slice(0, 100))
-            .filter(Boolean)
-            .slice(0, 20);
+          const failures = deriveCandidateFailures({
+            ...candidate,
+            parts
+          });
           const answerPending =
             normalizeScanBoolean(candidate.answerPending) ||
-            parts.some((part) => part.pendingReasons.length > 0);
+            parts.some((part) => part.pendingReasons.length > 0) ||
+            failures.some((failure) =>
+              ["ANSWER_MISSING", "NO_ANSWER_REQUIRED"].includes(failure.code)
+            );
           insertCandidate.run(
             taskId,
             candidateNo,
@@ -4294,29 +5221,57 @@ export class LearningRepository {
             normalizeScanBoolean(candidate.suspectedWrong) ? 1 : 0,
             answerPending ? 1 : 0,
             String(candidate.text || "").slice(0, 5000),
-            Number.isFinite(Number(candidate.confidence))
-              ? Number(candidate.confidence)
-              : null,
+            normalizeOptionalConfidence(candidate.confidence),
             JSON.stringify(normalizeScanRegion(candidate.region)),
             JSON.stringify({
               analysisStage,
               questionNo: Number(candidate.questionNo) || candidateNo,
               questionType: candidate.questionType || "general",
+              calculationLayout:
+                candidate.questionType === "calculation"
+                  ? candidate.calculationLayout || null
+                  : null,
+              solutionThought: String(candidate.solutionThought || "").slice(
+                0,
+                4000
+              ),
+              solutionSteps: normalizeSolutionSteps(candidate.solutionSteps),
+              answer: String(candidate.answer || suggestedAnswer).slice(0, 2000),
               options: Array.isArray(candidate.options)
                 ? candidate.options.slice(0, 20)
                 : [],
               studentAnswer,
               suggestedAnswer,
               parts,
-              pendingReasons,
+              fieldOrigins: candidate.fieldOrigins || {},
+              fieldEvidence: candidate.fieldEvidence || {},
               sourceBlocks: Array.isArray(candidate.sourceBlocks)
                 ? candidate.sourceBlocks.slice(0, 80)
                 : []
             }),
             String(candidate.recognitionError || "").slice(0, 1000),
+            analysisStatus,
+            reviewStatus,
+            String(candidate.analysisRawJson || "").slice(0, 1_000_000),
+            String(
+              candidate.analysisVersion || scanner.promptVersion || ""
+            ).slice(0, 100),
+            String(candidate.promptVersion || scanner.promptVersion || "")
+              .slice(0, 100),
+            String(candidate.ocrRunId || ocr.runId || "").slice(0, 200),
+            Number.isInteger(Number(candidate.pageNo))
+              ? Math.max(1, Number(candidate.pageNo))
+              : 1,
             timestamp,
             timestamp
           );
+          const candidateRow = this.db
+            .prepare(
+              `SELECT id FROM question_scan_candidates
+               WHERE scan_task_id = ? AND candidate_no = ?`
+            )
+            .get(taskId, candidateNo);
+          this.replaceCandidateFailures(candidateRow.id, failures, timestamp);
         });
       }
       this.db.exec("COMMIT");
@@ -4327,6 +5282,773 @@ export class LearningRepository {
     return this.getQuestionScan(taskId);
   }
 
+  findQuestionScanByIdempotencyKey(idempotencyKey) {
+    const key = String(idempotencyKey || "").trim();
+    if (!key) return null;
+    const row = this.db
+      .prepare(
+        `SELECT id, request_fingerprint
+         FROM question_scan_tasks
+         WHERE idempotency_key = ?`
+      )
+      .get(key);
+    if (!row) return null;
+    return {
+      id: row.id,
+      requestFingerprint: row.request_fingerprint || "",
+      scan: this.getQuestionScan(row.id)
+    };
+  }
+
+  getQuestionScanWorkItem(scanId) {
+    const row = this.db
+      .prepare(
+        `SELECT id, status, stage, progress_json
+         FROM question_scan_tasks
+         WHERE id = ?`
+      )
+      .get(Number(scanId));
+    if (!row) return null;
+    const progress = parseJsonObject(row.progress_json);
+    const analysisCandidateIds = [
+      ...new Set(
+        (Array.isArray(progress.analysisCandidateIds)
+          ? progress.analysisCandidateIds
+          : []
+        )
+          .map(Number)
+          .filter((id) => Number.isInteger(id) && id > 0)
+      )
+    ];
+    return {
+      id: row.id,
+      status: row.status,
+      stage: row.stage,
+      operation:
+        progress.operation === "analysis" && analysisCandidateIds.length
+          ? "analysis"
+          : "scan",
+      analysisCandidateIds
+    };
+  }
+
+  queueQuestionAnalysisTask(scanId, candidateIds) {
+    const id = Number(scanId);
+    const ids = [
+      ...new Set(
+        (Array.isArray(candidateIds) ? candidateIds : [])
+          .map(Number)
+          .filter((candidateId) =>
+            Number.isInteger(candidateId) && candidateId > 0
+          )
+      )
+    ];
+    if (!ids.length) {
+      throw new LearningValidationError(
+        "SCAN_SELECTION_REQUIRED",
+        "请先选择要分析的题目"
+      );
+    }
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT status, stage, progress_json
+           FROM question_scan_tasks
+           WHERE id = ?`
+        )
+        .get(id);
+      if (!row) {
+        throw new LearningValidationError(
+          "SCAN_NOT_FOUND",
+          "没有找到这次扫描任务"
+        );
+      }
+      const existingProgress = parseJsonObject(row.progress_json);
+      const existingIds = [
+        ...new Set(
+          (Array.isArray(existingProgress.analysisCandidateIds)
+            ? existingProgress.analysisCandidateIds
+            : []
+          )
+            .map(Number)
+            .filter((candidateId) =>
+              Number.isInteger(candidateId) && candidateId > 0
+            )
+        )
+      ].sort((left, right) => left - right);
+      const requestedIds = [...ids].sort((left, right) => left - right);
+      if (
+        ["queued", "processing"].includes(row.status) &&
+        existingProgress.operation === "analysis" &&
+        existingIds.length
+      ) {
+        const sameRequest =
+          existingIds.length === requestedIds.length &&
+          existingIds.every(
+            (candidateId, index) => candidateId === requestedIds[index]
+          );
+        if (!sameRequest) {
+          const error = new LearningValidationError(
+            "SCAN_ANALYSIS_IN_PROGRESS",
+            "这批候选题目正在分析，请等待完成后再提交其他题目"
+          );
+          error.status = 409;
+          throw error;
+        }
+        this.db.exec("COMMIT");
+        return { scan: this.getQuestionScan(id), replayed: true, queued: false };
+      }
+      if (!["ready", "partial"].includes(row.status)) {
+        const error = new LearningValidationError(
+          "SCAN_NOT_ANALYZABLE",
+          "这次扫描没有可分析的候选题目"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const progress = {
+        current: 0,
+        total: requestedIds.length,
+        percent: 40,
+        operation: "analysis",
+        analysisCandidateIds: requestedIds,
+        updatedAt: timestamp
+      };
+      const result = this.db
+        .prepare(
+          `UPDATE question_scan_tasks
+           SET status = 'queued',
+               stage = 'question_analysis',
+               error_code = '',
+               error_message = '',
+               progress_json = ?,
+               started_at = NULL,
+               completed_at = NULL,
+               updated_at = ?
+           WHERE id = ? AND status IN ('ready', 'partial')`
+        )
+        .run(JSON.stringify(progress), timestamp, id);
+      if (!result.changes) {
+        const error = new LearningValidationError(
+          "SCAN_ANALYSIS_CONFLICT",
+          "扫描任务状态已变化，请刷新后重试"
+        );
+        error.status = 409;
+        throw error;
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return { scan: this.getQuestionScan(id), replayed: false, queued: true };
+  }
+
+  findActiveQuestionScanForAttachment(attachmentId) {
+    const row = this.db
+      .prepare(
+        `SELECT qst.id
+         FROM question_scan_images qsi
+         JOIN question_scan_tasks qst ON qst.id = qsi.scan_task_id
+         WHERE qsi.attachment_id = ?
+           AND qst.status IN ('queued', 'processing')
+         ORDER BY qst.id DESC
+         LIMIT 1`
+      )
+      .get(Number(attachmentId));
+    return row ? this.getQuestionScan(row.id) : null;
+  }
+
+  claimQuestionScanTask(scanId) {
+    const workItem = this.getQuestionScanWorkItem(scanId);
+    if (workItem?.operation === "analysis") return null;
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = 'processing',
+             stage = 'ocr',
+             progress_json = ?,
+             started_at = COALESCE(started_at, ?),
+             updated_at = ?
+         WHERE id = ? AND status = 'queued'`
+      )
+      .run(
+        JSON.stringify({
+          current: 0,
+          total: 1,
+          percent: 5,
+          updatedAt: timestamp
+        }),
+        timestamp,
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes ? this.getQuestionScan(scanId) : null;
+  }
+
+  claimQuestionAnalysisTask(scanId) {
+    const workItem = this.getQuestionScanWorkItem(scanId);
+    if (
+      !workItem ||
+      workItem.operation !== "analysis" ||
+      workItem.status !== "queued"
+    ) {
+      return null;
+    }
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = 'processing',
+             stage = 'question_analysis',
+             progress_json = ?,
+             started_at = COALESCE(started_at, ?),
+             updated_at = ?
+         WHERE id = ? AND status = 'queued'`
+      )
+      .run(
+        JSON.stringify({
+          current: 0,
+          total: workItem.analysisCandidateIds.length,
+          percent: 40,
+          operation: "analysis",
+          analysisCandidateIds: workItem.analysisCandidateIds,
+          updatedAt: timestamp
+        }),
+        timestamp,
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes ? this.getQuestionScan(scanId) : null;
+  }
+
+  updateQuestionAnalysisTaskProgress(
+    scanId,
+    {
+      current = 0,
+      total = 1,
+      percent = 40,
+      errorCode = "",
+      errorMessage = ""
+    } = {}
+  ) {
+    const workItem = this.getQuestionScanWorkItem(scanId);
+    if (!workItem || workItem.operation !== "analysis") return false;
+    const normalizedTotal = Math.max(
+      1,
+      Number(total) || workItem.analysisCandidateIds.length || 1
+    );
+    const normalizedCurrent = Math.max(
+      0,
+      Math.min(normalizedTotal, Number(current) || 0)
+    );
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET stage = 'question_analysis',
+             progress_json = ?,
+             error_code = CASE WHEN ? <> '' THEN ? ELSE error_code END,
+             error_message = CASE WHEN ? <> '' THEN ? ELSE error_message END,
+             updated_at = ?
+         WHERE id = ? AND status = 'processing'`
+      )
+      .run(
+        JSON.stringify({
+          current: normalizedCurrent,
+          total: normalizedTotal,
+          percent: Math.max(0, Math.min(99, Number(percent) || 40)),
+          operation: "analysis",
+          analysisCandidateIds: workItem.analysisCandidateIds,
+          updatedAt: timestamp
+        }),
+        String(errorCode || ""),
+        String(errorCode || "").slice(0, 100),
+        String(errorMessage || ""),
+        String(errorMessage || "").slice(0, 1000),
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes > 0;
+  }
+
+  updateQuestionScanTaskProgress(
+    scanId,
+    {
+      stage,
+      current = 0,
+      total = 1,
+      percent = 0,
+      errorCode = "",
+      errorMessage = ""
+    } = {}
+  ) {
+    const normalizedStage = [
+      "queued",
+      "ocr",
+      "grouping",
+      "question_analysis",
+      "evidence_validation",
+      "content_validation",
+      "complete"
+    ].includes(stage)
+      ? stage
+      : "ocr";
+    const normalizedTotal = Math.max(1, Number(total) || 1);
+    const normalizedCurrent = Math.max(
+      0,
+      Math.min(normalizedTotal, Number(current) || 0)
+    );
+    const normalizedPercent = Math.max(
+      0,
+      Math.min(100, Number(percent) || 0)
+    );
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET stage = ?,
+             progress_json = ?,
+             error_code = CASE WHEN ? <> '' THEN ? ELSE error_code END,
+             error_message = CASE WHEN ? <> '' THEN ? ELSE error_message END,
+             updated_at = ?
+         WHERE id = ? AND status = 'processing'`
+      )
+      .run(
+        normalizedStage,
+        JSON.stringify({
+          current: normalizedCurrent,
+          total: normalizedTotal,
+          percent: Math.round(normalizedPercent),
+          updatedAt: timestamp
+        }),
+        String(errorCode || ""),
+        String(errorCode || "").slice(0, 100),
+        String(errorMessage || ""),
+        String(errorMessage || "").slice(0, 1000),
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes > 0;
+  }
+
+  failQuestionScanTask(scanId, { code = "", message = "" } = {}) {
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = 'failed',
+             stage = 'complete',
+             error_code = ?,
+             error_message = ?,
+             progress_json = ?,
+             completed_at = ?,
+             updated_at = ?
+         WHERE id = ? AND status IN ('queued', 'processing')`
+      )
+      .run(
+        String(code || "SCAN_FAILED").slice(0, 100),
+        String(message || "题目扫描失败，请重试").slice(0, 1000),
+        JSON.stringify({
+          current: 0,
+          total: 1,
+          percent: 100,
+          updatedAt: timestamp
+        }),
+        timestamp,
+        timestamp,
+        Number(scanId)
+      );
+    return result.changes ? this.getQuestionScan(scanId) : null;
+  }
+
+  cancelQuestionScanTask(scanId) {
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare("SELECT status FROM question_scan_tasks WHERE id = ?")
+        .get(Number(scanId));
+      if (!row) {
+        throw new LearningValidationError(
+          "SCAN_NOT_FOUND",
+          "没有找到这次扫描任务"
+        );
+      }
+      if (!["queued", "processing"].includes(row.status)) {
+        const error = new LearningValidationError(
+          "SCAN_NOT_CANCELLABLE",
+          "当前扫描任务已结束，不能取消"
+        );
+        error.status = 409;
+        throw error;
+      }
+      this.db
+        .prepare(
+          `UPDATE question_scan_tasks
+           SET status = 'cancelled',
+               completed_at = ?,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(timestamp, timestamp, Number(scanId));
+      this.db
+        .prepare(
+          `UPDATE question_scan_candidates
+           SET analysis_status = 'pending',
+               updated_at = ?
+           WHERE scan_task_id = ? AND analysis_status = 'running'`
+        )
+        .run(timestamp, Number(scanId));
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestionScan(scanId);
+  }
+
+  recoverQuestionScanTasks() {
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = 'expired',
+             completed_at = ?,
+             updated_at = ?
+         WHERE status IN ('queued', 'processing')
+           AND expires_at <= ?`
+      )
+      .run(timestamp, timestamp, timestamp);
+    const interrupted = this.db
+      .prepare(
+        `SELECT id, progress_json
+         FROM question_scan_tasks
+         WHERE status = 'processing'`
+      )
+      .all();
+    const requeue = this.db.prepare(
+      `UPDATE question_scan_tasks
+       SET status = 'queued',
+           stage = ?,
+           progress_json = ?,
+           started_at = NULL,
+           updated_at = ?
+       WHERE id = ? AND status = 'processing'`
+    );
+    const resetCandidate = this.db.prepare(
+      `UPDATE question_scan_candidates
+       SET analysis_status = 'pending',
+           updated_at = ?
+       WHERE scan_task_id = ? AND analysis_status = 'running'`
+    );
+    for (const task of interrupted) {
+      const progress = parseJsonObject(task.progress_json);
+      const analysisCandidateIds = [
+        ...new Set(
+          (Array.isArray(progress.analysisCandidateIds)
+            ? progress.analysisCandidateIds
+            : []
+          )
+            .map(Number)
+            .filter(
+              (candidateId) =>
+                Number.isInteger(candidateId) && candidateId > 0
+            )
+        )
+      ];
+      const isAnalysis =
+        progress.operation === "analysis" && analysisCandidateIds.length > 0;
+      if (isAnalysis) {
+        resetCandidate.run(timestamp, Number(task.id));
+      }
+      requeue.run(
+        isAnalysis ? "question_analysis" : "queued",
+        JSON.stringify(
+          isAnalysis
+            ? {
+                current: 0,
+                total: analysisCandidateIds.length,
+                percent: 40,
+                operation: "analysis",
+                analysisCandidateIds,
+                updatedAt: timestamp
+              }
+            : {
+                current: 0,
+                total: 1,
+                percent: 0,
+                updatedAt: timestamp
+              }
+        ),
+        timestamp,
+        Number(task.id)
+      );
+    }
+    return this.db
+      .prepare(
+        `SELECT id FROM question_scan_tasks
+         WHERE status = 'queued'
+         ORDER BY created_at, id`
+      )
+      .all()
+      .map((row) => Number(row.id));
+  }
+
+  completeQuestionAnalysisTask(
+    scanId,
+    { results = [], scanner = {}, status = "ready" } = {}
+  ) {
+    const workItem = this.getQuestionScanWorkItem(scanId);
+    if (!workItem || workItem.operation !== "analysis") {
+      return this.getQuestionScan(scanId);
+    }
+    const normalizedStatus = status === "partial" ? "partial" : "ready";
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE question_scan_tasks
+         SET status = ?,
+             stage = 'complete',
+             scanner_provider = CASE WHEN ? <> '' THEN ? ELSE scanner_provider END,
+             scanner_model = CASE WHEN ? <> '' THEN ? ELSE scanner_model END,
+             prompt_version = CASE WHEN ? <> '' THEN ? ELSE prompt_version END,
+             progress_json = ?,
+             completed_at = ?,
+             updated_at = ?
+         WHERE id = ? AND status = 'processing'`
+      )
+      .run(
+        normalizedStatus,
+        String(scanner.provider || ""),
+        String(scanner.provider || "").slice(0, 100),
+        String(scanner.model || ""),
+        String(scanner.model || "").slice(0, 200),
+        String(scanner.promptVersion || ""),
+        String(scanner.promptVersion || "").slice(0, 100),
+        JSON.stringify({
+          current: workItem.analysisCandidateIds.length,
+          total: Math.max(1, workItem.analysisCandidateIds.length),
+          percent: 100,
+          operation: "analysis",
+          analysisCandidateIds: workItem.analysisCandidateIds,
+          completedResults: results.length,
+          updatedAt: timestamp
+        }),
+        timestamp,
+        timestamp,
+        Number(scanId)
+      );
+    return this.getQuestionScan(scanId);
+  }
+
+  completeQuestionScanTask(
+    scanId,
+    {
+      candidates = [],
+      scanner = {},
+      ocr = {},
+      status = "ready"
+    } = {}
+  ) {
+    const normalizedStatus = status === "partial" ? "partial" : "ready";
+    if (!Array.isArray(candidates) || !candidates.length) {
+      throw new LearningValidationError(
+        "SCAN_EMPTY_RESULT",
+        "没有识别到候选题，请重拍或改用手动录入"
+      );
+    }
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const task = this.db
+        .prepare("SELECT status FROM question_scan_tasks WHERE id = ?")
+        .get(Number(scanId));
+      if (!task) {
+        throw new LearningValidationError(
+          "SCAN_NOT_FOUND",
+          "没有找到这次扫描任务"
+        );
+      }
+      if (task.status !== "processing") {
+        this.db.exec("ROLLBACK");
+        return this.getQuestionScan(scanId);
+      }
+      const insertCandidate = this.db.prepare(
+        `INSERT INTO question_scan_candidates (
+          scan_task_id, candidate_no, status, completeness_status,
+          suspected_wrong, answer_pending, selected, manually_selected,
+          recognized_text, confidence, region_json, analysis_json,
+          imported_question_id, recognition_error, analysis_status,
+          review_status, version, analysis_raw_json, analysis_version,
+          prompt_version, ocr_run_id, page_no, reviewed_by, reviewed_at,
+          imported_at, import_batch_id, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, NULL, ?, ?, ?, 1,
+          ?, ?, ?, ?, ?, '', NULL, NULL, NULL, ?, ?
+        )`
+      );
+      candidates.forEach((candidate, index) => {
+        const candidateNo = index + 1;
+        const analysisStage =
+          candidate.analysisStage === "discovered"
+            ? "discovered"
+            : "analyzed";
+        const candidateStatus = candidate.status === "failed"
+          ? "failed"
+          : candidate.status === "excluded"
+            ? "excluded"
+            : "ready";
+        const analysisStatus = normalizeAnalysisStatus(
+          candidate.analysisStatus,
+          candidateStatus === "failed"
+            ? "failed"
+            : analysisStage === "discovered"
+              ? "pending"
+              : "succeeded"
+        );
+        const reviewStatus = normalizeReviewStatus(
+          candidate.reviewStatus,
+          candidateStatus === "excluded" ? "excluded" : "pending"
+        );
+        const parts =
+          analysisStage === "discovered"
+            ? []
+            : normalizeScanCandidateParts(candidate.parts, {
+                prompt: candidate.text,
+                studentAnswer: candidate.studentAnswer,
+                suggestedAnswer:
+                  candidate.suggestedAnswer || candidate.answer,
+                confidence: candidate.confidence,
+                pendingReasons: candidate.pendingReasons
+              });
+        const studentAnswer = parts
+          .map((part) => part.studentAnswer)
+          .filter(Boolean)
+          .join("；");
+        const suggestedAnswer = parts
+          .map((part) => part.suggestedAnswer)
+          .filter(Boolean)
+          .join("；");
+        const failures = deriveCandidateFailures({ ...candidate, parts });
+        const answerPending =
+          normalizeScanBoolean(candidate.answerPending) ||
+          parts.some((part) => part.pendingReasons.length > 0) ||
+          failures.some((failure) =>
+            ["ANSWER_MISSING", "NO_ANSWER_REQUIRED"].includes(failure.code)
+          );
+        insertCandidate.run(
+          Number(scanId),
+          candidateNo,
+          candidateStatus,
+          normalizeScanCompleteness(candidate.completenessStatus),
+          normalizeScanBoolean(candidate.suspectedWrong) ? 1 : 0,
+          answerPending ? 1 : 0,
+          String(candidate.text || "").slice(0, 5000),
+          normalizeOptionalConfidence(candidate.confidence),
+          JSON.stringify(normalizeScanRegion(candidate.region)),
+          JSON.stringify({
+            analysisStage,
+            questionNo: Number(candidate.questionNo) || candidateNo,
+            questionType: candidate.questionType || "general",
+            calculationLayout:
+              candidate.questionType === "calculation"
+                ? candidate.calculationLayout || null
+                : null,
+            solutionThought: String(candidate.solutionThought || "").slice(
+              0,
+              4000
+            ),
+            solutionSteps: normalizeSolutionSteps(candidate.solutionSteps),
+            answer: String(candidate.answer || suggestedAnswer).slice(0, 2000),
+            options: Array.isArray(candidate.options)
+              ? candidate.options.slice(0, 20)
+              : [],
+            studentAnswer,
+            suggestedAnswer,
+            parts,
+            fieldOrigins: candidate.fieldOrigins || {},
+            fieldEvidence: candidate.fieldEvidence || {},
+            sourceBlocks: Array.isArray(candidate.sourceBlocks)
+              ? candidate.sourceBlocks.slice(0, 80)
+              : []
+          }),
+          String(candidate.recognitionError || "").slice(0, 1000),
+          analysisStatus,
+          reviewStatus,
+          String(candidate.analysisRawJson || "").slice(0, 1_000_000),
+          String(
+            candidate.analysisVersion || scanner.promptVersion || ""
+          ).slice(0, 100),
+          String(candidate.promptVersion || scanner.promptVersion || "")
+            .slice(0, 100),
+          String(candidate.ocrRunId || ocr.runId || "").slice(0, 200),
+          Number.isInteger(Number(candidate.pageNo))
+            ? Math.max(1, Number(candidate.pageNo))
+            : 1,
+          timestamp,
+          timestamp
+        );
+        const candidateRow = this.db
+          .prepare(
+            `SELECT id FROM question_scan_candidates
+             WHERE scan_task_id = ? AND candidate_no = ?`
+          )
+          .get(Number(scanId), candidateNo);
+        this.replaceCandidateFailures(candidateRow.id, failures, timestamp);
+      });
+      this.db
+        .prepare(
+          `UPDATE question_scan_tasks
+           SET status = ?,
+               stage = 'complete',
+               candidate_count = ?,
+               scanner_provider = ?,
+               scanner_model = ?,
+               prompt_version = ?,
+               ocr_provider = ?,
+               ocr_model = ?,
+               ocr_blocks_json = ?,
+               ocr_run_id = ?,
+               ocr_service_version = ?,
+               progress_json = ?,
+               completed_at = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'processing'`
+        )
+        .run(
+          normalizedStatus,
+          candidates.length,
+          String(scanner.provider || "").slice(0, 100),
+          String(scanner.model || "").slice(0, 200),
+          String(scanner.promptVersion || "").slice(0, 100),
+          String(ocr.provider || "").slice(0, 100),
+          String(ocr.model || "").slice(0, 200),
+          JSON.stringify(Array.isArray(ocr.blocks) ? ocr.blocks : []),
+          String(ocr.runId || "").slice(0, 200),
+          String(ocr.version || "").slice(0, 200),
+          JSON.stringify({
+            current: 1,
+            total: 1,
+            percent: 100,
+            candidates: candidates.length,
+            updatedAt: timestamp
+          }),
+          timestamp,
+          timestamp,
+          Number(scanId)
+        );
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestionScan(scanId);
+  }
+
   getQuestionScan(scanId) {
     const row = this.db
       .prepare("SELECT * FROM question_scan_tasks WHERE id = ?")
@@ -4334,7 +6056,9 @@ export class LearningRepository {
     if (!row) return null;
     const expired = Date.parse(row.expires_at) <= Date.now();
     const effectiveStatus =
-      row.status === "ready" && expired ? "expired" : row.status;
+      !["failed", "cancelled", "expired"].includes(row.status) && expired
+        ? "expired"
+        : row.status;
     const images = this.db
       .prepare(
         `SELECT si.*,
@@ -4375,7 +6099,13 @@ export class LearningRepository {
          ORDER BY candidate_no, id`
       )
       .all(scanId)
-      .map((candidate) => mapQuestionScanCandidate(candidate, scanId));
+      .map((candidate) =>
+        mapQuestionScanCandidate(
+          candidate,
+          scanId,
+          this.listCandidateFailures(candidate.id)
+        )
+      );
     const selectedCandidates = candidates.filter((item) => item.selected);
     const analyzedCandidates = candidates.filter(
       (item) => item.analysisStage === "analyzed"
@@ -4386,10 +6116,6 @@ export class LearningRepository {
     const selectedDiscoveredCandidates = selectedCandidates.filter(
       (item) => item.analysisStage === "discovered"
     );
-    const selectedAnalyzedCandidates = selectedCandidates.filter(
-      (item) =>
-        item.analysisStage === "analyzed" && !item.importedQuestionId
-    );
     const analysisStage =
       !candidates.length
         ? "empty"
@@ -4398,13 +6124,42 @@ export class LearningRepository {
           : !analyzedCandidates.length
             ? "discovered"
             : "partially_analyzed";
+    const storedProgress = parseJsonObject(row.progress_json);
+    const {
+      operation: _storedOperation,
+      analysisCandidateIds: _analysisCandidateIds,
+      ...publicProgress
+    } = storedProgress;
+    const progressTotal = Math.max(1, Number(storedProgress.total) || 1);
+    const progressCurrent = Math.max(
+      0,
+      Math.min(progressTotal, Number(storedProgress.current) || 0)
+    );
+    const progressPercent = Math.max(
+      0,
+      Math.min(
+        100,
+        Number.isFinite(Number(storedProgress.percent))
+          ? Number(storedProgress.percent)
+          : Math.round((progressCurrent / progressTotal) * 100)
+      )
+    );
     return {
       id: row.id,
+      subject: row.subject,
       status: effectiveStatus,
       storedStatus: row.status,
+      stage: row.stage || "complete",
       expired,
       scanMode: row.scan_mode === "multi" ? "multi" : "single",
       analysisStage,
+      error:
+        row.status === "failed" && row.error_message
+          ? {
+              code: row.error_code || "SCAN_FAILED",
+              message: row.error_message
+            }
+          : null,
       errorMessage: row.error_message,
       candidateCount: row.candidate_count,
       selectedCount: selectedCandidates.length,
@@ -4421,16 +6176,32 @@ export class LearningRepository {
       ocr: {
         provider: row.ocr_provider,
         model: row.ocr_model,
+        version: row.ocr_service_version || "",
+        runId: row.ocr_run_id || "",
         blocks: parseJson(row.ocr_blocks_json)
       },
+      progress: {
+        ...publicProgress,
+        current: progressCurrent,
+        total: progressTotal,
+        percent: progressPercent
+      },
+      confirmedCount: candidates.filter(
+        (candidate) => candidate.reviewStatus === "confirmed"
+      ).length,
+      importableCount: candidates.filter(
+        (candidate) => candidate.canImport
+      ).length,
+      blockedCount: candidates.filter(
+        (candidate) => candidate.unresolvedBlockerCount > 0
+      ).length,
       images,
       candidates,
       canImport:
-        effectiveStatus === "ready" &&
-        !selectedDiscoveredCandidates.length &&
-        selectedAnalyzedCandidates.length > 0,
+        ["ready", "partial"].includes(effectiveStatus) &&
+        candidates.some((candidate) => candidate.canImport),
       canAnalyze:
-        effectiveStatus === "ready" &&
+        ["ready", "partial"].includes(effectiveStatus) &&
         selectedDiscoveredCandidates.length > 0,
       importStage: "ready",
       createdAt: row.created_at,
@@ -4455,7 +6226,7 @@ export class LearningRepository {
       error.status = 409;
       throw error;
     }
-    if (scan.storedStatus !== "ready") {
+    if (!["ready", "partial"].includes(scan.storedStatus)) {
       throw new LearningValidationError(
         "SCAN_NOT_SELECTABLE",
         "这次扫描没有可选择的候选题目"
@@ -4581,6 +6352,24 @@ export class LearningRepository {
   }
 
   updateQuestionScanCandidate(scanId, candidateId, input = {}) {
+    if (input.reviewStatus !== undefined) {
+      throw new LearningValidationError(
+        "REVIEW_STATUS_IMMUTABLE",
+        "候选审核状态只能通过确认、排除或恢复接口修改"
+      );
+    }
+    if (input.excluded === true) {
+      return this.excludeQuestionScanCandidate(scanId, candidateId, {
+        expectedVersion: input.expectedVersion,
+        reviewedBy: input.reviewedBy
+      });
+    }
+    if (input.excluded === false) {
+      return this.restoreQuestionScanCandidate(scanId, candidateId, {
+        expectedVersion: input.expectedVersion,
+        reviewedBy: input.reviewedBy
+      });
+    }
     const scan = this.getQuestionScan(scanId);
     if (!scan) {
       throw new LearningValidationError(
@@ -4615,6 +6404,27 @@ export class LearningRepository {
         "已经导入题库的候选不能再修改"
       );
     }
+    if (current.status === "excluded") {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_EXCLUDED",
+        "已排除的候选需要先恢复再修改"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const expectedVersion = input.expectedVersion;
+    if (
+      expectedVersion !== undefined &&
+      (!Number.isInteger(Number(expectedVersion)) ||
+        Number(expectedVersion) !== Number(current.version))
+    ) {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_VERSION_CONFLICT",
+        "候选题已被其他操作更新，请刷新后重试"
+      );
+      error.status = 409;
+      throw error;
+    }
     let text = current.recognized_text;
     if (Object.hasOwn(input, "text")) {
       text = String(input.text || "").trim().slice(0, 5000);
@@ -4634,6 +6444,16 @@ export class LearningRepository {
       input.questionType === undefined
         ? currentAnalysis.questionType || "general"
         : String(input.questionType || "general");
+    parseQuestionType(scan.subject, questionType);
+    const calculationLayout =
+      input.calculationLayout !== undefined
+        ? parseCalculationLayout(questionType, input.calculationLayout)
+        : questionType === "calculation"
+          ? parseCalculationLayout(
+              questionType,
+              currentAnalysis.calculationLayout
+            )
+          : null;
     const completenessStatus =
       input.completenessStatus === undefined
         ? current.completeness_status
@@ -4641,10 +6461,8 @@ export class LearningRepository {
     const confidence =
       input.confidence === undefined
         ? current.confidence
-        : Number.isFinite(Number(input.confidence))
-          ? Number(input.confidence)
-          : null;
-    const analysisStage =
+        : normalizeOptionalConfidence(input.confidence);
+    let analysisStage =
       input.analysisStage === "discovered"
         ? "discovered"
         : input.analysisStage === "analyzed"
@@ -4652,6 +6470,13 @@ export class LearningRepository {
           : currentAnalysis.analysisStage === "discovered"
             ? "discovered"
             : "analyzed";
+    if (
+      analysisStage === "discovered" &&
+      input.analysisStatus === "succeeded" &&
+      partsProvided
+    ) {
+      analysisStage = "analyzed";
+    }
     const questionNo =
       Number.isInteger(Number(input.questionNo)) && Number(input.questionNo) > 0
         ? Number(input.questionNo)
@@ -4694,93 +6519,1010 @@ export class LearningRepository {
         : input.suggestedAnswer === undefined
         ? String(currentAnalysis.suggestedAnswer || "")
         : String(input.suggestedAnswer || "").trim().slice(0, 2000);
-    const pendingReasons = [
-      ...new Set([
-        ...(input.pendingReasons === undefined
-        ? Array.isArray(currentAnalysis.pendingReasons)
-          ? currentAnalysis.pendingReasons
-          : []
-        : Array.isArray(input.pendingReasons)
-          ? input.pendingReasons
-              .map((reason) => String(reason || "").trim().slice(0, 100))
-              .filter(Boolean)
-              .slice(0, 20)
-          : []),
-        ...parts.flatMap((part) => part.pendingReasons)
-      ])
-    ].slice(0, 20);
-    const answerPending =
-      partsProvided
-        ? input.answerPending === true ||
-          pendingReasons.length > 0 ||
-          parts.some(
-            (part) =>
-              part.pendingReasons.length > 0 || !part.suggestedAnswer
+    const solutionThought =
+      input.solutionThought === undefined
+        ? String(
+            currentAnalysis.solutionThought || currentAnalysis.analysis || ""
           )
-        : input.answerPending === undefined
-        ? current.answer_pending === 1
-        : input.answerPending === true;
+            .trim()
+            .slice(0, 4000)
+        : String(input.solutionThought || "").trim().slice(0, 4000);
+    const solutionSteps =
+      input.solutionSteps === undefined
+        ? normalizeSolutionSteps(currentAnalysis.solutionSteps)
+        : normalizeSolutionSteps(input.solutionSteps);
     let region = normalizeScanRegion(parseJsonObject(current.region_json));
     if (Object.hasOwn(input, "region")) {
       region = normalizeScanRegion(input.region, { strict: true });
     }
-    let status = current.status;
-    if (input.excluded === true) {
-      status = "excluded";
-    } else if (input.excluded === false && status === "excluded") {
-      status = "ready";
-    } else if (text && status === "failed") {
-      status = "ready";
+    const criticalFields = [
+      "text",
+      "questionType",
+      "calculationLayout",
+      "solutionThought",
+      "solutionSteps",
+      "studentAnswer",
+      "suggestedAnswer",
+      "parts",
+      "options",
+      "region"
+    ].filter((field) => Object.hasOwn(input, field));
+    const analysisInput =
+      Object.hasOwn(input, "analysisStatus") ||
+      Object.hasOwn(input, "analysisRawJson") ||
+      Object.hasOwn(input, "pendingReasons") ||
+      Object.hasOwn(input, "sourceBlocks");
+    const userEdited = criticalFields.length > 0 && !analysisInput;
+    const timestamp = nowIso();
+    const options = Array.isArray(input.options)
+      ? input.options.slice(0, 20)
+      : Array.isArray(currentAnalysis.options)
+        ? currentAnalysis.options
+        : [];
+    const sourceBlocks = Array.isArray(input.sourceBlocks)
+      ? input.sourceBlocks.slice(0, 80)
+      : Array.isArray(currentAnalysis.sourceBlocks)
+        ? currentAnalysis.sourceBlocks
+        : [];
+    const nextAnalysisStatus = normalizeAnalysisStatus(
+      input.analysisStatus,
+      normalizeAnalysisStatus(current.analysis_status)
+    );
+    const status =
+      text && current.status === "failed" && nextAnalysisStatus !== "failed"
+        ? "ready"
+        : current.status;
+    const failureInput = {
+      text,
+      questionType,
+      parts,
+      pendingReasons:
+        input.pendingReasons === undefined
+          ? currentAnalysis.pendingReasons
+          : input.pendingReasons,
+      failures: Array.isArray(input.failures) ? input.failures : [],
+      region
+    };
+    const fieldOrigins = {
+      ...(currentAnalysis.fieldOrigins &&
+      typeof currentAnalysis.fieldOrigins === "object"
+        ? currentAnalysis.fieldOrigins
+        : {})
+    };
+    if (partsProvided) {
+      parts.forEach((part, index) => {
+        fieldOrigins[`parts[${index}].prompt`] =
+          analysisInput ? "ocr" : "user";
+        fieldOrigins[`parts[${index}].studentAnswer`] =
+          analysisInput ? "ocr" : "user";
+        fieldOrigins[`parts[${index}].suggestedAnswer`] =
+          analysisInput ? "model_derived" : "user";
+      });
+    } else {
+      if (Object.hasOwn(input, "text")) fieldOrigins.text = "user";
+      if (Object.hasOwn(input, "studentAnswer")) {
+        fieldOrigins.studentAnswer = "user";
+      }
+      if (Object.hasOwn(input, "suggestedAnswer")) {
+        fieldOrigins.suggestedAnswer = "user";
+      }
     }
-    const selected = status === "excluded" ? 0 : current.selected;
-    const manuallySelected = status === "excluded" ? 0 : current.manually_selected;
+    if (Object.hasOwn(input, "options")) {
+      options.forEach((option, index) => {
+        fieldOrigins[`options[${index}].text`] = "user";
+      });
+    }
+    const fieldEvidence =
+      input.fieldEvidence &&
+      typeof input.fieldEvidence === "object" &&
+      !Array.isArray(input.fieldEvidence)
+        ? input.fieldEvidence
+        : currentAnalysis.fieldEvidence &&
+            typeof currentAnalysis.fieldEvidence === "object"
+          ? currentAnalysis.fieldEvidence
+          : {};
+    this.db.exec("BEGIN IMMEDIATE");
+    let failures;
+    try {
+      failures = this.replaceCandidateFailures(
+        id,
+        deriveCandidateFailures(failureInput, {
+          manualEdited: userEdited
+        }),
+        timestamp,
+        { resolvedBy: userEdited ? input.reviewedBy || "user" : null }
+      );
+      if (userEdited) {
+        failures = this.replaceCandidateFailures(
+          id,
+          deriveCandidateFailures(failureInput, { manualEdited: true }),
+          timestamp
+        );
+      }
+      const answerPending = failures.some(
+        (failure) =>
+          !failure.resolvedAt &&
+          ["ANSWER_MISSING", "NO_ANSWER_REQUIRED"].includes(failure.code)
+      );
+      const reviewStatus = userEdited || analysisInput
+        ? "pending"
+        : normalizeReviewStatus(current.review_status);
+      const version = Number(current.version) + 1;
+      this.db
+        .prepare(
+          `UPDATE question_scan_candidates
+           SET status = ?, completeness_status = ?, recognized_text = ?,
+               confidence = ?, region_json = ?, answer_pending = ?,
+               recognition_error = ?, analysis_json = ?,
+               analysis_status = ?, review_status = ?, version = ?,
+               analysis_raw_json = ?, analysis_version = ?,
+               prompt_version = ?, ocr_run_id = ?, page_no = ?,
+               reviewed_by = ?, reviewed_at = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          status,
+          completenessStatus,
+          text,
+          confidence,
+          JSON.stringify(region),
+          answerPending ? 1 : 0,
+          recognitionError,
+          JSON.stringify({
+            ...currentAnalysis,
+            analysisStage,
+            questionNo,
+            questionType,
+            calculationLayout,
+            solutionThought,
+            solutionSteps,
+            solutionPending: !solutionThought || !solutionSteps.length,
+            answer: suggestedAnswer,
+            options,
+            studentAnswer,
+            suggestedAnswer,
+            parts,
+            fieldOrigins,
+            fieldEvidence,
+            sourceBlocks
+          }),
+          nextAnalysisStatus,
+          reviewStatus,
+          version,
+          current.analysis_raw_json ||
+            String(input.analysisRawJson || "").slice(0, 1_000_000),
+          String(
+            input.analysisVersion ||
+              current.analysis_version ||
+              ""
+          ).slice(0, 100),
+          String(
+            input.promptVersion ||
+              current.prompt_version ||
+              ""
+          ).slice(0, 100),
+          String(input.ocrRunId || current.ocr_run_id || "").slice(0, 200),
+          Number.isInteger(Number(input.pageNo))
+            ? Math.max(1, Number(input.pageNo))
+            : Number(current.page_no) || 1,
+          userEdited ? "" : current.reviewed_by,
+          userEdited ? null : current.reviewed_at,
+          timestamp,
+          id
+        );
+      this.db
+        .prepare("UPDATE question_scan_tasks SET updated_at = ? WHERE id = ?")
+        .run(timestamp, scanId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestionScan(scanId);
+  }
+
+  confirmQuestionScanCandidate(
+    scanId,
+    candidateId,
+    { expectedVersion, reviewedBy = "student" } = {}
+  ) {
+    const scanTask = this.db
+      .prepare("SELECT status, expires_at FROM question_scan_tasks WHERE id = ?")
+      .get(Number(scanId));
+    if (!scanTask) {
+      throw new LearningValidationError(
+        "SCAN_NOT_FOUND",
+        "没有找到这次扫描任务"
+      );
+    }
+    if (Date.parse(scanTask.expires_at) <= Date.now()) {
+      const error = new LearningValidationError(
+        "SCAN_EXPIRED",
+        "扫描任务已失效，请重新扫描"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const candidate = this.db
+      .prepare(
+        `SELECT * FROM question_scan_candidates
+         WHERE id = ? AND scan_task_id = ?`
+      )
+      .get(Number(candidateId), Number(scanId));
+    if (!candidate) {
+      throw new LearningValidationError(
+        "SCAN_CANDIDATE_NOT_FOUND",
+        "没有找到这道候选题"
+      );
+    }
+    if (
+      expectedVersion !== undefined &&
+      (!Number.isInteger(Number(expectedVersion)) ||
+        Number(expectedVersion) !== Number(candidate.version))
+    ) {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_VERSION_CONFLICT",
+        "候选题已被其他操作更新，请刷新后重试"
+      );
+      error.status = 409;
+      throw error;
+    }
+    if (candidate.imported_question_id) {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_ALREADY_IMPORTED",
+        "这道候选题已经导入题库"
+      );
+      error.status = 409;
+      throw error;
+    }
+    if (candidate.review_status === "excluded") {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_EXCLUDED",
+        "已排除的候选需要先恢复"
+      );
+      error.status = 409;
+      throw error;
+    }
+    if (candidate.analysis_status !== "succeeded") {
+      const error = new LearningValidationError(
+        "CANDIDATE_ANALYSIS_REQUIRED",
+        "候选题需要先完成识别分析"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const candidateAnalysis = parseJsonObject(candidate.analysis_json);
+    const candidateParts = normalizeScanCandidateParts(
+      candidateAnalysis.parts,
+      {
+        prompt: candidate.recognized_text,
+        studentAnswer: candidateAnalysis.studentAnswer,
+        suggestedAnswer: candidateAnalysis.suggestedAnswer,
+        confidence: candidate.confidence,
+        pendingReasons: []
+      }
+    );
+    const candidateText = String(candidate.recognized_text || "").trim();
+    this.replaceCandidateFailures(
+      candidate.id,
+      deriveCandidateFailures(
+        {
+          text: candidateText,
+          questionType: candidateAnalysis.questionType,
+          parts: candidateParts,
+          region: normalizeScanRegion(parseJsonObject(candidate.region_json))
+        },
+        { manualEdited: true }
+      ),
+      nowIso()
+    );
+    const failures = this.listCandidateFailures(candidate.id);
+    if (unresolvedBlockerCount(failures) > 0) {
+      const error = new LearningValidationError(
+        "CANDIDATE_HAS_BLOCKERS",
+        "候选题还有必须处理的待确认问题"
+      );
+      error.status = 409;
+      throw error;
+    }
+    if (!candidateText) {
+      const error = new LearningValidationError(
+        "CANDIDATE_CONTENT_REQUIRED",
+        "候选题缺少文字或图片内容"
+      );
+      error.status = 409;
+      throw error;
+    }
     const timestamp = nowIso();
     this.db
       .prepare(
         `UPDATE question_scan_candidates
-         SET status = ?, completeness_status = ?, recognized_text = ?,
-             confidence = ?, region_json = ?, answer_pending = ?,
-             recognition_error = ?, analysis_json = ?,
-             selected = ?, manually_selected = ?, updated_at = ?
-         WHERE id = ?`
+         SET review_status = 'confirmed', reviewed_by = ?, reviewed_at = ?,
+             version = version + 1, updated_at = ?
+         WHERE id = ? AND scan_task_id = ?`
+      )
+      .run(reviewedBy, timestamp, timestamp, candidate.id, Number(scanId));
+    this.db
+      .prepare("UPDATE question_scan_tasks SET updated_at = ? WHERE id = ?")
+      .run(timestamp, Number(scanId));
+    return this.getQuestionScan(scanId);
+  }
+
+  excludeQuestionScanCandidate(
+    scanId,
+    candidateId,
+    { expectedVersion, reviewedBy = "student" } = {}
+  ) {
+    return this.setQuestionScanCandidateReview(scanId, candidateId, {
+      expectedVersion,
+      reviewedBy,
+      reviewStatus: "excluded"
+    });
+  }
+
+  restoreQuestionScanCandidate(
+    scanId,
+    candidateId,
+    { expectedVersion, reviewedBy = "student" } = {}
+  ) {
+    return this.setQuestionScanCandidateReview(scanId, candidateId, {
+      expectedVersion,
+      reviewedBy,
+      reviewStatus: "pending"
+    });
+  }
+
+  setQuestionScanCandidateReview(
+    scanId,
+    candidateId,
+    { expectedVersion, reviewedBy = "student", reviewStatus }
+  ) {
+    const scanTask = this.db
+      .prepare("SELECT expires_at FROM question_scan_tasks WHERE id = ?")
+      .get(Number(scanId));
+    if (!scanTask) {
+      throw new LearningValidationError(
+        "SCAN_NOT_FOUND",
+        "没有找到这次扫描任务"
+      );
+    }
+    if (Date.parse(scanTask.expires_at) <= Date.now()) {
+      const error = new LearningValidationError(
+        "SCAN_EXPIRED",
+        "扫描任务已失效，请重新扫描"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const candidate = this.db
+      .prepare(
+        `SELECT * FROM question_scan_candidates
+         WHERE id = ? AND scan_task_id = ?`
+      )
+      .get(Number(candidateId), Number(scanId));
+    if (!candidate) {
+      throw new LearningValidationError(
+        "SCAN_CANDIDATE_NOT_FOUND",
+        "没有找到这道候选题"
+      );
+    }
+    if (
+      expectedVersion !== undefined &&
+      (!Number.isInteger(Number(expectedVersion)) ||
+        Number(expectedVersion) !== Number(candidate.version))
+    ) {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_VERSION_CONFLICT",
+        "候选题已被其他操作更新，请刷新后重试"
+      );
+      error.status = 409;
+      throw error;
+    }
+    if (candidate.imported_question_id) {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_ALREADY_IMPORTED",
+        "已导入的候选不能排除或恢复"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const timestamp = nowIso();
+    const isExcluded = reviewStatus === "excluded";
+    this.db
+      .prepare(
+        `UPDATE question_scan_candidates
+         SET status = ?, review_status = ?, selected = ?,
+             manually_selected = ?, reviewed_by = ?, reviewed_at = ?,
+             version = version + 1, updated_at = ?
+         WHERE id = ? AND scan_task_id = ?`
       )
       .run(
-        status,
-        completenessStatus,
-        text,
-        confidence,
-        JSON.stringify(region),
-        answerPending ? 1 : 0,
-        recognitionError,
-        JSON.stringify({
-          ...currentAnalysis,
-          analysisStage,
-          questionNo,
-          questionType,
-          options: Array.isArray(input.options)
-            ? input.options.slice(0, 20)
-            : Array.isArray(currentAnalysis.options)
-              ? currentAnalysis.options
-              : [],
-          studentAnswer,
-          suggestedAnswer,
-          parts,
-          pendingReasons,
-          sourceBlocks: Array.isArray(input.sourceBlocks)
-            ? input.sourceBlocks.slice(0, 80)
-            : Array.isArray(currentAnalysis.sourceBlocks)
-              ? currentAnalysis.sourceBlocks
-              : []
-        }),
-        selected,
-        manuallySelected,
+        isExcluded ? "excluded" : "ready",
+        isExcluded ? "excluded" : "pending",
+        isExcluded ? 0 : candidate.selected,
+        isExcluded ? 0 : candidate.manually_selected,
+        reviewedBy,
         timestamp,
-        id
+        timestamp,
+        candidate.id,
+        Number(scanId)
       );
     this.db
       .prepare("UPDATE question_scan_tasks SET updated_at = ? WHERE id = ?")
-      .run(timestamp, scanId);
+      .run(timestamp, Number(scanId));
     return this.getQuestionScan(scanId);
+  }
+
+  getQuestionScanImportBatch(idempotencyKey) {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM question_scan_import_batches
+         WHERE idempotency_key = ?`
+      )
+      .get(String(idempotencyKey || ""));
+    if (!row) return null;
+    return {
+      id: row.id,
+      scanId: row.scan_task_id,
+      idempotencyKey: row.idempotency_key,
+      request: parseJsonObject(row.request_json),
+      response: parseJsonObject(row.response_json),
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      completedAt: row.completed_at || null
+    };
+  }
+
+  beginQuestionScanImportBatch({
+    scanId,
+    idempotencyKey,
+    request = {}
+  }) {
+    const existing = this.getQuestionScanImportBatch(idempotencyKey);
+    if (existing) {
+      if (Number(existing.scanId) !== Number(scanId)) {
+        const error = new LearningValidationError(
+          "IDEMPOTENCY_KEY_REUSED",
+          "该 Idempotency-Key 已用于其他扫描批次"
+        );
+        error.status = 409;
+        throw error;
+      }
+      if (
+        JSON.stringify(existing.request) !== JSON.stringify(request)
+      ) {
+        const error = new LearningValidationError(
+          "IDEMPOTENCY_KEY_REUSED",
+          "该 Idempotency-Key 已用于不同的导入请求"
+        );
+        error.status = 409;
+        throw error;
+      }
+      return existing;
+    }
+    const timestamp = nowIso();
+    try {
+      const result = this.db
+        .prepare(
+          `INSERT INTO question_scan_import_batches (
+            scan_task_id, idempotency_key, request_json, response_json,
+            status, created_at, updated_at, completed_at
+          ) VALUES (?, ?, ?, '{}', 'in_progress', ?, ?, NULL)`
+        )
+        .run(
+          Number(scanId),
+          String(idempotencyKey),
+          JSON.stringify(request),
+          timestamp,
+          timestamp
+        );
+      return this.getQuestionScanImportBatch(
+        this.db
+          .prepare(
+            "SELECT idempotency_key FROM question_scan_import_batches WHERE id = ?"
+          )
+          .get(Number(result.lastInsertRowid)).idempotency_key
+      );
+    } catch (error) {
+      const raced = this.getQuestionScanImportBatch(idempotencyKey);
+      if (raced) return raced;
+      throw error;
+    }
+  }
+
+  completeQuestionScanImportBatch({
+    batchId,
+    response,
+    items = [],
+    status = "completed"
+  }) {
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          `UPDATE question_scan_import_batches
+           SET response_json = ?, status = ?, updated_at = ?,
+               completed_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          JSON.stringify(response),
+          status,
+          timestamp,
+          timestamp,
+          Number(batchId)
+        );
+      const insertItem = this.db.prepare(
+        `INSERT INTO question_scan_import_items (
+          batch_id, candidate_id, status, question_id, error_code,
+          error_message, tags_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(batch_id, candidate_id) DO UPDATE SET
+          status = excluded.status,
+          question_id = excluded.question_id,
+          error_code = excluded.error_code,
+          error_message = excluded.error_message,
+          tags_json = excluded.tags_json`
+      );
+      for (const item of items) {
+        insertItem.run(
+          Number(batchId),
+          Number(item.candidateId),
+          String(item.status || "failed"),
+          item.questionId ? Number(item.questionId) : null,
+          String(item.errorCode || ""),
+          String(item.error || "").slice(0, 2000),
+          JSON.stringify(Array.isArray(item.tags) ? item.tags : []),
+          timestamp
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getQuestionScanImportBatch(
+      this.db
+        .prepare(
+          "SELECT idempotency_key FROM question_scan_import_batches WHERE id = ?"
+        )
+        .get(Number(batchId))?.idempotency_key || ""
+    );
+  }
+
+  addManualQuestionScanCandidate(
+    scanId,
+    {
+      text,
+      questionType = "general",
+      calculationLayout = null,
+      questionNo = null,
+      parts = null,
+      suggestedAnswer = "",
+      studentAnswer = "",
+      region = { x: 0, y: 0, width: 1, height: 1 }
+    } = {}
+  ) {
+    const scan = this.db
+      .prepare("SELECT * FROM question_scan_tasks WHERE id = ?")
+      .get(Number(scanId));
+    if (!scan) {
+      throw new LearningValidationError(
+        "SCAN_NOT_FOUND",
+        "没有找到这次扫描任务"
+      );
+    }
+    if (
+      ["queued", "processing", "cancelled", "expired"].includes(scan.status)
+    ) {
+      const error = new LearningValidationError(
+        "SCAN_NOT_READY_FOR_MANUAL_ENTRY",
+        scan.status === "cancelled"
+          ? "扫描任务已取消，不能补录候选"
+          : "扫描任务尚未结束或已失效，不能补录候选"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const safeQuestionType = parseQuestionType(scan.subject, questionType);
+    const safeCalculationLayout = parseCalculationLayout(
+      safeQuestionType,
+      calculationLayout
+    );
+    const safeRegion = normalizeScanRegion(region, { strict: true });
+    const normalizedText = String(text || "").trim().slice(0, 5000);
+    const normalizedParts = normalizeScanCandidateParts(parts, {
+      prompt: normalizedText,
+      studentAnswer,
+      suggestedAnswer
+    }).map((part) => ({
+      ...part,
+      origin: "user",
+      answerSource: "user_confirmed",
+      suggestedAnswerOrigin: "user",
+      answerReviewStatus: "confirmed"
+    }));
+    const nextCandidateNo =
+      Number(
+        this.db
+          .prepare(
+            `SELECT COALESCE(MAX(candidate_no), 0) + 1 AS next_no
+             FROM question_scan_candidates WHERE scan_task_id = ?`
+          )
+          .get(Number(scanId)).next_no
+      ) || 1;
+    const safeQuestionNo =
+      Number.isInteger(Number(questionNo)) && Number(questionNo) > 0
+        ? Number(questionNo)
+        : nextCandidateNo;
+    const timestamp = nowIso();
+    const failures = deriveCandidateFailures(
+      {
+        text: normalizedText,
+        questionType: safeQuestionType,
+        parts: normalizedParts,
+        region: safeRegion
+      },
+      { manualEdited: true }
+    );
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db
+        .prepare(
+          `INSERT INTO question_scan_candidates (
+            scan_task_id, candidate_no, status, completeness_status,
+            suspected_wrong, answer_pending, selected, manually_selected,
+            recognized_text, confidence, region_json, analysis_json,
+            imported_question_id, recognition_error, analysis_status,
+            review_status, version, analysis_raw_json, analysis_version,
+            prompt_version, ocr_run_id, page_no, reviewed_by, reviewed_at,
+            imported_at, import_batch_id, created_at, updated_at
+          ) VALUES (
+            ?, ?, 'ready', ?, 1, ?, 1, 1, ?, NULL, ?, ?, NULL, '',
+            'succeeded', 'pending', 1, '', 'manual', 'manual-entry', '',
+            1, '', NULL, NULL, NULL, ?, ?
+          )`
+        )
+        .run(
+          Number(scanId),
+          nextCandidateNo,
+          normalizedText ? "complete" : "unknown",
+          failures.some((failure) => failure.code === "ANSWER_MISSING") ? 1 : 0,
+          normalizedText,
+          JSON.stringify(safeRegion),
+          JSON.stringify({
+            analysisStage: "analyzed",
+            questionNo: safeQuestionNo,
+            questionType: safeQuestionType,
+            calculationLayout: safeCalculationLayout,
+            options: [],
+            studentAnswer: normalizedParts
+              .map((part) => part.studentAnswer)
+              .filter(Boolean)
+              .join("；"),
+            suggestedAnswer: normalizedParts
+              .map((part) => part.suggestedAnswer)
+              .filter(Boolean)
+              .join("；"),
+            parts: normalizedParts,
+            fieldOrigins: Object.fromEntries(
+              normalizedParts.flatMap((part, index) => [
+                [`parts[${index}].prompt`, "user"],
+                [`parts[${index}].studentAnswer`, "user"],
+                [`parts[${index}].suggestedAnswer`, "user"]
+              ])
+            ),
+            fieldEvidence: {},
+            sourceBlocks: []
+          }),
+          timestamp,
+          timestamp
+        );
+      const candidateId = Number(result.lastInsertRowid);
+      this.replaceCandidateFailures(candidateId, failures, timestamp);
+      this.db
+        .prepare(
+          `UPDATE question_scan_tasks
+           SET status = 'ready',
+               candidate_count = (
+                 SELECT COUNT(*) FROM question_scan_candidates
+                 WHERE scan_task_id = ?
+               ),
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(Number(scanId), timestamp, Number(scanId));
+      this.db.exec("COMMIT");
+      return this.getQuestionScan(scanId);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  splitQuestionScanCandidate(
+    scanId,
+    candidateId,
+    { expectedVersion, regions = [], reviewedBy = "student" } = {}
+  ) {
+    const current = this.db
+      .prepare(
+        `SELECT * FROM question_scan_candidates
+         WHERE id = ? AND scan_task_id = ?`
+      )
+      .get(Number(candidateId), Number(scanId));
+    if (!current) {
+      throw new LearningValidationError(
+        "SCAN_CANDIDATE_NOT_FOUND",
+        "没有找到这道候选题"
+      );
+    }
+    if (
+      !Number.isInteger(Number(expectedVersion)) ||
+      Number(expectedVersion) !== Number(current.version)
+    ) {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_VERSION_CONFLICT",
+        "候选题已被其他操作更新，请刷新后重试"
+      );
+      error.status = 409;
+      throw error;
+    }
+    if (current.imported_question_id) {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_ALREADY_IMPORTED",
+        "已导入的候选不能拆分"
+      );
+      error.status = 409;
+      throw error;
+    }
+    if (!Array.isArray(regions) || regions.length < 2 || regions.length > 20) {
+      throw new LearningValidationError(
+        "SCAN_SPLIT_REGIONS_INVALID",
+        "拆分操作需要 2～20 个题目区域"
+      );
+    }
+    const analysis = parseJsonObject(current.analysis_json);
+    const sourceBlocks = Array.isArray(analysis.sourceBlocks)
+      ? analysis.sourceBlocks
+      : [];
+    const timestamp = nowIso();
+    let nextCandidateNo =
+      Number(
+        this.db
+          .prepare(
+            `SELECT COALESCE(MAX(candidate_no), 0) + 1 AS next_no
+             FROM question_scan_candidates WHERE scan_task_id = ?`
+          )
+          .get(Number(scanId)).next_no
+      ) || 1;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          `UPDATE question_scan_candidates
+           SET status = 'excluded', review_status = 'excluded',
+               selected = 0, manually_selected = 0, reviewed_by = ?,
+               reviewed_at = ?, version = version + 1, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(reviewedBy, timestamp, timestamp, current.id);
+      const insert = this.db.prepare(
+        `INSERT INTO question_scan_candidates (
+          scan_task_id, candidate_no, status, completeness_status,
+          suspected_wrong, answer_pending, selected, manually_selected,
+          recognized_text, confidence, region_json, analysis_json,
+          imported_question_id, recognition_error, analysis_status,
+          review_status, version, analysis_raw_json, analysis_version,
+          prompt_version, ocr_run_id, page_no, reviewed_by, reviewed_at,
+          imported_at, import_batch_id, created_at, updated_at
+        ) VALUES (
+          ?, ?, 'ready', 'unknown', 0, 0, 1, 1, '', NULL, ?, ?,
+          NULL, '', 'pending', 'pending', 1, '', '', '', '',
+          ?, '', NULL, NULL, NULL, ?, ?
+        )`
+      );
+      for (const [index, value] of regions.entries()) {
+        const region = normalizeScanRegion(value?.region, { strict: true });
+        const sourceIds = new Set(
+          (Array.isArray(value?.sourceBlockIds)
+            ? value.sourceBlockIds
+            : []
+          ).map(String)
+        );
+        const selectedBlocks = sourceIds.size
+          ? sourceBlocks.filter((block) => sourceIds.has(String(block.id)))
+          : [];
+        const result = insert.run(
+          Number(scanId),
+          nextCandidateNo++,
+          JSON.stringify(region),
+          JSON.stringify({
+            analysisStage: "discovered",
+            questionNo: Number(value?.questionNo) || nextCandidateNo - 1,
+            questionType: "general",
+            options: [],
+            studentAnswer: "",
+            suggestedAnswer: "",
+            parts: [],
+            fieldOrigins: {},
+            fieldEvidence: {},
+            sourceBlocks: selectedBlocks,
+            splitFromCandidateId: current.id,
+            splitPart: index + 1
+          }),
+          Number(current.page_no) || 1,
+          timestamp,
+          timestamp
+        );
+        this.replaceCandidateFailures(
+          Number(result.lastInsertRowid),
+          [],
+          timestamp
+        );
+      }
+      this.db
+        .prepare(
+          `UPDATE question_scan_tasks
+           SET candidate_count = (
+                 SELECT COUNT(*) FROM question_scan_candidates
+                 WHERE scan_task_id = ?
+               ), updated_at = ?
+           WHERE id = ?`
+        )
+        .run(Number(scanId), timestamp, Number(scanId));
+      this.db.exec("COMMIT");
+      return this.getQuestionScan(scanId);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  mergeQuestionScanCandidates(
+    scanId,
+    candidateId,
+    { expectedVersion, candidateIds = [], reviewedBy = "student" } = {}
+  ) {
+    const ids = [
+      Number(candidateId),
+      ...new Set(
+        (Array.isArray(candidateIds) ? candidateIds : [])
+          .map(Number)
+          .filter((id) => Number.isInteger(id) && id > 0)
+      )
+    ].filter((id, index, values) => values.indexOf(id) === index);
+    if (ids.length < 2) {
+      throw new LearningValidationError(
+        "SCAN_MERGE_CANDIDATES_REQUIRED",
+        "并题至少需要两道候选"
+      );
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM question_scan_candidates
+         WHERE scan_task_id = ? AND id IN (${ids.map(() => "?").join(",")})
+         ORDER BY candidate_no`
+      )
+      .all(Number(scanId), ...ids);
+    if (rows.length !== ids.length) {
+      throw new LearningValidationError(
+        "SCAN_CANDIDATE_NOT_FOUND",
+        "部分候选题不属于这次扫描"
+      );
+    }
+    const target = rows.find((row) => Number(row.id) === Number(candidateId));
+    if (
+      !Number.isInteger(Number(expectedVersion)) ||
+      Number(expectedVersion) !== Number(target.version)
+    ) {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_VERSION_CONFLICT",
+        "候选题已被其他操作更新，请刷新后重试"
+      );
+      error.status = 409;
+      throw error;
+    }
+    if (rows.some((row) => row.imported_question_id)) {
+      const error = new LearningValidationError(
+        "SCAN_CANDIDATE_ALREADY_IMPORTED",
+        "已导入的候选不能并题"
+      );
+      error.status = 409;
+      throw error;
+    }
+    if (new Set(rows.map((row) => Number(row.page_no) || 1)).size > 1) {
+      const error = new LearningValidationError(
+        "PAGE_BREAK_CONTINUATION",
+        "首期仅支持单页单图，不能跨页并题"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const analyses = rows.map((row) => parseJsonObject(row.analysis_json));
+    const sourceBlocks = analyses.flatMap((analysis) =>
+      Array.isArray(analysis.sourceBlocks) ? analysis.sourceBlocks : []
+    );
+    const regions = rows.map((row) =>
+      normalizeScanRegion(parseJsonObject(row.region_json))
+    );
+    const left = Math.min(...regions.map((region) => region.x));
+    const top = Math.min(...regions.map((region) => region.y));
+    const right = Math.max(
+      ...regions.map((region) => region.x + region.width)
+    );
+    const bottom = Math.max(
+      ...regions.map((region) => region.y + region.height)
+    );
+    const mergedRegion = normalizeScanRegion(
+      { x: left, y: top, width: right - left, height: bottom - top },
+      { strict: true }
+    );
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          `UPDATE question_scan_candidates
+           SET status = 'ready', recognized_text = '',
+               region_json = ?, analysis_json = ?, analysis_status = 'pending',
+               review_status = 'pending', selected = 1, manually_selected = 1,
+               reviewed_by = '', reviewed_at = NULL, version = version + 1,
+               updated_at = ?
+           WHERE id = ? AND scan_task_id = ?`
+        )
+        .run(
+          JSON.stringify(mergedRegion),
+          JSON.stringify({
+            analysisStage: "discovered",
+            questionNo:
+              parseJsonObject(target.analysis_json).questionNo ||
+              target.candidate_no,
+            questionType: "general",
+            options: [],
+            studentAnswer: "",
+            suggestedAnswer: "",
+            parts: [],
+            fieldOrigins: {},
+            fieldEvidence: {},
+            sourceBlocks,
+            mergedFromCandidateIds: ids
+          }),
+          timestamp,
+          target.id,
+          Number(scanId)
+        );
+      this.replaceCandidateFailures(target.id, [], timestamp, {
+        resolvedBy: reviewedBy
+      });
+      const exclude = this.db.prepare(
+        `UPDATE question_scan_candidates
+         SET status = 'excluded', review_status = 'excluded',
+             selected = 0, manually_selected = 0, reviewed_by = ?,
+             reviewed_at = ?, version = version + 1, updated_at = ?
+         WHERE id = ? AND scan_task_id = ?`
+      );
+      for (const row of rows) {
+        if (Number(row.id) === Number(target.id)) continue;
+        exclude.run(
+          reviewedBy,
+          timestamp,
+          timestamp,
+          row.id,
+          Number(scanId)
+        );
+      }
+      this.db
+        .prepare("UPDATE question_scan_tasks SET updated_at = ? WHERE id = ?")
+        .run(timestamp, Number(scanId));
+      this.db.exec("COMMIT");
+      return this.getQuestionScan(scanId);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   getQuestionScanImageContext(scanId, candidateId) {
@@ -4805,15 +7547,17 @@ export class LearningRepository {
       .get(scanId);
     if (!primary) return null;
     let region = { x: 0, y: 0, width: 1, height: 1 };
+    let pageNo = 1;
     if (candidateId !== null && candidateId !== undefined) {
       const candidate = this.db
         .prepare(
-          `SELECT region_json FROM question_scan_candidates
+          `SELECT region_json, page_no FROM question_scan_candidates
            WHERE id = ? AND scan_task_id = ?`
         )
         .get(Number(candidateId), scanId);
       if (!candidate) return null;
       region = normalizeScanRegion(parseJsonObject(candidate.region_json));
+      pageNo = Number(candidate.page_no) || 1;
     }
     return {
       attachmentId: primary.attachment_id,
@@ -4827,7 +7571,8 @@ export class LearningRepository {
       height: primary.crop_storage_key
         ? primary.crop_height_px
         : primary.height,
-      region
+      region,
+      pageNo
     };
   }
 
@@ -4835,23 +7580,33 @@ export class LearningRepository {
     scanId,
     candidateId,
     questionId,
+    subject,
     questionType,
+    calculationLayout,
     completenessStatus,
     answerPending,
     suspectedWrong,
     options = [],
+    tags = [],
+    sourceAttachmentId = null,
+    pageNo = 1,
+    region = {},
+    importBatchId = null,
     timestamp = nowIso()
   }) {
+    const safeSubject = parseQuestionSubject(subject);
+    const safeQuestionType = parseQuestionType(safeSubject, questionType);
     this.db
       .prepare(
         `UPDATE mistakes
-         SET question_type = ?, completeness_status = ?,
+         SET question_type = ?, calculation_layout = ?, completeness_status = ?,
              answer_review_status = ?, source_status = 'none',
              updated_at = ?
          WHERE id = ?`
       )
       .run(
-        String(questionType || "general"),
+        safeQuestionType,
+        calculationLayout || null,
         ["confirmed", "incomplete", "unknown"].includes(completenessStatus)
           ? completenessStatus
           : "unknown",
@@ -4894,14 +7649,40 @@ export class LearningRepository {
         timestamp
       );
     });
+    this.insertQuestionTagRecords(Number(questionId), tags, timestamp);
+    if (sourceAttachmentId) {
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO question_source_regions (
+            question_id, attachment_id, page_no, region_json,
+            candidate_id, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          Number(questionId),
+          Number(sourceAttachmentId),
+          Math.max(1, Number(pageNo) || 1),
+          JSON.stringify(normalizeScanRegion(region)),
+          Number(candidateId),
+          timestamp
+        );
+    }
     this.db
       .prepare(
         `UPDATE question_scan_candidates
          SET imported_question_id = ?, selected = 0, manually_selected = 0,
-             updated_at = ?
+             review_status = 'confirmed', imported_at = ?,
+             import_batch_id = ?, version = version + 1, updated_at = ?
          WHERE id = ? AND scan_task_id = ?`
       )
-      .run(Number(questionId), timestamp, Number(candidateId), Number(scanId));
+      .run(
+        Number(questionId),
+        timestamp,
+        importBatchId === null ? null : Number(importBatchId),
+        timestamp,
+        Number(candidateId),
+        Number(scanId)
+      );
     this.db
       .prepare("UPDATE question_scan_tasks SET updated_at = ? WHERE id = ?")
       .run(timestamp, Number(scanId));
@@ -4912,12 +7693,22 @@ export class LearningRepository {
     candidateId,
     input,
     questionType,
+    calculationLayout,
     completenessStatus,
     answerPending,
     suspectedWrong,
-    options = []
+    options = [],
+    tags = [],
+    normalizedTags = null,
+    expectedVersion = null,
+    importBatchId = null,
+    sourceAttachmentId = null,
+    pageNo = 1
   }) {
     assertToolWriteAllowed();
+    const preparedTags =
+      normalizedTags ||
+      normalizeQuestionTags(tags, { maxTags: MAX_SCAN_IMPORT_TAGS });
     const current = this.db
       .prepare(
         `SELECT * FROM question_scan_candidates
@@ -4933,16 +7724,36 @@ export class LearningRepository {
     if (current.imported_question_id) {
       return {
         alreadyImported: true,
-        question: this.getQuestion(current.imported_question_id)
+        question: this.mergeNormalizedQuestionTags(
+          current.imported_question_id,
+          preparedTags
+        )
       };
     }
 
-    const prepared = this.prepareMistakeCreation(input);
+    const scanTask = this.db
+      .prepare("SELECT subject FROM question_scan_tasks WHERE id = ?")
+      .get(Number(scanId));
+    if (!scanTask) {
+      throw new LearningValidationError(
+        "SCAN_NOT_FOUND",
+        "没有找到这次扫描任务"
+      );
+    }
+    const subject = parseQuestionSubject(scanTask.subject);
+    const safeQuestionType = parseQuestionType(subject, questionType);
+    const prepared = this.prepareMistakeCreation({
+      ...input,
+      subject,
+      questionType: safeQuestionType,
+      calculationLayout
+    });
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const lockedCandidate = this.db
         .prepare(
-          `SELECT imported_question_id FROM question_scan_candidates
+          `SELECT imported_question_id, version, review_status, analysis_status
+           FROM question_scan_candidates
            WHERE id = ? AND scan_task_id = ?`
         )
         .get(Number(candidateId), Number(scanId));
@@ -4956,19 +7767,64 @@ export class LearningRepository {
         this.db.exec("ROLLBACK");
         return {
           alreadyImported: true,
-          question: this.getQuestion(lockedCandidate.imported_question_id)
+          question: this.mergeNormalizedQuestionTags(
+            lockedCandidate.imported_question_id,
+            preparedTags
+          )
         };
+      }
+      if (
+        expectedVersion !== null &&
+        Number(expectedVersion) !== Number(lockedCandidate.version)
+      ) {
+        const error = new LearningValidationError(
+          "CANDIDATE_VERSION_CONFLICT",
+          "候选题版本已变化，请刷新后重试"
+        );
+        error.status = 409;
+        throw error;
+      }
+      if (lockedCandidate.review_status !== "confirmed") {
+        const error = new LearningValidationError(
+          "CANDIDATE_NOT_CONFIRMED",
+          "候选题尚未确认，不能导入题库"
+        );
+        error.status = 409;
+        throw error;
+      }
+      if (lockedCandidate.analysis_status !== "succeeded") {
+        const error = new LearningValidationError(
+          "CANDIDATE_ANALYSIS_REQUIRED",
+          "候选题尚未完成分析"
+        );
+        error.status = 409;
+        throw error;
+      }
+      if (unresolvedBlockerCount(this.listCandidateFailures(candidateId)) > 0) {
+        const error = new LearningValidationError(
+          "CANDIDATE_HAS_BLOCKERS",
+          "候选题还有未解决的阻塞问题"
+        );
+        error.status = 409;
+        throw error;
       }
       const { mistakeId, timestamp } = this.insertMistakeRecord(prepared);
       this.applyQuestionScanCandidateImport({
         scanId,
         candidateId,
         questionId: mistakeId,
-        questionType,
+        subject,
+        questionType: safeQuestionType,
+        calculationLayout: prepared.calculationLayout,
         completenessStatus,
         answerPending,
         suspectedWrong,
         options,
+        tags: preparedTags,
+        sourceAttachmentId,
+        pageNo,
+        region: input.sourceRegion || {},
+        importBatchId,
         timestamp
       });
       this.db.exec("COMMIT");
@@ -5187,6 +8043,25 @@ export class LearningRepository {
     assertToolWriteAllowed();
     const current = this.getMistake(id, { includeSolution: true });
     if (!current) return null;
+    if (Object.hasOwn(input, "subject")) {
+      const requestedSubject = parseQuestionSubject(input.subject);
+      if (requestedSubject !== current.subject) {
+        throw new LearningValidationError(
+          "QUESTION_SUBJECT_IMMUTABLE",
+          "题目创建后不能修改学科"
+        );
+      }
+    }
+    const questionType = parseQuestionType(
+      current.subject,
+      input.questionType === undefined ? current.questionType : input.questionType
+    );
+    const calculationLayout =
+      input.calculationLayout !== undefined
+        ? parseCalculationLayout(questionType, input.calculationLayout)
+        : questionType === "calculation"
+          ? parseCalculationLayout(questionType, current.calculationLayout)
+          : null;
     const student = this.getStudent();
     const attachmentsProvided = Object.hasOwn(input, "attachmentIds");
     const proposedAttachmentIds = attachmentsProvided
@@ -5223,35 +8098,55 @@ export class LearningRepository {
         (partsProvided ? combinedCorrectAnswer : current.correctAnswer),
       analysis: input.analysis ?? current.analysis,
       knowledgePoint: input.knowledgePoint ?? current.knowledgePoint,
-      errorType: input.errorType ?? current.errorType
+      errorType: input.errorType ?? current.errorType,
+      questionType,
+      calculationLayout,
+      methodSteps:
+        input.solutionSteps === undefined
+          ? Array.isArray(current.methodSteps)
+            ? current.methodSteps
+            : []
+          : normalizeSolutionSteps(input.solutionSteps)
     };
-    proposedParts.forEach((part) => {
-      if (!part.knowledgePoint) return;
-      const resolvedPart = this.resolveDiagnosisKnowledgePoint(
-        part.knowledgePoint,
-        student
-      );
-      if (resolvedPart) part.knowledgePoint = resolvedPart.point.name;
-    });
+    if (current.subject === "math") {
+      proposedParts.forEach((part) => {
+        if (!part.knowledgePoint) return;
+        const resolvedPart = this.resolveDiagnosisKnowledgePoint(
+          part.knowledgePoint,
+          student
+        );
+        if (resolvedPart) part.knowledgePoint = resolvedPart.point.name;
+      });
+    }
     if (!String(proposed.question || "").trim() && !proposedAttachmentIds.length) {
       throw new LearningValidationError(
         "EMPTY_MISTAKE",
         "请填写题目或保留至少一张题目图片"
       );
     }
-    const { diagnosis } = this.buildCurriculumAwareDiagnosis(
-      proposed,
-      student
-    );
+    const { diagnosis } =
+      current.subject === "math"
+        ? this.buildCurriculumAwareDiagnosis(proposed, student)
+        : {
+            diagnosis: buildGeneralSubjectDiagnosis(
+              proposed,
+              current.subject
+            )
+          };
     const finalFields = {
       ...proposed,
       knowledgePoint: diagnosis.knowledgePoint,
       errorType: diagnosis.errorType
     };
-    const curriculum = this.resolveMistakeCurriculum(
-      finalFields.knowledgePoint,
-      student
-    );
+    const curriculum =
+      current.subject === "math"
+        ? this.resolveMistakeCurriculum(finalFields.knowledgePoint, student)
+        : {
+            knowledgePoint: finalFields.knowledgePoint,
+            textbookId: null,
+            curriculumPointId: null,
+            curriculumStatus: "unmapped"
+          };
     finalFields.knowledgePoint = curriculum.knowledgePoint;
     finalFields.textbookId = curriculum.textbookId;
     finalFields.curriculumPointId = curriculum.curriculumPointId;
@@ -5294,6 +8189,12 @@ export class LearningRepository {
         );
     const partsChanged = partsContentChanged || partsMetadataChanged;
     if (partsChanged) changedFields.push("parts");
+    if (
+      JSON.stringify(proposed.methodSteps || []) !==
+      JSON.stringify(current.methodSteps || [])
+    ) {
+      changedFields.push("methodSteps");
+    }
     const currentAttachmentIds = (current.attachments || []).map(
       (attachment) => attachment.id
     );
@@ -5337,6 +8238,7 @@ export class LearningRepository {
           lastReviewedAt: current.lastReviewedAt
         };
     const beforeSnapshot = {
+      subject: current.subject,
       ...Object.fromEntries(
         Object.keys(finalFields).map((field) => [field, current[field]])
       ),
@@ -5348,6 +8250,7 @@ export class LearningRepository {
       attachments: current.attachments
     };
     const afterSnapshot = {
+      subject: current.subject,
       ...finalFields,
       ...nextLearningState,
       parts: proposedParts,
@@ -5367,7 +8270,8 @@ export class LearningRepository {
              question = ?, student_answer = ?, correct_answer = ?, analysis = ?,
              knowledge_point = ?, textbook_id = ?, curriculum_point_id = ?,
              curriculum_status = ?, error_type = ?, hint = ?, method_steps = ?,
-             common_errors = ?, diagnosis = ?, revision = ?, status = ?,
+             common_errors = ?, diagnosis = ?, question_type = ?,
+             calculation_layout = ?, revision = ?, status = ?,
              consecutive_correct = ?, attempt_count = ?, due_at = ?,
              last_reviewed_at = ?, updated_at = ?
            WHERE id = ?`
@@ -5383,9 +8287,15 @@ export class LearningRepository {
           finalFields.curriculumStatus,
           finalFields.errorType,
           diagnosis.hint,
-          JSON.stringify(diagnosis.methodSteps),
+          JSON.stringify(
+            finalFields.methodSteps.length
+              ? finalFields.methodSteps
+              : diagnosis.methodSteps
+          ),
           JSON.stringify(diagnosis.commonErrors),
           diagnosis.diagnosis,
+          finalFields.questionType,
+          finalFields.calculationLayout,
           revisionAfter,
           nextLearningState.status,
           nextLearningState.consecutiveCorrect,
@@ -5515,8 +8425,8 @@ export class LearningRepository {
     };
   }
 
-  listMistakes({ status = "all" } = {}) {
-    return this.listQuestions({ status, category: "mistake" }).map(
+  listMistakes({ status = "all", subject = "math" } = {}) {
+    return this.listQuestions({ status, category: "mistake", subject }).map(
       ({ categories, ...mistake }) => mistake
     );
   }
@@ -5546,8 +8456,11 @@ export class LearningRepository {
     return deleted;
   }
 
-  getNextReview() {
+  getNextReview({ subject: subjectValue = "math" } = {}) {
     const timestamp = nowIso();
+    const student = this.getStudent();
+    if (!student) return null;
+    const subject = parseQuestionSubject(subjectValue);
     const row = this.db
       .prepare(
         `SELECT m.*, COALESCE(k.name, m.knowledge_point) AS knowledge_point,
@@ -5560,6 +8473,8 @@ export class LearningRepository {
            ON rs.mistake_id = m.id AND rs.active = 1
          WHERE COALESCE(rs.next_review_at, m.due_at, m.created_at) <= ?
            AND ${QUESTION_IS_MISTAKE_SQL}
+           AND m.student_id = ?
+           AND m.subject = ?
          ORDER BY
            CASE m.status
              WHEN 'new' THEN 0
@@ -5571,7 +8486,7 @@ export class LearningRepository {
            m.id ASC
          LIMIT 1`
       )
-      .get(timestamp);
+      .get(timestamp, student.id, subject);
     const mistake = mapMistake(row, { includeSolution: true });
     if (mistake) {
       mistake.parts = this.getMistakeParts(mistake.id, {
@@ -5583,7 +8498,14 @@ export class LearningRepository {
     return mistake;
   }
 
-  listDueReviews({ limit = 5, at = nowIso() } = {}) {
+  listDueReviews({
+    limit = 5,
+    at = nowIso(),
+    subject: subjectValue = "math"
+  } = {}) {
+    const student = this.getStudent();
+    if (!student) return [];
+    const subject = parseQuestionSubject(subjectValue);
     const safeLimit = Math.max(1, Math.min(Number(limit) || 5, 20));
     return this.db
       .prepare(
@@ -5597,6 +8519,8 @@ export class LearningRepository {
            ON rs.mistake_id = m.id AND rs.active = 1
          WHERE COALESCE(rs.next_review_at, m.due_at, m.created_at) <= ?
            AND ${QUESTION_IS_MISTAKE_SQL}
+           AND m.student_id = ?
+           AND m.subject = ?
          ORDER BY
            CASE m.status
              WHEN 'new' THEN 0
@@ -5608,7 +8532,7 @@ export class LearningRepository {
            m.id ASC
          LIMIT ?`
       )
-      .all(at, safeLimit)
+      .all(at, student.id, subject, safeLimit)
       .map((row) =>
         this.getMistake(row.id, {
           includeSolution: false
@@ -5616,7 +8540,13 @@ export class LearningRepository {
       );
   }
 
-  getDueReviewCandidates({ at = nowIso() } = {}) {
+  getDueReviewCandidates({
+    at = nowIso(),
+    subject: subjectValue = "math"
+  } = {}) {
+    const student = this.getStudent();
+    if (!student) return [];
+    const subject = parseQuestionSubject(subjectValue);
     return this.db
       .prepare(
         `SELECT m.id,
@@ -5636,6 +8566,8 @@ export class LearningRepository {
            ON rs.mistake_id = m.id AND rs.active = 1
          WHERE COALESCE(rs.next_review_at, m.due_at, m.created_at) <= ?
            AND ${QUESTION_IS_MISTAKE_SQL}
+           AND m.student_id = ?
+           AND m.subject = ?
          ORDER BY
            CASE m.status
              WHEN 'new' THEN 0
@@ -5646,7 +8578,7 @@ export class LearningRepository {
            COALESCE(rs.next_review_at, m.due_at, m.created_at) ASC,
            m.id ASC`
       )
-      .all(at)
+      .all(at, student.id, subject)
       .map((row) => ({
         id: row.id,
         revision: Number(row.revision),
@@ -5657,9 +8589,13 @@ export class LearningRepository {
       }));
   }
 
-  getDueReviewQueue({ limit = 20, at = nowIso() } = {}) {
+  getDueReviewQueue({
+    limit = 20,
+    at = nowIso(),
+    subject = "math"
+  } = {}) {
     const safeLimit = Math.max(1, Math.min(Number(limit) || 20, 20));
-    const visible = this.getDueReviewCandidates({ at }).filter(
+    const visible = this.getDueReviewCandidates({ at, subject }).filter(
       (row) => row.einkFitStatus !== "unfit"
     );
     return {
@@ -6274,6 +9210,10 @@ export class LearningRepository {
 
   deleteAllLearningData() {
     const tables = [
+      "question_scan_import_items",
+      "question_scan_import_batches",
+      "candidate_failures",
+      "question_source_regions",
       "question_scan_candidates",
       "question_scan_images",
       "question_scan_tasks",
@@ -6283,6 +9223,8 @@ export class LearningRepository {
       "question_content_units",
       "question_tags",
       "question_categories",
+      "question_group_items",
+      "question_groups",
       "attachment_extractions",
       "attachment_crops",
       "attachments",
@@ -6337,7 +9279,8 @@ export class LearningRepository {
         `SELECT DISTINCT date(a.created_at, '+8 hours') AS day
          FROM attempts a
          JOIN mistakes m ON m.id = a.mistake_id
-         WHERE m.student_id = ? AND date(a.created_at, '+8 hours') >= ?
+         WHERE m.student_id = ? AND m.subject = 'math'
+           AND date(a.created_at, '+8 hours') >= ?
          ORDER BY day`
       )
       .all(studentId, sinceDateKey)
@@ -6347,6 +9290,21 @@ export class LearningRepository {
 
   getDashboard() {
     const timestamp = nowIso();
+    const student = this.getStudent();
+    if (!student) {
+      return {
+        stats: {
+          total: 0,
+          new: 0,
+          practicing: 0,
+          mastered: 0,
+          relearning: 0,
+          due: 0
+        },
+        nextReview: null,
+        recent: []
+      };
+    }
     const counts = this.db
       .prepare(
         `SELECT
@@ -6360,11 +9318,12 @@ export class LearningRepository {
                    THEN 1 ELSE 0 END) AS due_count
          FROM mistakes m
          LEFT JOIN review_schedule rs
-           ON rs.mistake_id = m.id AND rs.active = 1`
+           ON rs.mistake_id = m.id AND rs.active = 1
+         WHERE m.student_id = ? AND m.subject = 'math'`
       )
-      .get(timestamp);
-    const nextReview = this.getNextReview();
-    const recent = this.listMistakes().slice(0, 5);
+      .get(timestamp, student.id);
+    const nextReview = this.getNextReview({ subject: "math" });
+    const recent = this.listMistakes({ subject: "math" }).slice(0, 5);
 
     return {
       stats: {
@@ -6391,12 +9350,26 @@ export class LearningRepository {
 
   getKnowledgeSummary() {
     const points = this.getKnowledgePoints();
+    const student = this.getStudent();
+    if (!student) {
+      return points.map((point) => ({
+        id: point.id,
+        name: point.name,
+        total: 0,
+        new: 0,
+        practicing: 0,
+        relearning: 0,
+        mastered: 0,
+        mastery: null
+      }));
+    }
     const rows = this.db
       .prepare(
         `SELECT knowledge_point, status, consecutive_correct, attempt_count
-         FROM mistakes`
+         FROM mistakes
+         WHERE subject = 'math' AND student_id = ?`
       )
-      .all();
+      .all(student.id);
     const grouped = new Map();
     for (const row of rows) {
       if (!grouped.has(row.knowledge_point)) {
@@ -6453,6 +9426,7 @@ export class LearningRepository {
       clauses.push("m.student_id = ?");
       parameters.push(studentId);
     }
+    clauses.push("m.subject = 'math'");
     const rows = this.db
       .prepare(
         `SELECT m.curriculum_point_id, m.knowledge_point, m.status,
@@ -6602,7 +9576,11 @@ export class LearningRepository {
     studentId = null
   }) {
     const student = this.getStudent(studentId);
-    const mistakeClauses = ["m.created_at >= ?", "m.created_at <= ?"];
+    const mistakeClauses = [
+      "m.created_at >= ?",
+      "m.created_at <= ?",
+      "m.subject = 'math'"
+    ];
     const mistakeParameters = [from, to];
     if (student) {
       mistakeClauses.push("m.student_id = ?");
@@ -6626,7 +9604,11 @@ export class LearningRepository {
       )
       .all(...mistakeParameters);
 
-    const attemptClauses = ["a.created_at >= ?", "a.created_at <= ?"];
+    const attemptClauses = [
+      "a.created_at >= ?",
+      "a.created_at <= ?",
+      "m.subject = 'math'"
+    ];
     const attemptParameters = [from, to];
     if (student) {
       attemptClauses.push("m.student_id = ?");
@@ -6645,7 +9627,11 @@ export class LearningRepository {
       )
       .all(...attemptParameters);
 
-    const hintClauses = ["h.created_at >= ?", "h.created_at <= ?"];
+    const hintClauses = [
+      "h.created_at >= ?",
+      "h.created_at <= ?",
+      "m.subject = 'math'"
+    ];
     const hintParameters = [from, to];
     if (student) {
       hintClauses.push("m.student_id = ?");
@@ -6670,7 +9656,8 @@ export class LearningRepository {
       "e.attempt_id IS NOT NULL",
       "e.next_status != e.previous_status",
       "e.evidence_type NOT IN ('legacy_backfill', 'legacy_seed')",
-      "e.rule_version != 'legacy'"
+      "e.rule_version != 'legacy'",
+      "m.subject = 'math'"
     ];
     const evidenceParameters = [from, to];
     if (student) {
@@ -6708,7 +9695,8 @@ export class LearningRepository {
       }));
 
     const legacyClauses = [
-      "(e.evidence_type IN ('legacy_backfill', 'legacy_seed') OR e.rule_version = 'legacy')"
+      "(e.evidence_type IN ('legacy_backfill', 'legacy_seed') OR e.rule_version = 'legacy')",
+      "m.subject = 'math'"
     ];
     const legacyParameters = [];
     if (student) {
@@ -6901,6 +9889,7 @@ export class LearningRepository {
            LEFT JOIN review_schedule rs
              ON rs.mistake_id = m.id AND rs.active = 1
            WHERE COALESCE(rs.next_review_at, m.due_at, m.created_at) <= ?
+             AND m.subject = 'math'
              AND ${QUESTION_IS_MISTAKE_SQL}${clause}`
         )
         .get(...parameters).count || 0
@@ -6936,16 +9925,20 @@ export class LearningRepository {
     const currentTextbook = textbook || student.textbook;
     const activityRows = this.db
       .prepare(
-        `SELECT m.created_at AS created_at FROM mistakes m WHERE m.student_id = ?
+        `SELECT m.created_at AS created_at FROM mistakes m
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT a.created_at FROM attempts a
-           JOIN mistakes m ON m.id = a.mistake_id WHERE m.student_id = ?
+           JOIN mistakes m ON m.id = a.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT h.created_at FROM hint_events h
-           JOIN mistakes m ON m.id = h.mistake_id WHERE m.student_id = ?
+           JOIN mistakes m ON m.id = h.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'
          UNION ALL
          SELECT e.created_at FROM mastery_evidence e
-           JOIN mistakes m ON m.id = e.mistake_id WHERE m.student_id = ?`
+           JOIN mistakes m ON m.id = e.mistake_id
+           WHERE m.student_id = ? AND m.subject = 'math'`
       )
       .all(student.id, student.id, student.id, student.id);
     const dateKeys = [
@@ -7122,7 +10115,8 @@ export class LearningRepository {
   buildFeedbackCalendar({ month, studentId = null }) {
     const bounds = shanghaiMonthBounds(month);
     const student = this.getStudent(studentId);
-    const studentClause = student ? " AND m.student_id = ?" : "";
+    const studentClause =
+      " AND m.subject = 'math'" + (student ? " AND m.student_id = ?" : "");
     const parameters = student
       ? [bounds.from, bounds.to, student.id]
       : [bounds.from, bounds.to];
@@ -7223,7 +10217,8 @@ export class LearningRepository {
   buildFeedbackDay({ date, studentId = null }) {
     const bounds = shanghaiDayBounds(date);
     const student = this.getStudent(studentId);
-    const studentClause = student ? " AND m.student_id = ?" : "";
+    const studentClause =
+      " AND m.subject = 'math'" + (student ? " AND m.student_id = ?" : "");
     const parameters = student
       ? [bounds.from, bounds.to, student.id]
       : [bounds.from, bounds.to];

@@ -156,7 +156,10 @@ export function createLearningToolDefinitions(repository) {
         }
       },
       async handler(args, context) {
-        const items = repository.listDueReviews({ limit: args.limit });
+        const items = repository.listDueReviews({
+          limit: args.limit,
+          subject: "math"
+        });
         return { items, count: items.length };
       }
     },
@@ -322,8 +325,42 @@ export function createLearningToolDefinitions(repository) {
           studentAnswer: { type: "string", maxLength: 1000 },
           correctAnswer: { type: "string", minLength: 1, maxLength: 1000 },
           analysis: { type: "string", maxLength: 3000 },
+          solutionSteps: {
+            type: "array",
+            maxItems: 20,
+            items: { type: "string", minLength: 1, maxLength: 2000 }
+          },
           knowledgePoint: { type: "string", minLength: 1, maxLength: 100 },
           errorType: { type: "string", minLength: 1, maxLength: 100 },
+          subject: {
+            type: "string",
+            enum: ["math", "chinese", "english"]
+          },
+          questionType: {
+            type: "string",
+            enum: [
+              "general",
+              "calculation",
+              "word_problem",
+              "single_choice",
+              "multiple_choice",
+              "true_false",
+              "fill_blank",
+              "short_answer",
+              "proof",
+              "drawing",
+              "composite"
+            ]
+          },
+          calculationLayout: {
+            anyOf: [
+              {
+                type: "string",
+                enum: ["horizontal", "vertical", "stepwise"]
+              },
+              { type: "null" }
+            ]
+          },
           attachmentIds: {
             type: "array",
             maxItems: MAX_ATTACHMENTS_PER_MISTAKE,
@@ -345,6 +382,7 @@ export function createLearningToolDefinitions(repository) {
       },
       async handler(args) {
         const { mistakeId, ...changes } = args;
+        const current = findMistake(repository, mistakeId);
         if (!Object.keys(changes).length) {
           throw new ToolError(
             TOOL_ERROR_CODES.INVALID_ARGUMENTS,
@@ -352,6 +390,7 @@ export function createLearningToolDefinitions(repository) {
           );
         }
         if (
+          current.subject === "math" &&
           changes.knowledgePoint &&
           !repository.getKnowledgePoint(changes.knowledgePoint)
         ) {
@@ -362,6 +401,7 @@ export function createLearningToolDefinitions(repository) {
         }
         for (const part of changes.parts || []) {
           if (
+            current.subject === "math" &&
             part.knowledgePoint &&
             !repository.getKnowledgePoint(part.knowledgePoint)
           ) {

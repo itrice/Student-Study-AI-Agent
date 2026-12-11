@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { shanghaiDayBounds } from "../feedback-calendar.js";
 import {
   applyVocabReview,
+  addDays,
   buildDailyReviewQueue,
+  parseDateKey,
   resolveDictationPrompt,
   scheduleNewItem,
   toDateKey
@@ -34,6 +37,14 @@ const ITEM_SELECT = `
     ON o.id = i.source_occurrence_id AND i.subject = 'chinese'
 `;
 
+const LEARNED_ITEM_SQL = `(
+  i.last_reviewed_at IS NOT NULL
+  OR EXISTS (
+    SELECT 1 FROM vocab_review_events learned_event
+    WHERE learned_event.item_id = i.id
+  )
+)`;
+
 function mapItem(row) {
   const chinese = row.subject === "chinese";
   return {
@@ -61,11 +72,21 @@ function mapItem(row) {
 }
 
 function localDayBounds(dateKey) {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return {
-    start: new Date(year, month - 1, day, 0, 0, 0, 0).toISOString(),
-    end: new Date(year, month - 1, day + 1, 0, 0, 0, 0).toISOString()
-  };
+  const { from, to } = shanghaiDayBounds(dateKey);
+  return { start: from, end: to };
+}
+
+function dateKeyDistance(fromDateKey, toDateKey) {
+  const from = parseDateKey(fromDateKey);
+  const to = parseDateKey(toDateKey);
+  if (!from || !to) return 0;
+  const [fromYear, fromMonth, fromDay] = from.split("-").map(Number);
+  const [toYear, toMonth, toDay] = to.split("-").map(Number);
+  return Math.round(
+    (Date.UTC(toYear, toMonth - 1, toDay) -
+      Date.UTC(fromYear, fromMonth - 1, fromDay)) /
+      86400000
+  );
 }
 
 function occurrenceTable(subject) {
@@ -137,7 +158,8 @@ export function createVocabStore(db) {
   function textbookRows(subject) {
     return db
       .prepare(
-        `SELECT t.id, t.display_name AS name, t.grade, t.semester
+        `SELECT t.id, t.display_name AS name, t.grade, t.semester, t.source_key,
+                t.subject
          FROM textbooks t
          WHERE t.subject = ?
            AND (
@@ -147,9 +169,25 @@ export function createVocabStore(db) {
                WHERE o.textbook_id = t.id
              )
            )
-         ORDER BY t.grade, t.semester, t.id`
+         ORDER BY CASE WHEN t.source_key LIKE 'vocab-wordbook:%' THEN 1 ELSE 0 END,
+                  t.grade, t.semester, t.id`
       )
       .all(subject);
+  }
+
+  function mapTextbookSummary(textbook) {
+    const isWordbook = String(textbook.source_key || "").startsWith(
+      "vocab-wordbook:"
+    );
+    const hasNoGrade = isWordbook && textbook.grade === 0;
+    return {
+      id: Number(textbook.id),
+      name: textbook.name,
+      kind: isWordbook ? "wordbook" : "textbook",
+      subject: textbook.subject,
+      grade: hasNoGrade ? null : textbook.grade,
+      semester: hasNoGrade ? null : textbook.semester
+    };
   }
 
   function resolveTextbook(studentId, subject) {
@@ -171,12 +209,7 @@ export function createVocabStore(db) {
     return {
       currentTextbookId: resolved.textbookId,
       isDefault: resolved.isDefault,
-      textbooks: resolved.textbooks.map((textbook) => ({
-        id: textbook.id,
-        name: textbook.name,
-        grade: textbook.grade,
-        semester: textbook.semester
-      }))
+      textbooks: resolved.textbooks.map(mapTextbookSummary)
     };
   }
 
@@ -236,6 +269,138 @@ export function createVocabStore(db) {
     return items.filter((item) => ids.has(item.id));
   }
 
+  function explicitTextbookId(studentId, subject) {
+    return getSettings(studentId).textbooks[subject] ?? null;
+  }
+
+  function subjectBookWords(studentId, subject, textbookId) {
+    if (!textbookId) return [];
+    const itemsByTerm = new Map(
+      db
+        .prepare(
+          `${ITEM_SELECT}
+           WHERE i.student_id = ? AND i.subject = ?
+           ORDER BY i.id`
+        )
+        .all(studentId, subject)
+        .map(mapItem)
+        .map((item) => [item.termId, item])
+    );
+    const seen = new Set();
+    const words = [];
+    for (const row of occurrenceRows({ subject, textbookId })) {
+      if (seen.has(row.term_id)) continue;
+      seen.add(row.term_id);
+      words.push({
+        subject,
+        row,
+        item: itemsByTerm.get(row.term_id) || null,
+        location: {
+          occurrenceId: row.occurrence_id,
+          unitId: row.unit_id,
+          unitName: row.unit_name ?? null,
+          lessonId: row.lesson_id,
+          lessonName: row.lesson_name ?? null,
+          listType: row.list_type,
+          unitPosition: row.unit_position,
+          lessonPosition: row.lesson_position,
+          position: row.position
+        }
+      });
+    }
+    return words;
+  }
+
+  function learnedItemIds(studentId, subject = null) {
+    const subjectClause = subject ? "AND i.subject = ?" : "";
+    const params = subject ? [studentId, subject] : [studentId];
+    return new Set(
+      db
+        .prepare(
+          `SELECT i.id
+           FROM vocab_items i
+           WHERE i.student_id = ?
+             ${subjectClause}
+             AND ${LEARNED_ITEM_SQL}`
+        )
+        .all(...params)
+        .map((row) => row.id)
+    );
+  }
+
+  function mapBookWord({ subject, row, item, location }) {
+    const chinese = subject === "chinese";
+    const itemId = item?.id ?? null;
+    return {
+      itemId,
+      id: itemId,
+      studentId: item?.studentId ?? null,
+      subject,
+      termId: row.term_id,
+      term: item?.term || row.word,
+      kind: chinese ? item?.kind || row.kind || null : null,
+      pinyin: chinese
+        ? item?.occurrencePinyin ||
+          item?.pinyin ||
+          row.pinyin_in_book ||
+          row.pinyin_primary ||
+          null
+        : null,
+      phonetic: chinese
+        ? null
+        : item?.phonetic || row.occurrence_phonetic || row.phonetic || null,
+      pos: chinese
+        ? null
+        : item?.pos || row.occurrence_pos || row.pos || null,
+      meaning: chinese
+        ? item?.meaning || row.meaning || ""
+        : item?.meaning ||
+          row.occurrence_meaning_zh ||
+          row.meaning_zh ||
+          "",
+      intervalIndex: item?.intervalIndex ?? 0,
+      dueAt: item?.dueAt ?? null,
+      status: item?.status ?? "active",
+      consecutiveCorrect: item?.consecutiveCorrect ?? 0,
+      lapses: item?.lapses ?? 0,
+      sourceOccurrenceId: item?.sourceOccurrenceId ?? row.occurrence_id,
+      lastReviewedAt: item?.lastReviewedAt ?? null,
+      createdAt: item?.createdAt ?? null,
+      updatedAt: item?.updatedAt ?? null,
+      occurrencePinyin: chinese
+        ? row.pinyin_in_book || row.pinyin_primary || null
+        : null,
+      unitId: location.unitId,
+      unitName: location.unitName,
+      lessonId: location.lessonId,
+      lessonName: location.lessonName,
+      listType: location.listType
+    };
+  }
+
+  function matchesSubjectStatus(candidate, status) {
+    if (!status) return true;
+    const current = candidate.item?.status;
+    if (status === "active") {
+      return !candidate.item || current === "active" || current === "unknown";
+    }
+    return current === status;
+  }
+
+  function paginateRows(rows, page, pageSize) {
+    const total = rows.length;
+    const pageCount = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(Math.max(1, page), pageCount);
+    const offset = (safePage - 1) * pageSize;
+    return {
+      page: safePage,
+      pageSize,
+      total,
+      hasNext: offset + pageSize < total,
+      rows: rows.slice(offset, offset + pageSize)
+    };
+  }
+
   function assertTextbookSelectable(subject, textbookId) {
     if (textbookId === null) return;
     const exists = textbookRows(subject).some(
@@ -281,7 +446,52 @@ export function createVocabStore(db) {
     return getSettings(studentId);
   }
 
-  function listItems({ studentId, subject = null, status = null, scope = null }) {
+  function listItems({
+    studentId,
+    subject = null,
+    status = null,
+    scope = null,
+    includeUnstarted = false,
+    learned = false,
+    paginate = false,
+    page = 1,
+    pageSize = 20
+  }) {
+    if (learned && includeUnstarted) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_LEARNED_UNSTARTED_CONFLICT",
+        "learned=true 不能与 includeUnstarted=true 同时使用"
+      );
+    }
+    if (learned && subject !== "chinese" && subject !== "english") {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_LEARNED_SUBJECT_INVALID",
+        "已学条目查询只支持语文或英语"
+      );
+    }
+    if (includeUnstarted) {
+      if (subject !== "chinese" && subject !== "english") {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_UNSTARTED_SUBJECT_INVALID",
+          "包含未开始词的查询只支持语文或英语"
+        );
+      }
+      const textbookId = explicitTextbookId(studentId, subject);
+      const rows = subjectBookWords(studentId, subject, textbookId).filter(
+        (entry) => matchesSubjectStatus(entry, status)
+      );
+      const result = paginateRows(rows, page, pageSize);
+      return {
+        items: result.rows.map(mapBookWord),
+        total: result.total,
+        page: result.page,
+        pageSize: result.pageSize,
+        hasNext: result.hasNext
+      };
+    }
     const clauses = ["i.student_id = ?"];
     const params = [studentId];
     if (subject) {
@@ -292,6 +502,9 @@ export function createVocabStore(db) {
       clauses.push("i.status = ?");
       params.push(status);
     }
+    if (learned) {
+      clauses.push(LEARNED_ITEM_SQL);
+    }
     const items = db
       .prepare(
         `${ITEM_SELECT} WHERE ${clauses.join(" AND ")}
@@ -299,7 +512,17 @@ export function createVocabStore(db) {
       )
       .all(...params)
       .map(mapItem);
-    if (scope !== "textbook") return items;
+    if (scope !== "textbook") {
+      if (!paginate) return items;
+      const result = paginateRows(items, page, pageSize);
+      return {
+        items: result.rows,
+        total: result.total,
+        page: result.page,
+        pageSize: result.pageSize,
+        hasNext: result.hasNext
+      };
+    }
     if (!subject) {
       throw new VocabStoreError(
         400,
@@ -320,7 +543,7 @@ export function createVocabStore(db) {
       if (right[key] === null) return -1;
       return left[key] - right[key];
     };
-    return scoped
+    const ordered = scoped
       .map((item) => ({
         item,
         location: attribution?.get(item.id) || null
@@ -344,6 +567,197 @@ export function createVocabStore(db) {
         lessonName: location?.lessonName ?? null,
         listType: location?.listType ?? null
       }));
+    if (!paginate) return ordered;
+    const result = paginateRows(ordered, page, pageSize);
+    return {
+      items: result.rows,
+      total: result.total,
+      page: result.page,
+      pageSize: result.pageSize,
+      hasNext: result.hasNext
+    };
+  }
+
+  function trainingPlanData({
+    studentId,
+    subject = "english",
+    textbookId,
+    todayKey = toDateKey()
+  }) {
+    const textbook = textbookRows(subject).find(
+      (entry) => entry.id === textbookId
+    );
+    if (!textbook) {
+      throw new VocabStoreError(
+        404,
+        "VOCAB_TEXTBOOK_NOT_FOUND",
+        subject === "chinese"
+          ? "没有找到这本语文教材"
+          : "没有找到这本英语词书"
+      );
+    }
+
+    const words = subjectBookWords(studentId, subject, textbookId);
+    const allItems = words.map(({ item }) => item).filter(Boolean);
+    const learnedIds = learnedItemIds(studentId, subject);
+    const newItems = words.filter(
+      ({ item }) =>
+        !item || (item.status === "active" && !learnedIds.has(item.id))
+    );
+    const settings = getSettings(studentId);
+    const savedPlan = db
+      .prepare(
+        `SELECT started_on, duration_days
+         FROM vocab_training_plans
+         WHERE student_id = ? AND textbook_id = ?`
+      )
+      .get(studentId, textbookId);
+    const targetDate = savedPlan
+      ? addDays(savedPlan.started_on, savedPlan.duration_days - 1)
+      : null;
+    const daysRemaining = targetDate
+      ? Math.max(1, dateKeyDistance(todayKey, targetDate) + 1)
+      : null;
+    const attributedIds = new Set(allItems.map((item) => item.id));
+    const bounds = localDayBounds(todayKey);
+    const firstReviews = db
+      .prepare(
+        `SELECT i.id, MIN(e.reviewed_at) AS first_reviewed_at
+         FROM vocab_review_events e
+         JOIN vocab_items i ON i.id = e.item_id
+         WHERE i.student_id = ? AND i.subject = ?
+         GROUP BY i.id`
+      )
+      .all(studentId, subject);
+    const newWordsCompletedToday = firstReviews.filter(
+      (row) =>
+        attributedIds.has(row.id) &&
+        row.first_reviewed_at >= bounds.start &&
+        row.first_reviewed_at < bounds.end
+    ).length;
+    const dailyNewTarget = savedPlan
+      ? Math.ceil((newItems.length + newWordsCompletedToday) / daysRemaining)
+      : 0;
+    const todayNewCount = Math.max(
+      0,
+      dailyNewTarget - newWordsCompletedToday
+    );
+    const todayItems = newItems.slice(0, todayNewCount);
+    const dueItems = allItems
+      .filter(
+        (item) =>
+          attributedIds.has(item.id) &&
+          item.status === "active" &&
+          learnedIds.has(item.id) &&
+          item.dueAt &&
+          item.dueAt <= todayKey
+      )
+      .sort((left, right) =>
+        left.dueAt === right.dueAt
+          ? left.id - right.id
+          : left.dueAt < right.dueAt
+            ? -1
+            : 1
+      );
+    const reviewQueue = buildDailyReviewQueue({
+      items: dueItems,
+      todayKey,
+      dailyLimit: settings.dailyLimit
+    });
+
+    const mapTrainingItem = (candidate) => {
+      const mapped = mapBookWord(candidate);
+      return {
+        ...mapped,
+        word: mapped.term,
+        pinyin: mapped.pinyin || "",
+        phonetic: mapped.phonetic || "",
+        meaning: mapped.meaning || ""
+      };
+    };
+    const activeReviewCount = words.filter(
+      ({ item }) =>
+        item && learnedIds.has(item.id) && item.status !== "mastered"
+    ).length;
+    const masteredReviewCount = words.filter(
+      ({ item }) =>
+        item && learnedIds.has(item.id) && item.status === "mastered"
+    ).length;
+
+    return {
+      subject,
+      textbookId,
+      textbookName: textbook.name,
+      totalWords: words.length,
+      remainingNewWords: newItems.length,
+      durationDays: savedPlan?.duration_days ?? null,
+      startedOn: savedPlan?.started_on ?? null,
+      targetDate,
+      daysRemaining,
+      recommendedDays: Math.max(
+        1,
+        Math.ceil(newItems.length / settings.dailyLimit)
+      ),
+      dailyLimit: settings.dailyLimit,
+      todayNewCount: todayItems.length,
+      todayNewWords: todayItems.map(mapTrainingItem),
+      dueReviewCount: reviewQueue.dueCount,
+      todayReviewCount: reviewQueue.items.length,
+      deferredReviewCount: reviewQueue.deferredCount,
+      activeReviewCount,
+      masteredReviewCount,
+      todayItems
+    };
+  }
+
+  function getTrainingPlan({
+    studentId,
+    subject = "english",
+    textbookId,
+    todayKey = toDateKey()
+  }) {
+    const { todayItems, ...plan } = trainingPlanData({
+      studentId,
+      subject,
+      textbookId,
+      todayKey
+    });
+    return plan;
+  }
+
+  function saveTrainingPlan({
+    studentId,
+    subject = "english",
+    textbookId,
+    durationDays,
+    todayKey = toDateKey()
+  }) {
+    if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 3650) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_TRAINING_DURATION_INVALID",
+        "背诵天数必须是 1～3650 的整数"
+      );
+    }
+    if (!textbookRows(subject).some((entry) => entry.id === textbookId)) {
+      throw new VocabStoreError(
+        404,
+        "VOCAB_TEXTBOOK_NOT_FOUND",
+        subject === "chinese"
+          ? "没有找到这本语文教材"
+          : "没有找到这本英语词书"
+      );
+    }
+    const timestamp = nowIso();
+    db.prepare(
+      `INSERT INTO vocab_training_plans
+         (student_id, textbook_id, started_on, duration_days, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(student_id, textbook_id) DO UPDATE SET
+         duration_days = excluded.duration_days,
+         updated_at = excluded.updated_at`
+    ).run(studentId, textbookId, todayKey, durationDays, timestamp, timestamp);
+    return getTrainingPlan({ studentId, subject, textbookId, todayKey });
   }
 
   function getItem(studentId, itemId) {
@@ -682,10 +1096,12 @@ export function createVocabStore(db) {
     return { id: unitId, name: title };
   }
 
-  function createEnglishWordbook({ name, grade, semester }) {
+  function createEnglishWordbook({ name, grade = null, semester = null }) {
     const suffix = randomUUID();
     const textbookKey = `vocab-wordbook:english:${suffix}`;
     const timestamp = nowIso();
+    const storedGrade = grade ?? 0;
+    const storedSemester = semester ?? "full";
     db.exec("BEGIN IMMEDIATE");
     try {
       const textbookId = Number(
@@ -698,8 +1114,8 @@ export function createVocabStore(db) {
         ).run(
           textbookKey,
           `${textbookKey}:edition`,
-          grade,
-          semester,
+          storedGrade,
+          storedSemester,
           name,
           `vocab-wordbook:english:${suffix}`,
           timestamp,
@@ -719,9 +1135,10 @@ export function createVocabStore(db) {
       return {
         id: textbookId,
         name,
+        kind: "wordbook",
         subject: "english",
-        grade,
-        semester,
+        grade: grade ?? null,
+        semester: semester ?? null,
         unitId,
         unitName: "全书"
       };
@@ -729,6 +1146,152 @@ export function createVocabStore(db) {
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  function requireEditableEnglishWordbook(textbookId) {
+    const row = db
+      .prepare(
+        `SELECT id, subject, display_name AS name, grade, semester, source_key
+         FROM textbooks WHERE id = ?`
+      )
+      .get(textbookId);
+    if (!row || row.subject !== "english") {
+      throw new VocabStoreError(
+        404,
+        "VOCAB_TEXTBOOK_NOT_FOUND",
+        "没有找到这本英语词书"
+      );
+    }
+    if (!String(row.source_key || "").startsWith("vocab-wordbook:")) {
+      throw new VocabStoreError(
+        409,
+        "VOCAB_WORDBOOK_PROTECTED",
+        "内置英语教材不能修改或删除"
+      );
+    }
+    return row;
+  }
+
+  function updateEnglishWordbook({
+    textbookId,
+    name,
+    grade,
+    semester
+  }) {
+    requireEditableEnglishWordbook(textbookId);
+    const updates = [];
+    const params = [];
+    if (name !== undefined) {
+      const normalizedName = typeof name === "string" ? name.trim() : "";
+      if (!normalizedName || normalizedName.length > 80) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_WORDBOOK_NAME_INVALID",
+          "词书名称必须是 1～80 个字符"
+        );
+      }
+      updates.push("display_name = ?");
+      params.push(normalizedName);
+    }
+    if (grade !== undefined) {
+      const storedGrade = grade === null ? 0 : grade;
+      if (
+        typeof storedGrade !== "number" ||
+        !Number.isInteger(storedGrade) ||
+        (storedGrade !== 0 && (storedGrade < 1 || storedGrade > 12))
+      ) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_WORDBOOK_GRADE_INVALID",
+          "年级必须是 1～12 的整数或 null"
+        );
+      }
+      updates.push("grade = ?");
+      params.push(storedGrade);
+    }
+    if (semester !== undefined) {
+      const storedSemester = semester === null ? "full" : semester;
+      if (
+        typeof storedSemester !== "string" ||
+        !["full", "upper", "lower"].includes(storedSemester)
+      ) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_WORDBOOK_SEMESTER_INVALID",
+          "学期只能是 full、upper、lower 或 null"
+        );
+      }
+      updates.push("semester = ?");
+      params.push(storedSemester);
+    }
+    if (!updates.length) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_WORDBOOK_UPDATE_EMPTY",
+        "请提供要修改的词书字段"
+      );
+    }
+    db.prepare(
+      `UPDATE textbooks
+       SET ${updates.join(", ")}, updated_at = ?
+       WHERE id = ?`
+    ).run(...params, nowIso(), textbookId);
+    const updated = db
+      .prepare(
+        `SELECT id, subject, display_name AS name, grade, semester, source_key
+         FROM textbooks WHERE id = ?`
+      )
+      .get(textbookId);
+    return mapTextbookSummary(updated);
+  }
+
+  function deleteEnglishWordbook(textbookId) {
+    requireEditableEnglishWordbook(textbookId);
+    const linkedItems = db
+      .prepare(
+        `SELECT i.id, i.term_id, i.source_occurrence_id
+         FROM vocab_items i
+         JOIN en_occurrences o ON o.id = i.source_occurrence_id
+         WHERE i.subject = 'english' AND o.textbook_id = ?`
+      )
+      .all(textbookId);
+    const replacementForTerm = db.prepare(
+      `SELECT id FROM en_occurrences
+       WHERE term_id = ? AND textbook_id != ?
+       ORDER BY textbook_id, unit_id, position, id
+       LIMIT 1`
+    );
+    const moveItem = db.prepare(
+      `UPDATE vocab_items
+       SET source_occurrence_id = ?, updated_at = ?
+       WHERE id = ?`
+    );
+    const removeItem = db.prepare("DELETE FROM vocab_items WHERE id = ?");
+    const clearSelectedBook = db.prepare(
+      `UPDATE vocab_settings
+       SET english_textbook_id = NULL, updated_at = ?
+       WHERE english_textbook_id = ?`
+    );
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const timestamp = nowIso();
+      for (const item of linkedItems) {
+        const replacement = replacementForTerm.get(item.term_id, textbookId);
+        if (replacement) {
+          moveItem.run(replacement.id, timestamp, item.id);
+        } else {
+          removeItem.run(item.id);
+        }
+      }
+      clearSelectedBook.run(timestamp, textbookId);
+      db.prepare("DELETE FROM textbooks WHERE id = ?").run(textbookId);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    return { deleted: true, textbookId };
   }
 
   function createItem({
@@ -773,10 +1336,15 @@ export function createVocabStore(db) {
     let nextConsecutive = row.consecutive_correct;
     if (nextStatus === "mastered") {
       nextDue = null;
-    } else if (row.status === "mastered") {
+    } else if (nextStatus === "unknown") {
+      nextDue = row.due_at;
+    } else if (row.status !== "active") {
       nextInterval = 0;
       nextConsecutive = 0;
-      nextDue = dueAt === undefined ? scheduleNewItem({ now }).dueAt : dueAt;
+      nextDue =
+        dueAt === undefined
+          ? row.due_at || scheduleNewItem({ now }).dueAt
+          : dueAt;
     } else {
       nextDue = dueAt === undefined ? row.due_at : dueAt;
       if (!nextDue) nextDue = scheduleNewItem({ now }).dueAt;
@@ -806,14 +1374,46 @@ export function createVocabStore(db) {
         `${ITEM_SELECT}
          WHERE i.student_id = ? AND i.status = 'active'
            AND i.due_at IS NOT NULL AND i.due_at <= ?
+           AND ${LEARNED_ITEM_SQL}
            ${subjectClause}
          ORDER BY i.due_at, i.id`
       )
       .all(...params)
       .map(mapItem);
-    if (subject) return filterByTextbook(studentId, subject, items);
+    const trainingPlanBySubject = new Map();
+    const hasTrainingPlan = (itemSubject) => {
+      if (!trainingPlanBySubject.has(itemSubject)) {
+        const textbookId = resolveTextbook(studentId, itemSubject).textbookId;
+        const plan = textbookId
+          ? db
+              .prepare(
+                `SELECT 1 FROM vocab_training_plans
+                 WHERE student_id = ? AND textbook_id = ?`
+              )
+              .get(studentId, textbookId)
+          : null;
+        trainingPlanBySubject.set(itemSubject, Boolean(plan));
+      }
+      return trainingPlanBySubject.get(itemSubject);
+    };
+    if (subject) {
+      const eligible = items.filter(
+        (item) =>
+          subject !== "english" ||
+          !hasTrainingPlan(subject) ||
+          Boolean(item.lastReviewedAt)
+      );
+      return filterByTextbook(studentId, subject, eligible);
+    }
     const attributedBySubject = new Map();
     return items.filter((item) => {
+      if (
+        item.subject === "english" &&
+        hasTrainingPlan("english") &&
+        !item.lastReviewedAt
+      ) {
+        return false;
+      }
       if (!attributedBySubject.has(item.subject)) {
         attributedBySubject.set(
           item.subject,
@@ -1510,23 +2110,102 @@ export function createVocabStore(db) {
         ? "pinyin_to_hanzi"
         : mode || englishMode || settings.englishMode;
     const items = [];
+    if (scope === "new") {
+      if (subject !== "chinese" && subject !== "english") {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_TRAINING_SUBJECT_INVALID",
+          "今日新词队列只支持语文或英语"
+        );
+      }
+      const textbookId = explicitTextbookId(studentId, subject);
+      if (!textbookId) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_TEXTBOOK_REQUIRED",
+          subject === "chinese"
+            ? "家长尚未选择语文教材"
+            : "家长尚未选择英语词书"
+        );
+      }
+      const plan = trainingPlanData({
+        studentId,
+        subject,
+        textbookId,
+        todayKey
+      });
+      if (!plan.durationDays) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_TRAINING_PLAN_REQUIRED",
+          "请先设置这本教材的完成天数"
+        );
+      }
+      for (const candidate of plan.todayItems) {
+        const { row, location } = candidate;
+        const item =
+          candidate.item ||
+          createItem({
+            studentId,
+            subject,
+            termId: row.term_id,
+            sourceOccurrenceId: row.occurrence_id
+          }).item;
+        const prompt = resolveDictationPrompt({
+          subject,
+          mode: resolvedMode,
+          term:
+            subject === "chinese"
+              ? {
+                  pinyinPrimary: row.pinyin_primary,
+                  word: row.word
+                }
+              : {
+                  term: row.word,
+                  meaningZh: row.occurrence_meaning_zh || row.meaning_zh
+                },
+          occurrence:
+            subject === "chinese"
+              ? { pinyinInBook: row.pinyin_in_book }
+              : undefined
+        });
+        items.push({
+          itemId: item.id,
+          termId: item.termId,
+          occurrenceId: location.occurrenceId,
+          unitId: location.unitId,
+          lessonId: location.lessonId,
+          listType: location.listType,
+          intervalIndex: item.intervalIndex,
+          dueAt: item.dueAt,
+          prompt: prompt.prompt,
+          answer: row.word,
+          detail:
+            subject === "chinese"
+              ? row.pinyin_in_book || row.pinyin_primary || ""
+              : row.occurrence_phonetic || row.phonetic || "",
+          meaning:
+            subject === "chinese"
+              ? row.meaning || ""
+              : row.occurrence_meaning_zh || row.meaning_zh || ""
+        });
+      }
+      return { subject, mode: resolvedMode, items };
+    }
     if (scope === "review") {
       const reviewStatus = status || "active";
-      const resolved = resolveTextbook(studentId, subject);
-      const attribution = resolved.textbookId
-        ? attributionFor(studentId, subject, resolved.textbookId)
-        : null;
       const reviewItems = listItems({
         studentId,
         subject,
         status: reviewStatus,
-        scope: "textbook"
+        scope: "textbook",
+        learned: true
       });
       for (const item of reviewItems) {
         items.push({
           itemId: item.id,
           termId: item.termId,
-          occurrenceId: attribution?.get(item.id)?.occurrenceId ?? null,
+          occurrenceId: item.sourceOccurrenceId ?? null,
           unitId: item.unitId,
           lessonId: item.lessonId,
           listType: item.listType,
@@ -1619,6 +2298,8 @@ export function createVocabStore(db) {
   return {
     getSettings,
     updateSettings,
+    getTrainingPlan,
+    saveTrainingPlan,
     listTextbooks,
     listItems,
     getItem,
@@ -1628,6 +2309,8 @@ export function createVocabStore(db) {
     requireTextbook,
     ensureTextbookUnit,
     createEnglishWordbook,
+    updateEnglishWordbook,
+    deleteEnglishWordbook,
     requireUnit,
     requireLesson,
     requireTerm,

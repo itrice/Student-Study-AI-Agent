@@ -70,11 +70,97 @@ test("字词库按科目加载教材、文案与本地存储键", () => {
     "function renderVocabLibraryPasteUnits"
   );
   assert.match(library, /chinese:\s*\{[\s\S]*?title: "按教材查看字词"/);
-  assert.match(library, /english:\s*\{[\s\S]*?title: "按教材查看单词"/);
+  assert.match(library, /english:\s*\{[\s\S]*?title: "选择词书"/);
   assert.match(library, /`\$\{VOCAB_LIBRARY_BOOK_KEY\}:\$\{subject\}`/);
   assert.match(library, /localStorage\.getItem\(VOCAB_LIBRARY_BOOK_KEY\)/);
   assert.match(library, /book\.subject === lib\.subject/);
-  assert.equal(library.includes("optgroup"), false);
+  assert.match(library, /document\.createElement\("optgroup"\)/);
+  assert.match(library, /label: "教材"/);
+  assert.match(library, /label: "独立词书"/);
+  assert.match(library, /kind === "wordbook"/);
+});
+
+test("独立词书不展示教材单元且表格导入不指定单元", () => {
+  const units = appSection(
+    "function renderVocabLibraryPasteUnits",
+    "function renderVocabLibraryPagination"
+  );
+  assert.match(units, /vocabLibraryIsWordbook\(\)/);
+  assert.match(units, /field\.hidden = isWordbook/);
+  assert.match(units, /classList\.toggle\("is-wordbook", isWordbook\)/);
+
+  const bindings = appSection("function bindEvents");
+  assert.match(bindings, /!vocabLibraryIsWordbook\(\) && lib\.pasteUnitId/);
+  const wordbookForm = appSection('const wordbookForm = $("#vocab-wordbook-form")');
+  assert.ok(
+    wordbookForm.includes('grade: $("#vocab-wordbook-grade").value'),
+    "词书创建提交可选年级"
+  );
+  assert.ok(
+    wordbookForm.includes('semester: $("#vocab-wordbook-semester").value || null'),
+    "词书创建提交可选学期"
+  );
+  assert.match(
+    wordbookForm,
+    /wordbookDialog\.showModal\(\)/
+  );
+  assert.match(
+    wordbookForm,
+    /#vocab-wordbook-cancel"\)\.addEventListener/
+  );
+
+  const toolbar = html.slice(
+    html.indexOf('class="vocab-library-toolbar"'),
+    html.indexOf('id="vocab-library-search"')
+  );
+  assert.match(toolbar, /id="vocab-wordbook-create"/);
+  assert.doesNotMatch(toolbar, /id="vocab-wordbook-name"/);
+  assert.doesNotMatch(toolbar, /id="vocab-wordbook-grade"/);
+  assert.doesNotMatch(toolbar, /id="vocab-wordbook-semester"/);
+
+  const dialog = html.slice(
+    html.indexOf('id="vocab-wordbook-dialog"'),
+    html.indexOf('id="toast-region"')
+  );
+  assert.match(dialog, /id="vocab-wordbook-name"/);
+  assert.match(dialog, /id="vocab-wordbook-grade"/);
+  assert.match(dialog, /id="vocab-wordbook-semester"/);
+
+  const editDialog = html.slice(
+    html.indexOf('id="vocab-edit-dialog"'),
+    html.indexOf('id="vocab-wordbook-dialog"')
+  );
+  assert.match(
+    editDialog,
+    /<textarea[\s\S]*class="vocab-edit-meaning"[\s\S]*id="vocab-edit-meaning"[\s\S]*rows="4"/
+  );
+  assert.doesNotMatch(editDialog, /<input id="vocab-edit-meaning"/);
+});
+
+test("英语词书使用三态选择并按计划天数实时估算每日新词", () => {
+  assert.match(app, /\["unknown", "未知（待确认）"\]/);
+  assert.match(app, /data-vocab-status/);
+  assert.match(app, /renderVocabTrainingPlanEstimate/);
+  assert.match(app, /每日约 \$\{Math\.ceil\(/);
+  assert.match(
+    app,
+    /#vocab-training-days"\)\.addEventListener\("input"/
+  );
+  assert.doesNotMatch(app, /"归档"/);
+
+  const trainingDialog = html.slice(
+    html.indexOf('id="vocab-training-plan-dialog"'),
+    html.indexOf('id="vocab-edit-dialog"')
+  );
+  assert.match(trainingDialog, /计划天数/);
+  assert.match(trainingDialog, /class="vocab-training-days-row"/);
+  assert.match(
+    trainingDialog,
+    /<output[\s\S]*id="vocab-training-plan-recommendation"[\s\S]*for="vocab-training-days"/
+  );
+  assert.doesNotMatch(trainingDialog, /vocab-training-plan-note/);
+  assert.match(html, /id="vocab-paste-label">导入内容/);
+  assert.match(html, /<h2 id="vocab-review-settings-title">听写设置<\/h2>/);
 });
 
 test("进入子页只请求并展示当前科目的教材", () => {
@@ -106,4 +192,33 @@ test("两个入口卡片分别展示各自当前教材", () => {
   assert.match(cards, /\["english", "settings-vocab-english-status"\]/);
   assert.match(cards, /state\.vocab\.textbookOptions\?\.\[subject\]/);
   assert.match(cards, /options\.isDefault \? "（自动）"/);
+});
+
+test("旧版语文字词页可保存显式教材的训练完成天数", () => {
+  const planPanel = html.slice(
+    html.indexOf('id="settings-vocab-chinese-training"'),
+    html.indexOf('aria-labelledby="vocab-library-title"')
+  );
+  assert.match(
+    planPanel,
+    /id="vocab-chinese-training-days"[\s\S]*?min="1"[\s\S]*?max="3650"/
+  );
+  assert.match(planPanel, /保存语文训练计划/);
+
+  const render = appSection(
+    "function renderVocabChineseTraining",
+    "async function loadSettings"
+  );
+  assert.match(render, /textbooks\?\.chinese/);
+  assert.match(render, /尚未显式选择语文教材/);
+  assert.match(render, /plan\?\.recommendedDays/);
+
+  const submit = appSection(
+    '$("#vocab-chinese-plan-form")',
+    'document.addEventListener("click"'
+  );
+  assert.match(submit, /subject: "chinese"/);
+  assert.match(submit, /method: "PUT"/);
+  assert.match(submit, /textbookId/);
+  assert.match(submit, /durationDays/);
 });

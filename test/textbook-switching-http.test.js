@@ -8,14 +8,7 @@ import {
   startServer,
   stopServer
 } from "./helpers/http-fixture.js";
-
-function localDateKey(date = new Date()) {
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0")
-  ].join("-");
-}
+import { shanghaiDateKey } from "../src/feedback-calendar.js";
 
 function buildMappingChoices(preview) {
   const choices = {};
@@ -137,6 +130,7 @@ test(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          subject: "math",
           question: "圆的半径是 2，面积是多少？",
           studentAnswer: "4",
           correctAnswer: "12.56",
@@ -247,7 +241,7 @@ test(
       assert.equal(attemptResponse.status, 200);
 
       const daily = await jsonBody(
-        await fetch(`${baseUrl}/api/feedback/daily?date=${localDateKey()}`)
+        await fetch(`${baseUrl}/api/feedback/daily?date=${shanghaiDateKey()}`)
       );
       assert.equal(daily.textbookScope.note, "当前教材");
       assert.equal(daily.textbookScope.label, "北师大版（2024）六年级上册（2026秋）");
@@ -259,7 +253,7 @@ test(
       assert.equal(dailyPoint.unitMatched, true);
       assert.ok(dailyPoint.unit.includes("附加板块"));
       const weekly = await jsonBody(
-        await fetch(`${baseUrl}/api/feedback/weekly?end=${localDateKey()}`)
+        await fetch(`${baseUrl}/api/feedback/weekly?end=${shanghaiDateKey()}`)
       );
       const weeklyPoint = weekly.knowledgePoints.find(
         (point) => point.knowledgePoint === "数学好玩"

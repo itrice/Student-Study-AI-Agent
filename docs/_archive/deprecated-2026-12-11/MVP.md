@@ -5,7 +5,7 @@
 > 取代者：[IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) §3、§11
 > 还原命令：`git mv docs/_archive/deprecated-2026-12-11/MVP.md docs/MVP.md`
 
-<!-- NOTE type=待更新 ref=README.md:3 target=docs/MVP.md:1 owner=product :: 根 README 已声明“小学 3～6 年级与初中全学科”，本文仍为六年级数学单学科口径；保留原文待产品更新。 -->
+> 范围说明：产品目标范围为小学 3～6 年级全学科（暂不含初中）；本文描述的是已实现的六年级数学单学科 MVP，其余年级与学科待后续里程碑扩容。
 
 ## 用户
 

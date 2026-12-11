@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
 import path from "node:path";
@@ -44,12 +45,21 @@ import {
   QuestionScanError
 } from "./question-bank/scanner.js";
 import {
-  analyzeQuestionScan,
   confirmQuestionScanBoxes,
-  createQuestionScan,
+  enqueueQuestionAnalysis,
+  enqueueQuestionScan,
   importQuestionScan
 } from "./question-bank/scan-service.js";
+import { QuestionScanWorker } from "./question-bank/scan-worker.js";
+import { normalizeQuestionTag } from "./question-bank/tags.js";
+import {
+  assertQuestionScanSupported,
+  parseCalculationLayout,
+  parseQuestionSubject,
+  parseQuestionType
+} from "./question-bank/subject-policy.js";
 import { createVocabStore } from "./vocab/store.js";
+import { VocabAudioCatalog } from "./vocab/audio.js";
 import { parseVocabTable } from "./vocab/table-import.js";
 import {
   parseDateKey as parseVocabDateKey,
@@ -72,6 +82,9 @@ const repository = createRepository(databasePath, {
   attachmentDirectory: attachmentsDirectory
 });
 const vocabStore = createVocabStore(repository.db);
+const vocabAudioCatalog = new VocabAudioCatalog({
+  rootDir: path.join(publicDir, "vocab-audio")
+});
 const learningTools = createLearningTools(repository);
 const llmGateway = createGatewayFromEnvironment(process.env);
 const attachmentStore = new AttachmentStore({
@@ -86,6 +99,11 @@ const internalOcrTextExtractor =
   createInternalOcrTextExtractorFromEnvironment(process.env);
 const questionScanner = createQuestionScannerFromEnvironment(process.env, {
   gateway: llmGateway
+});
+const questionScanWorker = new QuestionScanWorker({
+  repository,
+  attachmentStore,
+  scanner: questionScanner
 });
 const diagnosisAgent = createDiagnosisAgent({
   repository,
@@ -106,7 +124,8 @@ const MIME_TYPES = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
-  ".mp3": "audio/mpeg"
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg; codecs=opus"
 };
 const EDIT_SESSION_TTL_MS = 2 * 60 * 1000;
 const REVIEW_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -183,12 +202,12 @@ function sendRedirect(response, location) {
   response.end(`Redirecting to ${location}\n`);
 }
 
-async function readJson(request) {
+async function readJson(request, maxBytes = 1_000_000) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 1_000_000) {
+    if (size > maxBytes) {
       throw new HttpError(413, "请求内容过大");
     }
     chunks.push(chunk);
@@ -308,6 +327,19 @@ function parseId(value) {
   return id;
 }
 
+function parseQuestionTagLimit(value) {
+  if (value === null) return 20;
+  const text = String(value);
+  if (!/^\d+$/.test(text)) {
+    throw new HttpError(400, "limit 必须是 1～50 的整数");
+  }
+  const limit = Number(text);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+    throw new HttpError(400, "limit 必须是 1～50 的整数");
+  }
+  return limit;
+}
+
 function parseEinkId(value) {
   const text = String(value ?? "").trim();
   if (!/^\d+$/.test(text)) {
@@ -384,7 +416,7 @@ function parseEinkVocabView(value) {
 }
 
 const VOCAB_SUBJECTS = new Set(["chinese", "english"]);
-const VOCAB_ITEM_STATUSES = new Set(["active", "mastered"]);
+const VOCAB_ITEM_STATUSES = new Set(["active", "mastered", "unknown"]);
 const VOCAB_ENGLISH_MODES = new Set(["zh_to_en", "en_to_zh"]);
 const VOCAB_LIST_TYPES = {
   chinese: new Set(["会认", "会写", "词语"]),
@@ -408,7 +440,7 @@ function parseVocabSubject(value) {
 function parseVocabStatus(value) {
   const status = String(value ?? "").trim();
   if (!VOCAB_ITEM_STATUSES.has(status)) {
-    throw new HttpError(400, "status 只能是 active 或 mastered");
+    throw new HttpError(400, "status 只能是 active、mastered 或 unknown");
   }
   return status;
 }
@@ -462,6 +494,14 @@ function parseVocabDailyLimit(value) {
   return limit;
 }
 
+function parseVocabTrainingDuration(value) {
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    throw new HttpError(400, "背诵天数必须是 1～3650 的整数");
+  }
+  return days;
+}
+
 function parseVocabPageNumber(value) {
   const page = value === null || value === undefined || value === ""
     ? 1
@@ -498,12 +538,22 @@ function parseVocabGrade(value) {
   return grade;
 }
 
+function parseVocabOptionalGrade(value) {
+  if (value === undefined || value === null || value === "") return null;
+  return parseVocabGrade(value);
+}
+
 function parseVocabSemester(value) {
   const semester = String(value ?? "").trim();
   if (!["full", "upper", "lower"].includes(semester)) {
     throw new HttpError(400, "学期只能是 full、upper 或 lower");
   }
   return semester;
+}
+
+function parseVocabOptionalSemester(value) {
+  if (value === undefined || value === null || value === "") return null;
+  return parseVocabSemester(value);
 }
 
 function parseVocabPastedText(subject, text) {
@@ -639,17 +689,6 @@ const COMPARISON_RULES = new Set([
   "ratio",
   "text"
 ]);
-const QUESTION_TYPES = new Set([
-  "general",
-  "single_choice",
-  "multiple_choice",
-  "true_false",
-  "fill_blank",
-  "short_answer",
-  "proof",
-  "drawing",
-  "composite"
-]);
 const SCAN_ANSWER_TYPES = new Set([
   "auto",
   "text",
@@ -707,6 +746,15 @@ function parseMistakeParts(
       acceptedAnswers
     };
   });
+}
+
+function parseSolutionSteps(value) {
+  if (!Array.isArray(value) || value.length > 20) {
+    throw new HttpError(400, "解题步骤必须为数组，且最多 20 条");
+  }
+  return value
+    .map((step) => optionalText(step, 2000))
+    .filter(Boolean);
 }
 
 function parseAttemptAnswers(value) {
@@ -802,11 +850,26 @@ async function handleMistakeUpdate(request, response, mistakeId) {
   if (Object.hasOwn(body, "analysis")) {
     input.analysis = optionalText(body.analysis);
   }
+  if (Object.hasOwn(body, "solutionSteps")) {
+    input.solutionSteps = parseSolutionSteps(body.solutionSteps);
+  }
   if (Object.hasOwn(body, "knowledgePoint")) {
     input.knowledgePoint = requireText(body.knowledgePoint, "知识点", 100);
   }
   if (Object.hasOwn(body, "errorType")) {
     input.errorType = requireText(body.errorType, "错因", 100);
+  }
+  if (Object.hasOwn(body, "subject")) {
+    input.subject = parseQuestionSubject(body.subject);
+  }
+  if (Object.hasOwn(body, "questionType")) {
+    input.questionType = String(body.questionType || "general");
+  }
+  if (Object.hasOwn(body, "calculationLayout")) {
+    input.calculationLayout =
+      body.calculationLayout === null
+        ? null
+        : String(body.calculationLayout);
   }
   if (Object.hasOwn(body, "attachmentIds")) {
     input.attachmentIds = parseAttachmentIds(body.attachmentIds);
@@ -915,7 +978,12 @@ async function handleApi(request, response, url) {
     request.method === "GET" &&
     (url.pathname === "/api/docs" || url.pathname === "/api/docs/")
   ) {
-    return serveStatic(response, "/api-docs.html", API_DOCS_HEADERS);
+    return serveStatic(
+      request,
+      response,
+      "/api-docs.html",
+      API_DOCS_HEADERS
+    );
   }
 
   if (request.method === "GET" && url.pathname === "/api/health") {
@@ -962,9 +1030,40 @@ async function handleApi(request, response, url) {
     });
   }
 
+  if (request.method === "GET" && url.pathname === "/api/question-tags") {
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
+    const rawQuery = url.searchParams.get("query");
+    const query =
+      rawQuery === null ? null : normalizeQuestionTag(rawQuery).name;
+    return sendJson(
+      response,
+      200,
+      repository.listQuestionTagSuggestions({
+        query,
+        limit: parseQuestionTagLimit(url.searchParams.get("limit")),
+        subject
+      })
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/questions") {
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
+    const rawTag = url.searchParams.get("tag");
+    const groupedParam = url.searchParams.get("grouped");
+    if (
+      groupedParam !== null &&
+      groupedParam !== "true" &&
+      groupedParam !== "false"
+    ) {
+      throw new HttpError(400, "grouped 必须为 true 或 false");
+    }
     const questions = repository.listQuestions({
-      category: optionalText(url.searchParams.get("category"), 40) || null
+      category: optionalText(url.searchParams.get("category"), 40) || null,
+      tag: rawTag === null ? null : normalizeQuestionTag(rawTag).name,
+      subject,
+      questionType: optionalText(url.searchParams.get("questionType"), 50),
+      grouped:
+        groupedParam === null ? null : groupedParam === "true"
     });
     return sendJson(response, 200, {
       total: questions.length,
@@ -972,23 +1071,142 @@ async function handleApi(request, response, url) {
     });
   }
 
+  if (request.method === "POST" && url.pathname === "/api/question-groups") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      repository.createQuestionGroup({
+        subject: body.subject,
+        title: optionalText(body.title, 200),
+        groupType: optionalText(body.groupType, 40) || "general",
+        sourceAttachmentId:
+          body.sourceAttachmentId === undefined ||
+          body.sourceAttachmentId === null
+            ? null
+            : parseId(body.sourceAttachmentId)
+      })
+    );
+  }
+
+  const questionGroupItemMatch = url.pathname.match(
+    /^\/api\/question-groups\/(\d+)\/items\/(\d+)$/
+  );
+  if (questionGroupItemMatch && request.method === "DELETE") {
+    const removed = repository.removeQuestionGroupItem(
+      parseId(questionGroupItemMatch[1]),
+      parseId(questionGroupItemMatch[2])
+    );
+    if (!removed) throw new HttpError(404, "题组中没有这道题");
+    return sendJson(response, 200, { removed: true });
+  }
+
+  const questionGroupItemsMatch = url.pathname.match(
+    /^\/api\/question-groups\/(\d+)\/items$/
+  );
+  if (questionGroupItemsMatch && request.method === "POST") {
+    const body = await readJson(request);
+    if (!Array.isArray(body.questionIds) || !body.questionIds.length) {
+      throw new HttpError(400, "questionIds 不能为空");
+    }
+    if (body.questionIds.length > 200) {
+      throw new HttpError(400, "单次最多添加 200 道题");
+    }
+    return sendJson(
+      response,
+      200,
+      repository.addQuestionGroupItems(
+        parseId(questionGroupItemsMatch[1]),
+        body.questionIds.map(parseId)
+      )
+    );
+  }
+
+  const questionGroupMatch = url.pathname.match(
+    /^\/api\/question-groups\/(\d+)$/
+  );
+  if (questionGroupMatch && request.method === "GET") {
+    const group = repository.getQuestionGroup(parseId(questionGroupMatch[1]));
+    if (!group) throw new HttpError(404, "没有找到这个题组");
+    return sendJson(response, 200, group);
+  }
+  if (questionGroupMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    if (
+      !Object.hasOwn(body, "title") &&
+      !Object.hasOwn(body, "groupType")
+    ) {
+      throw new HttpError(400, "至少提供一个要修改的字段");
+    }
+    const group = repository.updateQuestionGroup(
+      parseId(questionGroupMatch[1]),
+      {
+        title:
+          body.title === undefined ? undefined : optionalText(body.title, 200),
+        groupType:
+          body.groupType === undefined
+            ? undefined
+            : optionalText(body.groupType, 40)
+      }
+    );
+    if (!group) throw new HttpError(404, "没有找到这个题组");
+    return sendJson(response, 200, group);
+  }
+  if (questionGroupMatch && request.method === "DELETE") {
+    const deleted = repository.deleteQuestionGroup(
+      parseId(questionGroupMatch[1])
+    );
+    if (!deleted) throw new HttpError(404, "没有找到这个题组");
+    return sendJson(response, 200, { deleted: true });
+  }
+
   if (request.method === "POST" && url.pathname === "/api/questions/scans") {
     const body = await readJson(request);
+    const subject = assertQuestionScanSupported(body.subject);
+    const attachmentIds = parseAttachmentIds(body.attachmentIds);
+    if (attachmentIds.length !== 1) {
+      throw new HttpError(
+        400,
+        "首期只支持单页单图，多图请分别扫描",
+        { code: "SCAN_SINGLE_IMAGE_ONLY" }
+      );
+    }
     const scanMode = String(body.scanMode || "single");
     if (!["single", "multi"].includes(scanMode)) {
       throw new HttpError(400, "扫描模式无效");
     }
-    return sendJson(
-      response,
-      201,
-      await createQuestionScan({
-        repository,
-        attachmentStore,
-        scanner: questionScanner,
-        attachmentIds: parseAttachmentIds(body.attachmentIds),
-        scanMode
-      })
+    const idempotencyKey = optionalText(
+      firstHeaderValue(request.headers["idempotency-key"]),
+      200
     );
+    if (!idempotencyKey) {
+      throw new HttpError(400, "创建扫描任务必须提供 Idempotency-Key", {
+        code: "IDEMPOTENCY_KEY_REQUIRED"
+      });
+    }
+    const requestFingerprint = createHash("sha256")
+      .update(
+        JSON.stringify({
+          subject,
+          scanMode,
+          attachmentIds: [...attachmentIds].sort((left, right) => left - right)
+        })
+      )
+      .digest("hex");
+    const queued = await enqueueQuestionScan({
+      repository,
+      subject,
+      attachmentIds,
+      scanMode,
+      idempotencyKey,
+      requestFingerprint
+    });
+    questionScanWorker.enqueue(queued.scan.id);
+    return sendJson(response, 202, {
+      scanId: queued.scan.id,
+      status: queued.scan.status,
+      statusUrl: `/api/questions/scans/${queued.scan.id}`
+    });
   }
 
   const scanImageMatch = url.pathname.match(
@@ -1061,11 +1279,32 @@ async function handleApi(request, response, url) {
   );
   if (scanImportMatch && request.method === "POST") {
     const body = await readJson(request);
+    const idempotencyKey = firstHeaderValue(
+      request.headers["idempotency-key"]
+    );
+    if (!idempotencyKey) {
+      throw new HttpError(400, "导入必须提供 Idempotency-Key", {
+        code: "IDEMPOTENCY_KEY_REQUIRED"
+      });
+    }
     if (!Array.isArray(body.candidateIds) || !body.candidateIds.length) {
       throw new HttpError(400, "请先选择要导入的题目");
     }
     if (body.candidateIds.length > 20) {
       throw new HttpError(400, "单次最多导入 20 道题");
+    }
+    if (
+      !body.expectedVersions ||
+      typeof body.expectedVersions !== "object" ||
+      Array.isArray(body.expectedVersions)
+    ) {
+      throw new HttpError(400, "导入必须提供 expectedVersions");
+    }
+    for (const candidateId of body.candidateIds) {
+      const version = Number(body.expectedVersions[String(parseId(candidateId))]);
+      if (!Number.isInteger(version) || version <= 0) {
+        throw new HttpError(400, "每个候选都必须提供有效的 expectedVersion");
+      }
     }
     return sendJson(
       response,
@@ -1075,7 +1314,20 @@ async function handleApi(request, response, url) {
         attachmentStore,
         scanId: parseId(scanImportMatch[1]),
         candidateIds: body.candidateIds.map(parseId),
-        confirmIncomplete: body.confirmIncomplete === true
+        expectedVersions: body.expectedVersions,
+        tags: body.tags === undefined ? [] : body.tags,
+        idempotencyKey,
+        questionGroupId:
+          body.questionGroupId === undefined ||
+          body.questionGroupId === null
+            ? null
+            : parseId(body.questionGroupId),
+        createGroup:
+          typeof body.createGroup === "boolean"
+            ? body.createGroup
+            : undefined,
+        groupTitle: optionalText(body.groupTitle, 200),
+        groupType: optionalText(body.groupType, 40)
       })
     );
   }
@@ -1091,15 +1343,120 @@ async function handleApi(request, response, url) {
     if (body.candidateIds.length > 20) {
       throw new HttpError(400, "单次最多分析 20 道题");
     }
+    const queued = await enqueueQuestionAnalysis({
+      repository,
+      scanId: parseId(scanAnalyzeMatch[1]),
+      candidateIds: body.candidateIds.map(parseId)
+    });
+    if (queued.queued) {
+      questionScanWorker.enqueue(queued.scan.id);
+    }
+    return sendJson(response, 202, {
+      scanId: queued.scan.id,
+      status: queued.scan.status,
+      statusUrl: `/api/questions/scans/${queued.scan.id}`
+    });
+  }
+
+  const scanManualCandidateMatch = url.pathname.match(
+    /^\/api\/questions\/scans\/(\d+)\/candidates$/
+  );
+  if (scanManualCandidateMatch && request.method === "POST") {
+    const body = await readJson(request);
+    const text = optionalText(body.text, 5000);
+    if (!text) throw new HttpError(400, "手工补录必须填写题干");
+    return sendJson(
+      response,
+      201,
+      repository.addManualQuestionScanCandidate(
+        parseId(scanManualCandidateMatch[1]),
+        {
+        text,
+        questionType: optionalText(body.questionType, 50) || "general",
+        calculationLayout:
+          body.calculationLayout === undefined ||
+          body.calculationLayout === null
+            ? null
+            : String(body.calculationLayout),
+        questionNo:
+          body.questionNo === undefined ? null : parseId(body.questionNo),
+        parts: body.parts,
+        suggestedAnswer: optionalText(body.suggestedAnswer, 2000),
+        studentAnswer: optionalText(body.studentAnswer, 2000),
+        region: body.region
+        }
+      )
+    );
+  }
+
+  const scanCandidateActionMatch = url.pathname.match(
+    /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)\/(confirm|exclude|restore|split|merge)$/
+  );
+  if (scanCandidateActionMatch && request.method === "POST") {
+    const scanId = parseId(scanCandidateActionMatch[1]);
+    const candidateId = parseId(scanCandidateActionMatch[2]);
+    const action = scanCandidateActionMatch[3];
+    const body = await readJson(request);
+    const expectedVersion = Number(body.expectedVersion);
+    if (!Number.isInteger(expectedVersion) || expectedVersion <= 0) {
+      throw new HttpError(400, "expectedVersion 必须是正整数");
+    }
+    const reviewedBy =
+      optionalText(request.headers["x-actor-id"], 100) || "student";
+    if (action === "confirm") {
+      return sendJson(
+        response,
+        200,
+        repository.confirmQuestionScanCandidate(scanId, candidateId, {
+          expectedVersion,
+          reviewedBy
+        })
+      );
+    }
+    if (action === "exclude") {
+      return sendJson(
+        response,
+        200,
+        repository.excludeQuestionScanCandidate(scanId, candidateId, {
+          expectedVersion,
+          reviewedBy
+        })
+      );
+    }
+    if (action === "restore") {
+      return sendJson(
+        response,
+        200,
+        repository.restoreQuestionScanCandidate(scanId, candidateId, {
+          expectedVersion,
+          reviewedBy
+        })
+      );
+    }
+    if (action === "split") {
+      if (!Array.isArray(body.regions)) {
+        throw new HttpError(400, "regions 必须是数组");
+      }
+      return sendJson(
+        response,
+        200,
+        repository.splitQuestionScanCandidate(scanId, candidateId, {
+          expectedVersion,
+          regions: body.regions,
+          reviewedBy
+        })
+      );
+    }
+    if (!Array.isArray(body.candidateIds)) {
+      throw new HttpError(400, "candidateIds 必须是数组");
+    }
     return sendJson(
       response,
       200,
-      await analyzeQuestionScan({
-        repository,
-        attachmentStore,
-        scanner: questionScanner,
-        scanId: parseId(scanAnalyzeMatch[1]),
-        candidateIds: body.candidateIds.map(parseId)
+      repository.mergeQuestionScanCandidates(scanId, candidateId, {
+        expectedVersion,
+        candidateIds: body.candidateIds.map(parseId),
+        reviewedBy
       })
     );
   }
@@ -1108,20 +1465,59 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)$/
   );
   if (scanCandidateMatch && request.method === "PATCH") {
+    const scan = repository.getQuestionScan(parseId(scanCandidateMatch[1]));
+    if (!scan) throw new HttpError(404, "没有找到这次扫描任务");
     const body = await readJson(request);
+    if (Object.hasOwn(body, "reviewStatus")) {
+      throw new HttpError(
+        400,
+        "审核状态只能通过确认、排除或恢复接口修改",
+        { code: "REVIEW_STATUS_IMMUTABLE" }
+      );
+    }
+    if (Object.hasOwn(body, "excluded")) {
+      throw new HttpError(
+        400,
+        "请使用独立的排除或恢复接口",
+        { code: "REVIEW_STATUS_IMMUTABLE" }
+      );
+    }
+    if (
+      Object.hasOwn(body, "pendingReasons") ||
+      Object.hasOwn(body, "answerPending")
+    ) {
+      throw new HttpError(
+        400,
+        "待确认项由服务端校验生成，不能直接修改",
+        { code: "CANDIDATE_FAILURES_IMMUTABLE" }
+      );
+    }
+    const expectedVersion = Number(body.expectedVersion);
+    if (!Number.isInteger(expectedVersion) || expectedVersion <= 0) {
+      throw new HttpError(400, "expectedVersion 必须是正整数");
+    }
     const input = {};
+    input.expectedVersion = expectedVersion;
     if (Object.hasOwn(body, "text")) {
       input.text = optionalText(body.text, 5000);
     }
     if (Object.hasOwn(body, "questionType")) {
-      const questionType = String(body.questionType || "general");
-      if (!QUESTION_TYPES.has(questionType)) {
-        throw new HttpError(400, "题型无效");
-      }
-      input.questionType = questionType;
+      input.questionType = parseQuestionType(scan.subject, body.questionType);
+    }
+    if (Object.hasOwn(body, "calculationLayout")) {
+      input.calculationLayout =
+        body.calculationLayout === null
+          ? null
+          : String(body.calculationLayout);
     }
     if (Object.hasOwn(body, "studentAnswer")) {
       input.studentAnswer = optionalText(body.studentAnswer, 2000);
+    }
+    if (Object.hasOwn(body, "solutionThought")) {
+      input.solutionThought = optionalText(body.solutionThought, 4000);
+    }
+    if (Object.hasOwn(body, "solutionSteps")) {
+      input.solutionSteps = parseSolutionSteps(body.solutionSteps);
     }
     if (Object.hasOwn(body, "suggestedAnswer")) {
       input.suggestedAnswer = optionalText(body.suggestedAnswer, 2000);
@@ -1173,28 +1569,36 @@ async function handleApi(request, response, url) {
           answerSource:
             part.answerSource === "user_confirmed"
               ? "user_confirmed"
-              : "system_suggested"
+              : "system_suggested",
+          origin: ["printed", "handwritten", "model", "user"].includes(
+            part.origin
+          )
+            ? part.origin
+            : "user",
+          suggestedAnswerOrigin:
+            part.answerSource === "user_confirmed" ? "user" : "model",
+          answerReviewStatus:
+            part.answerSource === "user_confirmed"
+              ? "confirmed"
+              : "pending"
         };
       });
     }
-    if (Object.hasOwn(body, "answerPending")) {
-      input.answerPending = body.answerPending === true;
-    }
-    if (Object.hasOwn(body, "pendingReasons")) {
-      if (!Array.isArray(body.pendingReasons)) {
-        throw new HttpError(400, "待确认项格式无效");
+    if (Object.hasOwn(body, "options")) {
+      if (!Array.isArray(body.options) || body.options.length > 20) {
+        throw new HttpError(400, "选项格式无效");
       }
-      input.pendingReasons = body.pendingReasons
-        .slice(0, 20)
-        .map((reason) => optionalText(reason, 100))
-        .filter(Boolean);
+      input.options = body.options.map((option, index) => ({
+        position: index + 1,
+        label: optionalText(option?.label, 20),
+        text: optionalText(option?.text, 2000)
+      }));
     }
     if (Object.hasOwn(body, "region")) {
       input.region = body.region;
     }
-    if (Object.hasOwn(body, "excluded")) {
-      input.excluded = body.excluded === true;
-    }
+    input.reviewedBy =
+      optionalText(request.headers["x-actor-id"], 100) || "student";
     return sendJson(
       response,
       200,
@@ -1203,6 +1607,17 @@ async function handleApi(request, response, url) {
         parseId(scanCandidateMatch[2]),
         input
       )
+    );
+  }
+
+  const scanCancelMatch = url.pathname.match(
+    /^\/api\/questions\/scans\/(\d+)\/cancel$/
+  );
+  if (scanCancelMatch && request.method === "POST") {
+    return sendJson(
+      response,
+      200,
+      questionScanWorker.cancel(parseId(scanCancelMatch[1]))
     );
   }
 
@@ -1218,6 +1633,21 @@ async function handleApi(request, response, url) {
     const question = repository.getQuestion(parseId(questionMatch[1]));
     if (!question) throw new HttpError(404, "没有找到这道题目");
     return sendJson(response, 200, question);
+  }
+
+  const questionTagsMatch = url.pathname.match(
+    /^\/api\/questions\/(\d+)\/tags$/
+  );
+  if (questionTagsMatch && request.method === "PUT") {
+    const body = await readJson(request);
+    if (!Array.isArray(body.tags)) {
+      throw new HttpError(400, "tags 必须是数组");
+    }
+    return sendJson(
+      response,
+      200,
+      repository.replaceQuestionTags(parseId(questionTagsMatch[1]), body.tags)
+    );
   }
 
   if (request.method === "GET" && url.pathname === "/api/curriculum") {
@@ -1345,6 +1775,8 @@ async function handleApi(request, response, url) {
     /^\/api\/attachments\/(\d+)\/ocr-boxes$/
   );
   if (attachmentOcrBoxesMatch && request.method === "POST") {
+    const body = await readJson(request);
+    const subject = assertQuestionScanSupported(body.subject);
     const attachment = repository.getAttachment(
       parseId(attachmentOcrBoxesMatch[1]),
       { includeStorageKey: true }
@@ -1367,6 +1799,7 @@ async function handleApi(request, response, url) {
       ocrResults: [result]
     });
     return sendJson(response, 200, {
+      subject,
       provider: result.provider,
       engine: result.engine,
       model: result.model,
@@ -1402,6 +1835,7 @@ async function handleApi(request, response, url) {
   );
   if (attachmentOcrBoxesConfirmMatch && request.method === "POST") {
     const body = await readJson(request);
+    const subject = assertQuestionScanSupported(body.subject);
     return sendJson(
       response,
       200,
@@ -1409,6 +1843,7 @@ async function handleApi(request, response, url) {
         repository,
         attachmentStore,
         scanner: questionScanner,
+        subject,
         attachmentId: parseId(attachmentOcrBoxesConfirmMatch[1]),
         scanMode: body.scanMode,
         selections: body.selections,
@@ -1766,6 +2201,35 @@ async function handleApi(request, response, url) {
 
   if (
     request.method === "GET" &&
+    url.pathname === "/api/eink/audio"
+  ) {
+    const subject = parseVocabSubject(url.searchParams.get("subject"));
+    const itemId = parseVocabItemId(url.searchParams.get("id"), "词条编号");
+    let item;
+    try {
+      item = vocabStore.getItem(currentVocabStudentId(), itemId);
+    } catch {
+      throw new HttpError(404, "没有找到这个听写词条", {
+        code: "AUDIO_ITEM_NOT_FOUND"
+      });
+    }
+    if (item.subject !== subject) {
+      throw new HttpError(404, "词条学科与 subject 不匹配", {
+        code: "AUDIO_ITEM_SUBJECT_MISMATCH"
+      });
+    }
+    const asset = await vocabAudioCatalog.resolve(subject, item.term, "ogg");
+    if (!asset) {
+      throw new HttpError(404, "该词条没有可用的 OGG 音频", {
+        code: "AUDIO_NOT_FOUND"
+      });
+    }
+    await serveAudioAsset(request, response, asset);
+    return;
+  }
+
+  if (
+    request.method === "GET" &&
     (url.pathname === "/api/eink/vocab/page" ||
       url.pathname === "/api/eink/vocab/preview")
   ) {
@@ -2002,17 +2466,25 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/mistakes") {
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
     return sendJson(
       response,
       200,
       repository.listMistakes({
-        status: url.searchParams.get("status") || "all"
+        status: url.searchParams.get("status") || "all",
+        subject
       })
     );
   }
 
   if (request.method === "POST" && url.pathname === "/api/mistakes") {
     const body = await readJson(request);
+    const subject = parseQuestionSubject(body.subject);
+    const questionType = parseQuestionType(subject, body.questionType);
+    const calculationLayout = parseCalculationLayout(
+      questionType,
+      body.calculationLayout
+    );
     const parts = parseMistakeParts(body.parts);
     const attachmentIds = parseAttachmentIds(body.attachmentIds);
     const question = optionalText(body.question, 3000);
@@ -2026,10 +2498,17 @@ async function handleApi(request, response, url) {
       throw new HttpError(400, "请填写正确答案或小问答案");
     }
     const input = {
+      subject,
+      questionType,
+      calculationLayout,
       question,
       studentAnswer: optionalText(body.studentAnswer),
       correctAnswer,
       analysis: optionalText(body.analysis),
+      solutionSteps:
+        body.solutionSteps === undefined
+          ? []
+          : parseSolutionSteps(body.solutionSteps),
       knowledgePoint: optionalText(body.knowledgePoint, 100),
       errorType: optionalText(body.errorType, 100),
       attachmentIds,
@@ -2083,7 +2562,8 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/review/next") {
-    const next = repository.getNextReview();
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
+    const next = repository.getNextReview({ subject });
     if (!next) return sendJson(response, 200, null);
     const review = repository.getMistake(next.id, {
       includeSolution: false
@@ -2095,11 +2575,12 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/review/queue") {
+    const subject = parseQuestionSubject(url.searchParams.get("subject"));
     const limit = Math.max(
       1,
       Math.min(20, Number(url.searchParams.get("limit") || 5))
     );
-    const items = repository.listDueReviews({ limit });
+    const items = repository.listDueReviews({ limit, subject });
     return sendJson(response, 200, { items, count: items.length });
   }
 
@@ -2108,6 +2589,31 @@ async function handleApi(request, response, url) {
     const subjectParam = url.searchParams.get("subject");
     const statusParam = url.searchParams.get("status");
     const scopeParam = url.searchParams.get("scope");
+    const includeUnstartedParam = url.searchParams.get("includeUnstarted");
+    const learnedParam = url.searchParams.get("learned");
+    if (
+      includeUnstartedParam !== null &&
+      includeUnstartedParam !== "true" &&
+      includeUnstartedParam !== "false"
+    ) {
+      throw new HttpError(400, "includeUnstarted 必须是布尔值");
+    }
+    const includeUnstarted = includeUnstartedParam === "true";
+    if (
+      learnedParam !== null &&
+      learnedParam !== "true" &&
+      learnedParam !== "false"
+    ) {
+      throw new HttpError(400, "learned 必须是布尔值");
+    }
+    const learned = learnedParam === "true";
+    const paginate =
+      includeUnstarted ||
+      learned ||
+      url.searchParams.has("page") ||
+      url.searchParams.has("pageSize");
+    const page = parseVocabPageNumber(url.searchParams.get("page"));
+    const pageSize = parseVocabPageSize(url.searchParams.get("pageSize"));
     if (scopeParam && scopeParam !== "textbook") {
       throw new HttpError(400, "scope 只支持 textbook");
     }
@@ -2121,8 +2627,19 @@ async function handleApi(request, response, url) {
         statusParam && statusParam !== "all"
           ? parseVocabStatus(statusParam)
           : null,
-      scope: scopeParam
+      scope: scopeParam,
+      includeUnstarted,
+      learned,
+      paginate,
+      page,
+      pageSize
     });
+    if (!Array.isArray(items)) {
+      return sendJson(response, 200, {
+        ...items,
+        count: items.items.length
+      });
+    }
     return sendJson(response, 200, { items, count: items.length });
   }
 
@@ -2336,23 +2853,78 @@ async function handleApi(request, response, url) {
     }
     const wordbook = vocabStore.createEnglishWordbook({
       name: requireText(body.name, "词书名称", 80),
-      grade: parseVocabGrade(body.grade),
-      semester: parseVocabSemester(body.semester)
+      grade: parseVocabOptionalGrade(body.grade),
+      semester: parseVocabOptionalSemester(body.semester)
     });
     return sendJson(response, 201, wordbook);
+  }
+
+  const vocabTextbookMatch = url.pathname.match(
+    /^\/api\/vocab\/textbooks\/(\d+)$/
+  );
+  if (vocabTextbookMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new HttpError(400, "请求内容格式无效");
+    }
+    const patch = {
+      textbookId: parseVocabItemId(vocabTextbookMatch[1], "词书编号")
+    };
+    if (Object.hasOwn(body, "name")) {
+      if (typeof body.name !== "string") {
+        throw new HttpError(400, "词书名称必须是字符串");
+      }
+      patch.name = requireText(body.name, "词书名称", 80);
+    }
+    if (Object.hasOwn(body, "grade")) {
+      if (body.grade !== null && !Number.isInteger(body.grade)) {
+        throw new HttpError(400, "年级必须是 1～12 的整数或 null");
+      }
+      patch.grade = parseVocabOptionalGrade(body.grade);
+    }
+    if (Object.hasOwn(body, "semester")) {
+      if (body.semester !== null && typeof body.semester !== "string") {
+        throw new HttpError(400, "学期只能是 full、upper、lower 或 null");
+      }
+      patch.semester = parseVocabOptionalSemester(body.semester);
+    }
+    if (
+      !Object.hasOwn(patch, "name") &&
+      !Object.hasOwn(patch, "grade") &&
+      !Object.hasOwn(patch, "semester")
+    ) {
+      throw new HttpError(400, "请提供要修改的词书字段");
+    }
+    return sendJson(response, 200, vocabStore.updateEnglishWordbook(patch));
+  }
+
+  if (vocabTextbookMatch && request.method === "DELETE") {
+    const confirmation = firstHeaderValue(
+      request.headers["x-confirm-delete"]
+    );
+    if (confirmation !== "DELETE_VOCAB_WORDBOOK") {
+      throw new HttpError(400, "删除词书需要明确的二次确认");
+    }
+    return sendJson(
+      response,
+      200,
+      vocabStore.deleteEnglishWordbook(
+        parseVocabItemId(vocabTextbookMatch[1], "词书编号")
+      )
+    );
   }
 
   const vocabTextbookImportMatch = url.pathname.match(
     /^\/api\/vocab\/textbooks\/(\d+)\/import$/
   );
   if (vocabTextbookImportMatch && request.method === "POST") {
-    const body = await readJson(request);
+    const body = await readJson(request, 10_000_000);
     const textbookId = parseVocabItemId(
       vocabTextbookImportMatch[1],
       "词书编号"
     );
     const book = vocabStore.requireTextbook("english", textbookId);
-    const text = requireText(body.text, "导入表格", 100000);
+    const text = requireText(body.text, "导入表格", 8_000_000);
     let rows;
     try {
       rows = parseVocabTable(text);
@@ -2362,8 +2934,8 @@ async function handleApi(request, response, url) {
     if (!rows.length) {
       throw new HttpError(400, "表格没有可导入的数据行");
     }
-    if (rows.length > 2000) {
-      throw new HttpError(400, "单次最多导入 2000 行");
+    if (rows.length > 10000) {
+      throw new HttpError(400, "单次最多导入 10000 行");
     }
     let unit;
     if (body.unitId !== undefined && body.unitId !== null && body.unitId !== "") {
@@ -2686,17 +3258,62 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, vocabStore.updateSettings(studentId, patch));
   }
 
+  if (
+    request.method === "GET" &&
+    url.pathname === "/api/vocab/training-plan"
+  ) {
+    const subjectParam = url.searchParams.get("subject");
+    const subject = subjectParam ? parseVocabSubject(subjectParam) : "english";
+    const textbookId = parseVocabItemId(
+      url.searchParams.get("textbookId"),
+      "词书编号"
+    );
+    return sendJson(
+      response,
+      200,
+      vocabStore.getTrainingPlan({
+        studentId: currentVocabStudentId(),
+        subject,
+        textbookId
+      })
+    );
+  }
+
+  if (
+    request.method === "PUT" &&
+    url.pathname === "/api/vocab/training-plan"
+  ) {
+    const body = await readJson(request);
+    const subject =
+      body.subject === undefined || body.subject === null
+        ? "english"
+        : parseVocabSubject(body.subject);
+    return sendJson(
+      response,
+      200,
+      vocabStore.saveTrainingPlan({
+        studentId: currentVocabStudentId(),
+        subject,
+        textbookId: parseVocabItemId(body.textbookId, "词书编号"),
+        durationDays: parseVocabTrainingDuration(body.durationDays)
+      })
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/vocab/dictation") {
     const studentId = currentVocabStudentId();
     const subject = parseVocabSubject(url.searchParams.get("subject"));
     const unitId = parseVocabOptionalId(url.searchParams.get("unitId"));
     const lessonId = parseVocabOptionalId(url.searchParams.get("lessonId"));
     const scopeParam = url.searchParams.get("scope");
-    if (scopeParam && scopeParam !== "review") {
-      throw new HttpError(400, "scope 只支持 review");
+    if (scopeParam && !["review", "new"].includes(scopeParam)) {
+      throw new HttpError(400, "scope 只支持 review 或 new");
     }
     const statusParam = url.searchParams.get("status");
     const status = statusParam ? parseVocabStatus(statusParam) : null;
+    if (scopeParam === "new" && statusParam) {
+      throw new HttpError(400, "scope=new 不支持 status");
+    }
     const modeParam = url.searchParams.get("mode");
     const mode = modeParam ? parseVocabEnglishMode(modeParam) : null;
     if (lessonId) {
@@ -2860,6 +3477,13 @@ async function handleApi(request, response, url) {
 
   const hintMatch = url.pathname.match(/^\/api\/review\/(\d+)\/hints$/);
   if (hintMatch && request.method === "POST") {
+    const mistake = repository.getMistake(parseId(hintMatch[1]));
+    if (!mistake) throw new HttpError(404, "没有找到这道错题");
+    if (mistake.subject !== "math") {
+      throw new HttpError(400, "当前学科暂不支持数学提示", {
+        code: "QUESTION_SUBJECT_MATH_ONLY"
+      });
+    }
     const body = await readJson(request);
     const level = Number(body.level);
     if (!Number.isInteger(level) || level < 1 || level > 4) {
@@ -2886,6 +3510,13 @@ async function handleApi(request, response, url) {
     /^\/api\/review\/(\d+)\/follow-up$/
   );
   if (followUpMatch && request.method === "POST") {
+    const mistake = repository.getMistake(parseId(followUpMatch[1]));
+    if (!mistake) throw new HttpError(404, "没有找到这道错题");
+    if (mistake.subject !== "math") {
+      throw new HttpError(400, "当前学科暂不支持数学追问", {
+        code: "QUESTION_SUBJECT_MATH_ONLY"
+      });
+    }
     const body = await readJson(request);
     const question = requireText(body.question, "追问", 2000);
     const idempotencyKey = request.headers["idempotency-key"];
@@ -2909,7 +3540,76 @@ async function handleApi(request, response, url) {
   throw new HttpError(404, "接口不存在", { code: "ROUTE_NOT_FOUND" });
 }
 
-async function serveStatic(response, pathname, extraHeaders = {}) {
+function parseByteRange(value, size) {
+  const header = String(value || "").trim();
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
+  if (!match || (!match[1] && !match[2])) return { invalid: true };
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isInteger(suffix) || suffix <= 0) return { invalid: true };
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Number(match[2]) : size - 1;
+  }
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    start >= size ||
+    end < start
+  ) {
+    return { invalid: true };
+  }
+  return { start, end: Math.min(end, size - 1) };
+}
+
+async function serveAudioAsset(request, response, asset) {
+  const range = parseByteRange(request.headers.range, asset.size);
+  const commonHeaders = {
+    "Content-Type": asset.contentType,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff"
+  };
+  if (range?.invalid) {
+    response.writeHead(416, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Range": `bytes */${asset.size}`,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
+    });
+    response.end(
+      JSON.stringify({
+        error: "音频 Range 超出文件范围",
+        code: "AUDIO_RANGE_NOT_SATISFIABLE"
+      })
+    );
+    return;
+  }
+  const start = range?.start ?? 0;
+  const end = range?.end ?? asset.size - 1;
+  const length = end - start + 1;
+  response.writeHead(range ? 206 : 200, {
+    ...commonHeaders,
+    "Content-Length": length,
+    ...(range
+      ? { "Content-Range": `bytes ${start}-${end}/${asset.size}` }
+      : {})
+  });
+  await new Promise((resolve, reject) => {
+    const stream = createReadStream(asset.path, { start, end });
+    stream.once("error", reject);
+    response.once("finish", resolve);
+    stream.pipe(response);
+  });
+}
+
+async function serveStatic(request, response, pathname, extraHeaders = {}) {
   const requested = pathname === "/" ? "/index.html" : pathname;
   const resolved = path.resolve(publicDir, `.${requested}`);
   if (!resolved.startsWith(`${publicDir}${path.sep}`)) {
@@ -2917,6 +3617,15 @@ async function serveStatic(response, pathname, extraHeaders = {}) {
   }
 
   try {
+    const extension = path.extname(resolved).toLowerCase();
+    if (extension === ".mp3" || extension === ".ogg") {
+      const stats = await fs.stat(resolved);
+      return serveAudioAsset(request, response, {
+        path: resolved,
+        size: stats.size,
+        contentType: MIME_TYPES[extension]
+      });
+    }
     let content = await fs.readFile(resolved);
     if (requested === "/index.html") {
       const build = await getBuildInfo();
@@ -2932,8 +3641,7 @@ async function serveStatic(response, pathname, extraHeaders = {}) {
     }
     response.writeHead(200, {
       "Content-Type":
-        MIME_TYPES[path.extname(resolved).toLowerCase()] ||
-        "application/octet-stream",
+        MIME_TYPES[extension] || "application/octet-stream",
       "Cache-Control": "no-cache",
       ...extraHeaders
     });
@@ -2955,7 +3663,11 @@ const server = http.createServer(async (request, response) => {
     ) {
       await handleApi(request, response, url);
     } else if (request.method === "GET") {
-      await serveStatic(response, decodeURIComponent(url.pathname));
+      await serveStatic(
+        request,
+        response,
+        decodeURIComponent(url.pathname)
+      );
     } else {
       throw new HttpError(405, "不支持该请求");
     }
@@ -2998,10 +3710,13 @@ server.listen(port, host, () => {
       ? `OCR 扫描：${questionScanner.model}`
       : "OCR 扫描：未配置"
   );
+  questionScanWorker.start();
 });
 
 function shutdown() {
-  server.close(() => {
+  const scanWorkerStopped = questionScanWorker.stop();
+  server.close(async () => {
+    await scanWorkerStopped;
     repository.close();
     process.exit(0);
   });

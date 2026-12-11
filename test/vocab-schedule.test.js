@@ -12,8 +12,9 @@ import {
 } from "../src/vocab/schedule.js";
 
 function localDate(dateKey, hour = 9) {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return new Date(year, month - 1, day, hour, 0, 0);
+  return new Date(
+    `${dateKey}T${String(hour).padStart(2, "0")}:00:00+08:00`
+  );
 }
 
 test("新词默认次日到期且从零间隔开始", () => {
@@ -194,6 +195,14 @@ test("日期工具处理跨年与非法日期", () => {
   assert.equal(addDays("2026-12-31", 1), "2027-01-01");
   assert.equal(addDays("2026-03-01", -1), "2026-02-28");
   assert.equal(toDateKey(localDate("2026-11-28", 23)), "2026-11-28");
+  assert.equal(
+    toDateKey(new Date("2026-11-28T15:59:59.999Z")),
+    "2026-11-28"
+  );
+  assert.equal(
+    toDateKey(new Date("2026-11-28T16:00:00.000Z")),
+    "2026-11-29"
+  );
   assert.equal(parseDateKey("2026-11-28"), "2026-11-28");
   assert.equal(parseDateKey("2026-02-30"), null);
   assert.equal(parseDateKey("20261128"), null);

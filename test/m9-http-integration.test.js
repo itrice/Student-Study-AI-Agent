@@ -162,6 +162,7 @@ test(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          subject: "math",
           question: "",
           correctAnswer: "42",
           knowledgePoint: "百分数",
@@ -381,6 +382,7 @@ test(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          subject: "math",
           question: "",
           correctAnswer: "42",
           knowledgePoint: "百分数",

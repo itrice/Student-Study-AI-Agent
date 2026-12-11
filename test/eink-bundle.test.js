@@ -39,7 +39,7 @@ async function apiJson(server, pathname, { method = "GET", body } = {}) {
 async function createMistake(server, input) {
   const created = await apiJson(server, "/api/mistakes", {
     method: "POST",
-    body: input
+    body: { subject: "math", ...input }
   });
   assert.equal(created.status, 201);
   return created.data;
@@ -51,6 +51,25 @@ async function createVocabItems(server, body) {
     body
   });
   assert.equal(created.status, 201);
+  if (body.dueAt) {
+    const reviewed = await apiJson(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: {
+        reviews: created.data.items.map((item) => ({
+          itemId: item.id,
+          result: "incorrect"
+        }))
+      }
+    });
+    assert.equal(reviewed.status, 200);
+    for (const item of created.data.items) {
+      const moved = await apiJson(server, `/api/vocab/items/${item.id}`, {
+        method: "PATCH",
+        body: { dueAt: body.dueAt }
+      });
+      assert.equal(moved.status, 200);
+    }
+  }
   return created.data;
 }
 

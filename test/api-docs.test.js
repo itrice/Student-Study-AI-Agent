@@ -31,6 +31,7 @@ const DOCUMENTED_PATHS = [
   "/api/eink/bundle",
   "/api/eink/page",
   "/api/eink/preview",
+  "/api/eink/audio",
   "/api/eink/vocab/page",
   "/api/eink/vocab/preview",
   "/api/operations/metrics",
@@ -51,12 +52,14 @@ const DOCUMENTED_PATHS = [
   "/api/vocab/items/{id}",
   "/api/vocab/catalog",
   "/api/vocab/textbooks",
+  "/api/vocab/textbooks/{id}",
   "/api/vocab/textbooks/{id}/import",
   "/api/vocab/occurrences",
   "/api/vocab/occurrences/{id}",
   "/api/vocab/review/today",
   "/api/vocab/reviews",
   "/api/vocab/settings",
+  "/api/vocab/training-plan",
   "/api/vocab/dictation",
   "/api/demo",
   "/api/mistakes/{id}",
@@ -70,12 +73,25 @@ const DOCUMENTED_PATHS = [
   "/api/review/{id}/follow-up",
   "/api/questions",
   "/api/questions/{id}",
+  "/api/questions/{id}/tags",
+  "/api/question-tags",
+  "/api/question-groups",
+  "/api/question-groups/{id}",
+  "/api/question-groups/{id}/items",
+  "/api/question-groups/{id}/items/{questionId}",
   "/api/questions/scans",
   "/api/questions/scans/{id}",
+  "/api/questions/scans/{id}/cancel",
   "/api/questions/scans/{id}/selection",
   "/api/questions/scans/{id}/analyze",
   "/api/questions/scans/{id}/import",
   "/api/questions/scans/{id}/candidates/{candidateId}",
+  "/api/questions/scans/{id}/candidates",
+  "/api/questions/scans/{id}/candidates/{candidateId}/confirm",
+  "/api/questions/scans/{id}/candidates/{candidateId}/exclude",
+  "/api/questions/scans/{id}/candidates/{candidateId}/restore",
+  "/api/questions/scans/{id}/candidates/{candidateId}/split",
+  "/api/questions/scans/{id}/candidates/{candidateId}/merge",
   "/api/questions/scans/{id}/candidates/{candidateId}/image"
 ];
 
@@ -117,9 +133,20 @@ function collectServerRoutePaths(source) {
   for (const match of source.matchAll(
     /url\.pathname\.match\(\s*\/\^([^\n]+?)\$\/?\s*\)/g
   )) {
-    const converted = match[1]
+    const unescaped = match[1]
       .replace(/\\\//g, "/")
-      .replace(/\((?:\?:)?[^)]*\)/g, "{param}");
+      .replace(/\$/g, "");
+    const alternatives = /\(([a-z]+(?:\|[a-z]+)+)\)/.exec(unescaped);
+    if (alternatives) {
+      const base = unescaped
+        .replace(alternatives[0], "{ACTION}")
+        .replace(/\((?:\?:)?[^)]*\)/g, "{param}");
+      for (const action of alternatives[1].split("|")) {
+        routes.add(normalizeRoutePath(base.replace("{ACTION}", action)));
+      }
+      continue;
+    }
+    const converted = unescaped.replace(/\((?:\?:)?[^)]*\)/g, "{param}");
     routes.add(normalizeRoutePath(converted));
   }
   return routes;
@@ -156,7 +183,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 82);
+      assert.equal(operations.length, 102);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -202,7 +229,9 @@ test(
         true
       );
       assert.equal(
-        document.paths["/api/review/queue"].get.parameters[0].schema.maximum,
+        document.paths["/api/review/queue"].get.parameters.find(
+          (parameter) => parameter.name === "limit"
+        ).schema.maximum,
         20
       );
       assert.equal(
@@ -227,6 +256,22 @@ test(
       assert.equal(
         document.paths["/api/feedback/day"].get.parameters[0].schema.format,
         "date"
+      );
+      assert.equal(
+        document.paths["/api/questions"].get.parameters.find(
+          (parameter) => parameter.name === "tag"
+        ).schema.maxLength,
+        20
+      );
+      assert.equal(
+        document.components.schemas.SetQuestionTagsInput.properties.tags
+          .maxItems,
+        10
+      );
+      assert.equal(
+        document.components.schemas.ImportQuestionScanInput.properties.tags
+          .maxItems,
+        5
       );
 
       const calendarResponse = await fetch(
@@ -267,12 +312,12 @@ test(
 
       for (const trailingPath of [
         "/api/health/",
-        "/api/mistakes/",
+        "/api/mistakes/?subject=math",
         "/api/feedback/daily/",
         "/api/feedback/weekly/",
         "/api/feedback/calendar/?month=2026-11",
         "/api/feedback/day/?date=2026-11-15",
-        "/api/review/queue/?limit=1"
+        "/api/review/queue/?subject=math&limit=1"
       ]) {
         const normalized = await fetch(`${baseUrl}${trailingPath}`);
         assert.equal(normalized.status, 200, `${trailingPath} 应正常工作`);
@@ -369,7 +414,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   assert.match(document.info.description, /Idempotency-Key/);
   assert.match(document.info.description, /未内置账号体系|无内置鉴权|鉴权/);
   assert.match(document.info.description, /尾斜杠/);
-  assert.equal(document.info.version, "0.24.0");
+  assert.equal(document.info.version, "0.27.0");
   assert.deepEqual(
     document.components.schemas.QuestionScanCandidate.properties.parts.items.$ref,
     "#/components/schemas/QuestionScanPart"
@@ -383,7 +428,22 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.deepEqual(
     document.components.schemas.CreateQuestionScanInput.required,
-    ["attachmentIds"]
+    ["subject", "attachmentIds"]
+  );
+  assert.equal(
+    document.paths["/api/questions/scans"].post.parameters.find(
+      (parameter) => parameter.name === "Idempotency-Key"
+    ).required,
+    true
+  );
+  assert.equal(
+    document.paths["/api/questions/scans"].post.responses[202] !== undefined,
+    true
+  );
+  assert.equal(
+    document.paths["/api/questions/scans/{id}/analyze"].post.responses[202] !==
+      undefined,
+    true
   );
   assert.equal(document.servers[0].url, "https://example.test");
   assert.deepEqual(
@@ -408,7 +468,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    82
+    102
   );
 });
 

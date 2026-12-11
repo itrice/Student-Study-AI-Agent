@@ -230,25 +230,25 @@ test("统一题库 HTTP 查询与旧错题接口返回同一份题目", async ()
     try {
       await waitForServer(child);
       const baseUrl = `http://127.0.0.1:${port}`;
-      const all = await fetch(`${baseUrl}/api/questions`).then((response) =>
+      const all = await fetch(`${baseUrl}/api/questions?subject=math`).then((response) =>
         response.json()
       );
       assert.equal(all.total, 3);
       assert.deepEqual(sortedIds(all.questions), sortedIds([wrong, normal, legacy]));
 
       const mistakes = await fetch(
-        `${baseUrl}/api/questions?category=mistake`
+        `${baseUrl}/api/questions?subject=math&category=mistake`
       ).then((response) => response.json());
       assert.equal(mistakes.total, 2);
       assert.deepEqual(sortedIds(mistakes.questions), sortedIds([wrong, legacy]));
 
       const normalOnly = await fetch(
-        `${baseUrl}/api/questions?category=normal`
+        `${baseUrl}/api/questions?subject=math&category=normal`
       ).then((response) => response.json());
       assert.equal(normalOnly.total, 1);
       assert.deepEqual(sortedIds(normalOnly.questions), [normal.id]);
 
-      const compatible = await fetch(`${baseUrl}/api/mistakes`).then(
+      const compatible = await fetch(`${baseUrl}/api/mistakes?subject=math`).then(
         (response) => response.json()
       );
       assert.ok(Array.isArray(compatible));
@@ -259,14 +259,14 @@ test("统一题库 HTTP 查询与旧错题接口返回同一份题目", async ()
       assert.equal(Object.hasOwn(same, "categories"), false);
 
       const queue = await fetch(
-        `${baseUrl}/api/review/queue?limit=20`
+        `${baseUrl}/api/review/queue?subject=math&limit=20`
       ).then((response) => response.json());
       assert.equal(queue.count, 2);
       assert.deepEqual(
         queue.items.map((item) => item.id).sort((left, right) => left - right),
         [wrong.id, legacy.id].sort((left, right) => left - right)
       );
-      const next = await fetch(`${baseUrl}/api/review/next`).then((response) =>
+      const next = await fetch(`${baseUrl}/api/review/next?subject=math`).then((response) =>
         response.json()
       );
       assert.ok([wrong.id, legacy.id].includes(next.id));
@@ -315,7 +315,7 @@ test("OpenAPI 和题库页面公开全部题目与错题快捷筛选", () => {
   );
   assert.ok(category);
   assert.equal(category.schema.default, "all");
-  assert.match(questionList.description, /默认.*全部/);
+  assert.match(questionList.description, /全部题目/);
   assert.match(
     document.paths["/api/mistakes"].get.description,
     /兼容|category=mistake/

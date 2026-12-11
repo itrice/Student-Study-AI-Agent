@@ -595,5 +595,9 @@
     "yes, there is. there is soil too.": "2027231364ce",
     "yes, we did.": "fe677d71ed09",
     "yesterday": "a44cc10ba11e"
-  }
+  },
+  "formats": [
+    "mp3",
+    "ogg"
+  ]
 }

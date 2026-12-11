@@ -6464,15 +6464,12 @@ body.review-focus-mode #view-review .review-attachments img {
   flex: 1 1 240px;
 }
 
-.vocab-wordbook-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 8px;
+.vocab-wordbook-dialog {
+  width: min(560px, calc(100vw - 32px));
 }
 
-.vocab-wordbook-form .field {
-  min-width: 110px;
+.vocab-wordbook-dialog-body .form-row {
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
 }
 
 .vocab-library-search {
@@ -6538,8 +6535,25 @@ body.review-focus-mode #view-review .review-attachments img {
   gap: 12px;
 }
 
+.vocab-paste-target.is-wordbook {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .settings-vocab-review {
   margin-top: 18px;
+}
+
+.settings-vocab-chinese-training {
+  margin-bottom: 18px;
+}
+
+.settings-vocab-chinese-training .vocab-note {
+  margin: 0 0 12px;
+}
+
+.settings-vocab-chinese-training .vocab-settings-form > .vocab-note {
+  align-self: center;
+  margin: 0;
 }
 
 .vocab-word-list,
@@ -6555,6 +6569,10 @@ body.review-focus-mode #view-review .review-attachments img {
 
 .vocab-edit-dialog .dialog-footer {
   justify-content: flex-end;
+}
+
+.vocab-edit-meaning {
+  min-height: 116px;
 }
 
 .vocab-word,
@@ -6605,6 +6623,17 @@ body.review-focus-mode #view-review .review-attachments img {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.vocab-status-select {
+  min-width: 118px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--ink);
+  background: #fff;
+  font-size: var(--text-label);
 }
 
 .tag.is-mastered {
@@ -7444,6 +7473,53 @@ body.garden-drawer-open {
 .vocab-learn-selectors {
   flex: 1 1 380px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.vocab-training-controls {
+  display: grid;
+  width: 100%;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.vocab-training-controls[hidden] {
+  display: none;
+}
+
+.vocab-training-controls .field {
+  max-width: 480px;
+}
+
+.vocab-training-controls .vocab-note {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.vocab-training-controls .garden-actions {
+  margin: 0;
+}
+
+.vocab-training-days-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 14px;
+}
+
+.vocab-training-daily {
+  display: inline-flex;
+  min-height: 43px;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--green-dark);
+  background: var(--green-pale);
+  font-size: var(--text-label);
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .vocab-learn-banner {
