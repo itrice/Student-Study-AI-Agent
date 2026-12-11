@@ -2,7 +2,7 @@
 
 > 日期：2026-11-10
 > 适用范围：本机单学生六年级数学错题 Agent
-> 证据：`test/m7-security-stability.test.js`、`docs/reports/m7-evaluation-2026-11-10.md`
+> 证据：`test/m7-security-stability.test.js`；历史报告已删除，以 Git 历史为准
 
 ## 1. 输入信任边界
 

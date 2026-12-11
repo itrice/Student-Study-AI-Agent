@@ -98,7 +98,7 @@ node src/server.js
 - 题目：30 道六年级数学诊断题
 - 通过：30/30
 - 平均耗时：4732ms
-- 报告：[JSON](reports/llm-self-test-2026-11-09T09-58-08-707Z.json) / [Markdown](reports/llm-self-test-2026-11-09T09-58-08-707Z.md)
+- 报告：历史自测报告已删除，以 Git 历史为准
 
 ## 6. 当前限制
 
@@ -116,4 +116,4 @@ M3、M4 已通过验收。新增接口：
 - `POST /api/review/:id/follow-up`：回答复习中的追问。
 - `POST /api/mistakes/:id/attempts`：确定性判定最终答案并调用 LLM 分析步骤。
 
-提示和追问都会执行答案泄露检测。最终答案正误由确定性校验器决定，LLM 不能覆盖。验证记录见 [M4 UI 验证](reports/m4-ui-validation-2026-11-09.md)。
+提示和追问都会执行答案泄露检测。最终答案正误由确定性校验器决定，LLM 不能覆盖。历史验证记录已删除，以 Git 历史为准。

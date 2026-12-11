@@ -95,7 +95,7 @@ M5 让诊断、提示和作答评价建立在可审计的知识内容上，而�
 node scripts/evaluate-m5-knowledge.js
 ```
 
-最近结果见 [M5 知识库与检索评测报告](reports/m5-knowledge-evaluation-2026-11-10.md)：
+最近结果（历史评测报告已删除，以 Git 历史为准；审核结论见 [KNOWLEDGE_REVIEW_CHECKLIST.md](KNOWLEDGE_REVIEW_CHECKLIST.md) §3）：
 
 - 评测用例：48 道，覆盖 12 个知识点；其中 36 道为卡片对齐题，12 道为未直接复用卡片例题措辞的留出改写题。
 - Top-3 命中率：100%（48/48）。

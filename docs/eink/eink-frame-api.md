@@ -44,10 +44,7 @@ GET /api/eink/dashboard
 - 数据读取失败时不伪造零值：看板保留日期和日历骨架，到期区显示“数据暂不可用”。
 - 看板不提供 preview、待办、AI 语录、灰阶或其他扩展功能。
 
-样帧证据见
-[`eink-dashboard-sample-2026-11-30.png`](../reports/eink-dashboard-sample-2026-11-30.png)
-、[`48000 字节设备帧`](../reports/eink-dashboard-sample-2026-11-30.bin)
-及[`evidence.json`](../reports/eink-dashboard-sample-2026-11-30.json)。
+样帧证据已删除；需要时运行 `node scripts/generate-eink-previews.mjs` 重新生成。
 
 ### 设备帧
 
@@ -141,10 +138,7 @@ GET /api/eink/bundle?mathLimit=20
 - 数据读取失败时返回 503 JSON（`code=EINK_BUNDLE_UNAVAILABLE`），
   不返回伪造的 0 或空清单。
 
-示例与证据：
-[`eink-bundle-sample-2026-11-30.json`](../reports/eink-bundle-sample-2026-11-30.json)、
-[`eink-bundle-evidence-2026-11-30.json`](../reports/eink-bundle-evidence-2026-11-30.json)
-（含 200/304 响应头、`Content-Encoding` 为空与 total/items 对照）。
+示例与证据已删除；接口行为以 `node --test` 与 OpenAPI 为准。
 
 ## 2. 排版口径
 
@@ -225,10 +219,7 @@ GET /api/eink/bundle?mathLimit=20
 Noto Sans SC Regular/Bold 与 Medium 候选，并对照 1× 直接渲染与 2× 超采样。
 结论是维持 Regular/Bold：2× 超采样已明显平滑 20px 的笔画锯齿；
 Medium 能区分但会在 1bpp 下整体加粗、需要额外打包字体文件，收益不足以换字体。
-对照图见
-[`font-compare-1x-noto-2026-11-30.png`](../reports/eink-previews/font-compare-1x-noto-2026-11-30.png)、
-[`font-compare-2x-noto-2026-11-30.png`](../reports/eink-previews/font-compare-2x-noto-2026-11-30.png)、
-[`超采样前后放大对照`](../reports/eink-previews/font-compare-1x-vs-2x-zoom-2026-11-30.png)。
+字体对照图已删除；评估结论如上。
 
 ## 7. 运行与验证
 
@@ -238,15 +229,7 @@ node --test
 node scripts/generate-eink-previews.mjs
 ```
 
-预览验收材料位于 `docs/reports/eink-previews/`，包括纯文字、长文字、
-多小问题目/答案、照片、照片加多小问、附件缺失回退、空队列和字体对照证据。
-字词答案帧样例位于 `docs/reports/`：
-[`语文提示`](../reports/eink-vocab-sample-2026-11-30-chinese-question.png)、
-[`语文答案`](../reports/eink-vocab-sample-2026-11-30-chinese-answer.png)、
-[`英语 zh_to_en 答案`](../reports/eink-vocab-sample-2026-11-30-english-zh-to-en-answer.png)、
-[`英语 en_to_zh 答案`](../reports/eink-vocab-sample-2026-11-30-english-en-to-zh-answer.png)、
-[`空队列答案`](../reports/eink-vocab-sample-2026-11-30-empty-answer.png)，
-元数据见[`eink-vocab-sample-2026-11-30.json`](../reports/eink-vocab-sample-2026-11-30.json)。
+预览验收材料与字词样例已删除；运行 `node scripts/generate-eink-previews.mjs` 可重新生成。
 
 ## 8. 已知限制
 
