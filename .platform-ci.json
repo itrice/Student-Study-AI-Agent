@@ -19,7 +19,7 @@
   },
   "deploy": {
     "smokeTestCommand": "bash scripts/smoke-test.sh",
-    "timeoutSeconds": 180,
+    "timeoutSeconds": 600,
     "rollbackOnFailure": true,
     "environments": {
       "dev": {
