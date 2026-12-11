@@ -4,6 +4,7 @@ namespace: student-study-ai-agent-dev
 resources:
   - namespace.yaml
   - ../../base
+  - service-external.yaml
 patches:
   - target:
       group: networking.k8s.io
