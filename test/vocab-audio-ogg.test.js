@@ -42,9 +42,9 @@ async function createEnglishItem(server, term) {
 test("MP3/OGG 双格式清单和 OGG Opus 文件参数", () => {
   assert.equal(manifest.version, 1);
   assert.deepEqual(manifest.formats, ["mp3", "ogg"]);
-  for (const [bucket, hash] of [
-    ["zh", zhHash],
-    ["en", enHash]
+  for (const [bucket, hash, sampleRate] of [
+    ["zh", zhHash, 24000],
+    ["en", enHash, 16000]
   ]) {
     const mp3 = path.join(projectRoot, "public", "vocab-audio", bucket, `${hash}.mp3`);
     const ogg = path.join(projectRoot, "public", "vocab-audio", bucket, `${hash}.ogg`);
@@ -55,7 +55,29 @@ test("MP3/OGG 双格式清单和 OGG Opus 文件参数", () => {
     const opusHead = data.subarray(headerOffset, headerOffset + 19);
     assert.equal(opusHead.subarray(0, 8).toString(), "OpusHead");
     assert.equal(opusHead[9], 1, "必须是单声道");
-    assert.equal(opusHead.readUInt32LE(12), 24000);
+    assert.equal(opusHead.readUInt32LE(12), sampleRate);
+  }
+});
+
+test("book 314 英语 OGG 全部为单声道 16 kHz", () => {
+  const entries = Object.entries(manifest.en);
+  assert.equal(entries.length, 197);
+  for (const [term, hash] of entries) {
+    const ogg = path.join(
+      projectRoot,
+      "public",
+      "vocab-audio",
+      "en",
+      `${hash}.ogg`
+    );
+    assert.ok(fs.existsSync(ogg), `${term} 缺少 OGG`);
+    const data = fs.readFileSync(ogg);
+    assert.equal(data.subarray(0, 4).toString(), "OggS");
+    const headerOffset = 27 + data[26];
+    const opusHead = data.subarray(headerOffset, headerOffset + 19);
+    assert.equal(opusHead.subarray(0, 8).toString(), "OpusHead");
+    assert.equal(opusHead[9], 1, `${term} 不是单声道`);
+    assert.equal(opusHead.readUInt32LE(12), 16000, `${term} 采样率错误`);
   }
 });
 
