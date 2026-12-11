@@ -17,7 +17,12 @@ MANIFEST_PATH = OUTPUT_ROOT / "manifest.json"
 FORMATS = ["mp3", "ogg"]
 
 
-def convert_one(ffmpeg: str, bucket: str, audio_hash: str) -> tuple[str, str]:
+def convert_one(
+    ffmpeg: str,
+    bucket: str,
+    audio_hash: str,
+    sample_rate: int,
+) -> tuple[str, str]:
     source = OUTPUT_ROOT / bucket / f"{audio_hash}.mp3"
     target = OUTPUT_ROOT / bucket / f"{audio_hash}.ogg"
     if not source.is_file() or source.stat().st_size == 0:
@@ -36,7 +41,7 @@ def convert_one(ffmpeg: str, bucket: str, audio_hash: str) -> tuple[str, str]:
         "-b:a",
         "16k",
         "-ar",
-        "24000",
+        str(sample_rate),
         "-ac",
         "1",
         "-frame_duration",
@@ -75,6 +80,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--bucket", choices=["zh", "en"])
+    parser.add_argument("--sample-rate", type=int, default=16000)
     args = parser.parse_args()
 
     ffmpeg = shutil.which("ffmpeg")
@@ -84,7 +91,8 @@ def main() -> int:
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     jobs: list[tuple[str, str]] = []
     skipped = 0
-    for bucket in ("zh", "en"):
+    buckets = [args.bucket] if args.bucket else ["zh", "en"]
+    for bucket in buckets:
         for audio_hash in manifest.get(bucket, {}).values():
             target = OUTPUT_ROOT / bucket / f"{audio_hash}.ogg"
             if not args.force and target.is_file() and target.stat().st_size > 0:
@@ -96,7 +104,13 @@ def main() -> int:
     failures: list[str] = []
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as pool:
         futures = [
-            pool.submit(convert_one, ffmpeg, bucket, audio_hash)
+            pool.submit(
+                convert_one,
+                ffmpeg,
+                bucket,
+                audio_hash,
+                args.sample_rate,
+            )
             for bucket, audio_hash in jobs
         ]
         for index, future in enumerate(as_completed(futures), start=1):
