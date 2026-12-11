@@ -1,5 +1,10 @@
 # 电子墨水屏终端接口升级（复习答案页 + 今日学习包）
 
+> 归档批次：deprecated-2026-12-11
+> 归档原因：一次性的终端接口升级任务包；接口、字词答案帧、今日学习包与 2× 超采样要求已在实现说明中落地。
+> 取代者：[eink-frame-api.md](../../../eink/eink-frame-api.md)
+> 还原命令：`git mv docs/_archive/deprecated-2026-12-11/eink/eink-review-pack.md docs/eink/eink-review-pack.md`
+
 - 日期：2026-11-30
 - 状态：已实现（服务端与渲染；不含 ESP32 固件）
 - 范围：本轮只做服务端与渲染，不碰 ESP32 固件。

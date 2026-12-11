@@ -53,7 +53,6 @@
 | [TOOL_CONTRACTS.md](TOOL_CONTRACTS.md) | 更新 | L1 | 第 4 行内嵌进度改为链接 IMPLEMENTATION_STATUS.md |
 | [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) | 保留 | L1 | 实施进度唯一来源；M7 待验收口径见批注 |
 | [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | 保留 | L2 | 实施计划基线；范围口径见批注 |
-| [MVP.md](MVP.md) | 保留 | L3 | 首版范围历史基线；范围扩展见批注 |
 | [KNOWLEDGE_BASE.md](KNOWLEDGE_BASE.md) | 保留 | L1 | M5 知识库与检索说明；范围口径见批注 |
 | [KNOWLEDGE_REVIEW_CHECKLIST.md](KNOWLEDGE_REVIEW_CHECKLIST.md) | 保留 | L2 | 知识内容审核流程 |
 | [LLM_SETUP.md](LLM_SETUP.md) | 保留 | L1 | LLM 配置、诊断与降级 |
@@ -75,7 +74,6 @@
 
 | 文件 | 处置 | 权威归属 | 说明 |
 |---|---|---|---|
-| [题库/README.md](题库/README.md) | 更新 | L1 | 阅读顺序新增统一题库查询兼容说明；e-ink 冲突批注（:24-31,42） |
 | [题库/01-产品需求-拍照批量识别与统一题库.md](题库/01-产品需求-拍照批量识别与统一题库.md) | 更新 | L1 | PRD v1.4，题框确认现行流程；正文已按 v1.4 更新（:3-10） |
 | [题库/02-题库产品设计.md](题库/02-题库产品设计.md) | 更新 | L2 | 产品设计基线 v1.3；题框确认流程已并入（:3-9） |
 | [题库/03-开发计划-拍照批量识别与统一题库.md](题库/03-开发计划-拍照批量识别与统一题库.md) | 更新 | L2 | 头部对应需求版本 v1.3→v1.4 |
@@ -103,7 +101,9 @@
 
 `reports/` 下的 JSON/SQLite/PNG/BIN 均为证据附件，不单独登记，随所属报告引用。
 
-## 3. 归档清单（batch=nightly-2026-11-26）
+## 3. 归档清单
+
+### 3.1 batch=nightly-2026-11-26
 
 | 原路径 | 归档路径 | 原因 | 取代者 |
 |---|---|---|---|
@@ -121,6 +121,22 @@ git mv docs/_archive/nightly-2026-11-26/eink/软件安装清单.md docs/eink/软
 git mv docs/_archive/nightly-2026-11-26/DEPLOYER_AGENT.md docs/DEPLOYER_AGENT.md
 git mv docs/_archive/nightly-2026-11-26/PROD_UPDATE_ROUTE_DIAGNOSIS.md docs/PROD_UPDATE_ROUTE_DIAGNOSIS.md
 git mv docs/_archive/nightly-2026-11-26/题库/06-统一题库重构夜跑计划.md docs/题库/06-统一题库重构夜跑计划.md
+```
+
+### 3.2 batch=deprecated-2026-12-11
+
+| 原路径 | 归档路径 | 原因 | 取代者 |
+|---|---|---|---|
+| `docs/MVP.md` | `docs/_archive/deprecated-2026-12-11/MVP.md` | 六年级数学单学科历史基线；学习闭环与掌握验收口径已并入实施计划 | [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) §3、§11 |
+| `docs/eink/eink-review-pack.md` | `docs/_archive/deprecated-2026-12-11/eink/eink-review-pack.md` | 一次性终端接口升级任务包；接口、字词答案帧、今日学习包与超采样均已在实现说明落地 | [eink/eink-frame-api.md](eink/eink-frame-api.md) |
+| `docs/题库/README.md` | `docs/_archive/deprecated-2026-12-11/题库/README.md` | 目录索引与根文档索引、设计总览重复 | [README.md](README.md) §0、§2.3；[00-设计总览.md](00-设计总览.md) |
+
+批量还原：
+
+```bash
+git mv docs/_archive/deprecated-2026-12-11/MVP.md docs/MVP.md
+git mv docs/_archive/deprecated-2026-12-11/eink/eink-review-pack.md docs/eink/eink-review-pack.md
+git mv docs/_archive/deprecated-2026-12-11/题库/README.md docs/题库/README.md
 ```
 
 ## 4. 批注入口

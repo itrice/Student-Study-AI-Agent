@@ -1,5 +1,10 @@
 # 六年级数学错题学习 MVP
 
+> 归档批次：deprecated-2026-12-11
+> 归档原因：产品价值、学习闭环与掌握验收口径已并入实施计划；本文为六年级数学单学科历史基线，范围已过时。
+> 取代者：[IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) §3、§11
+> 还原命令：`git mv docs/_archive/deprecated-2026-12-11/MVP.md docs/MVP.md`
+
 <!-- NOTE type=待更新 ref=README.md:3 target=docs/MVP.md:1 owner=product :: 根 README 已声明“小学 3～6 年级与初中全学科”，本文仍为六年级数学单学科口径；保留原文待产品更新。 -->
 
 ## 用户
@@ -32,7 +37,7 @@
 ## 首版范围
 
 本文档描述产品目标与学习闭环。具体架构、开发顺序和阶段验收以
-[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) 为准。
+[IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) 为准。
 
 ### 包含
 
