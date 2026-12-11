@@ -46,12 +46,12 @@ M9.1 + M9.2 最小切片已完成：图片附件、人工裁剪、内部 OCR、�
 照片方向纠正、白纸区域裁剪、局部自适应二值化、排序和预览；照片缺失时自动回退文字页。
 
 LLM 未配置时系统自动使用本地规则；配置方式、诊断链路和安全边界见
-[LLM 接入说明](docs/LLM_SETUP.md)。
+[LLM 接入说明](docs/06-LLM接入与诊断.md)。
 
 根目录存在 `.env` 时，服务启动会自动加载；已有系统环境变量优先。
 
 各阶段完成情况、完成日期和验证证据见
-[实施进度表](docs/IMPLEMENTATION_STATUS.md)。
+[实施进度表](docs/04-实施进度.md)。
 
 ## 运行
 
@@ -119,8 +119,8 @@ Postman 或 Insomnia，也可用于生成客户端代码。
 node scripts/generate-eink-previews.mjs
 ```
 
-预览和冷热耗时证据写入 `docs/reports/eink-previews/`。实现和已知限制见
-[电子墨水屏接口说明](docs/eink/eink-frame-api.md)。
+预览和冷热耗时证据在本地生成、不入库。实现和已知限制见
+[电子墨水屏接口说明](docs/墨水屏/02-帧接口.md)。
 
 运行知识库检索评测：
 
@@ -134,10 +134,9 @@ npm run evaluate:knowledge
 npm run evaluate:m7
 ```
 
-M7 报告会写入 `docs/reports/m7-evaluation-2026-11-10.md` 和对应 JSON；
-稳定性与安全清单见 `docs/reports/m7-stability-2026-11-10.md` 和 `docs/M7_SECURITY_CHECKLIST.md`。
+历史 M7 报告已删除；稳定性与安全清单见 `docs/08-M7安全清单.md`。
 
-评测报告会写入 `docs/reports/m5-knowledge-evaluation-2026-11-10.md` 和对应 JSON。
+历史评测报告已删除；评测结论以 `docs/知识库/02-审核清单.md` 和 Git 历史为准。
 
 ## 图片录题
 
@@ -156,7 +155,7 @@ M7 报告会写入 `docs/reports/m7-evaluation-2026-11-10.md` 和对应 JSON；
 系统逐题裁剪并分析小问、学生答案和标准答案建议。未完成逐题分析的边界候选不能导入。
 
 OCR 或文本模型不可用时，可以直接手动填写文字并保存图片，不阻断录题。
-接口、状态机、文件限制和隐私边界见 [M9 图片录题说明](docs/M9_IMAGE_INTAKE.md)。
+接口、状态机、文件限制和隐私边界见 [M9 图片录题说明](docs/题库/08-图片录题契约.md)。
 
 开发时自动重启：
 
@@ -172,13 +171,13 @@ npm run dev
 Dockerfile 构建镜像，不调用 Docker Compose，也不通过 SSH 上传源码。
 
 流水线契约、Kubernetes 生产清单和首部署配置见
-[docs/DEPLOYMENT_RUNBOOK.md](docs/DEPLOYMENT_RUNBOOK.md)。应用使用单副本和持久卷保存
+[docs/07-部署手册.md](docs/07-部署手册.md)。应用使用单副本和持久卷保存
 SQLite、图片附件及备份；dev、QA、production 数据相互隔离，请勿把副本数调大。
 
 ## 手工 Docker Compose 部署（独立流程）
 
 完整的目标机部署、更新、验证、备份与回滚步骤见
-[docs/DEPLOYMENT_RUNBOOK.md](docs/DEPLOYMENT_RUNBOOK.md)。
+[docs/07-部署手册.md](docs/07-部署手册.md)。
 
 镜像只包含程序。SQLite 数据库不放进镜像，而是挂载到**运行容器的那台主机**的持久目录。
 重建镜像、升级版本或删除容器都不会影响数据。
@@ -399,34 +398,23 @@ src/security/        不可信输入识别与提示注入检测
 src/server.js        零依赖 HTTP API 与静态页面服务
 src/tools/           工具注册、Schema 校验、权限、幂等和审计
 test/                规则与学习数据流程测试
-docs/MVP.md          首版产品范围与验收标准
-docs/TOOL_CONTRACTS.md
+docs/05-工具契约.md
                      九项受控工具的输入、输出、权限和错误契约
-docs/M9_IMAGE_INTAKE.md
+docs/题库/08-图片录题契约.md
                      图片附件、人工裁剪、OCR、两阶段扫描、附件生命周期和备份恢复契约
 docs/题库/           拍照批量导入、统一题库、产品设计、开发计划和 QA 验收计划
-docs/LLM_SETUP.md    LLM 环境配置、诊断链路和降级策略
-docs/KNOWLEDGE_BASE.md
+docs/06-LLM接入与诊断.md    LLM 环境配置、诊断链路和降级策略
+docs/知识库/01-知识库.md
                      知识库结构、来源、检索策略和扩展方式
-docs/KNOWLEDGE_REVIEW_CHECKLIST.md
+docs/知识库/02-审核清单.md
                      知识内容审核清单与逐知识点审核登记
-docs/UI_ACCEPTANCE_CHECKLIST.md
+docs/界面/02-验收清单.md
                      UI 字号、可读性、缩放和交互验收清单
-docs/M7_SECURITY_CHECKLIST.md
+docs/08-M7安全清单.md
                      M7 安全测试清单与发布门禁
-docs/reports/m7-evaluation-2026-11-10.md
-                     M7 质量指标、评测明细和发布门禁
-docs/reports/m7-stability-2026-11-10.md
-                     M7 稳定性、运营指标和数据删除报告
-docs/reports/m5-knowledge-evaluation-2026-11-10.md
-                     M5 知识点 Top-3 命中率和来源覆盖评测
-docs/reports/ui-readability-2026-11-10.md
-                     UI 字号与缩放可读性自测记录
-docs/reports/m4-ui-validation-2026-11-09.md
-                     M4 真实模型教学闭环验证记录
-docs/IMPLEMENTATION_PLAN.md
+docs/03-实施计划.md
                      项目实施基线、阶段计划与验收门禁
-docs/IMPLEMENTATION_STATUS.md
+docs/04-实施进度.md
                      表格化实施进度、完成日期和验证证据
 scripts/learning-backup.mjs
                      数据库 + 附件一致性备份与恢复实现
@@ -441,4 +429,4 @@ scripts/learning-backup.mjs
 - 答案判断支持精确文本、简单数值、分数、小数和百分数互换，尚不能检查完整解题过程。
 - 真实模型自测已完成；多供应商兼容性和成本仍需在 M7 评测阶段继续验证。
 
-后续开发严格按 [实施计划](docs/IMPLEMENTATION_PLAN.md) 分阶段推进。当前规则诊断会保留为模型失败时的降级方案和可确定性验证器。
+后续开发严格按 [实施计划](docs/03-实施计划.md) 分阶段推进。当前规则诊断会保留为模型失败时的降级方案和可确定性验证器。

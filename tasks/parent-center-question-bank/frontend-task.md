@@ -209,7 +209,7 @@ PUT /api/questions/{id}/tags
 
 业务口径以以下现有文档和最新实现为准：
 
-- `docs/M9_IMAGE_INTAKE.md`
+- `docs/题库/08-图片录题契约.md`
 - `docs/题库/`
 - 后端 `/api/attachments/*` 和 `/api/questions/scans/*`
 - 旧版当前 OCR/候选确认行为

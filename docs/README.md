@@ -18,7 +18,7 @@
 |---|---|---|
 | L0 | 代码、迁移、CI 测试（`src/`、`public/`、`test/`、`.github/`） | 最终事实来源；文档与之不符时按"文档向代码对齐"修正 |
 | L1 | 现行权威（需求、契约、规范、部署、进度） | 同类冲突以 L1 指定文档为准；L1 之间冲突需产品裁决并记录 |
-| L2 | 现行计划与验收（实施计划、QA 计划、审核清单） | 不得覆盖 L1；进度状态一律回写 `IMPLEMENTATION_STATUS.md` |
+| L2 | 现行计划与验收（实施计划、QA 计划、审核清单） | 不得覆盖 L1；进度状态一律回写 `04-实施进度.md` |
 | L3 | 历史快照（已删除或一次性记录） | 仅作历史参考，不作现行验收依据；报告证据已按用户授权删除，以 Git 历史为准 |
 | L4 | 归档（`docs/_archive/`） | 不再引用；需要时按归档块中的还原命令恢复 |
 
@@ -26,65 +26,88 @@
 
 | 主题 | 唯一权威 | 说明 |
 |---|---|---|
-| UI 字号/字体/颜色/尺寸取值 | [UI_DEVELOPMENT_SPEC.md](UI_DEVELOPMENT_SPEC.md) | **UI 取值唯一权威**；[UI_ACCEPTANCE_CHECKLIST.md](UI_ACCEPTANCE_CHECKLIST.md) 是其下游验收清单，冲突以本规范 + 代码为准 |
+| UI 字号/字体/颜色/尺寸取值 | [界面/01-开发规范.md](界面/01-开发规范.md) | **UI 取值唯一权威**；[界面/02-验收清单.md](界面/02-验收清单.md) 是其下游验收清单，冲突以本规范 + 代码为准 |
 | 测试/验收事实 | `test/`（CI `node --test`） | 含 `test/ui-readability.test.js` 的 16px 下限；`test/ui-tokens.test.js` 棘轮已生效（非 token 字号 ≤9、断点 ⊆ `{560,820,980,1100}`、颜色字面量 209、内联 0、`--text-*` ≥16px） |
-| 实施进度 | [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) | 各文档不再内嵌进度；[TOOL_CONTRACTS.md](TOOL_CONTRACTS.md) 已改为链接本表 |
-| 题库产品需求 | [题库/01](题库/01-产品需求-拍照批量识别与统一题库.md)（v1.4）+ [题库/05](题库/05-产品补充裁决与实施口径.md) | 05 为补充裁决；不得降低 PRD 第 13 节发布门槛 |
-| 拍照选题现行 UI | [题库/07](题库/07-拍照选题最终流程.md) | 01/02/03/04 中旧图片列表、裁剪、识别范围按钮均为历史口径 |
-| 工具契约 | [TOOL_CONTRACTS.md](TOOL_CONTRACTS.md) | 进度看 IMPLEMENTATION_STATUS.md |
-| 墨水屏接口 | [eink/eink-frame-api.md](eink/eink-frame-api.md) | 四个接口：queue/dashboard/page/preview；`src/server.js:1298,1309,1355,1356` |
-| 墨水屏看板版面 | [eink/电子墨水屏看板设计.md](eink/电子墨水屏看板设计.md) | 题目/答案页仍以 [eink/服务端渲染-产品补充说明.md](eink/服务端渲染-产品补充说明.md) 为准 |
-| 部署 | [DEPLOYMENT_RUNBOOK.md](DEPLOYMENT_RUNBOOK.md) | K3s + self-hosted runner 为 CI 实际路线 |
+| 实施进度 | [04-实施进度.md](04-实施进度.md) | 各文档不再内嵌进度；[05-工具契约.md](05-工具契约.md) 已改为链接本表 |
+| 题库产品需求 | [题库/01](题库/01-产品需求.md)（v1.4）+ [题库/05](题库/05-补充裁决.md) | 05 为补充裁决；不得降低 PRD 第 13 节发布门槛 |
+| 拍照选题现行 UI | [题库/06](题库/06-拍照选题流程.md) | 01/02/03/04 中旧图片列表、裁剪、识别范围按钮均为历史口径 |
+| 工具契约 | [05-工具契约.md](05-工具契约.md) | 进度看 04-实施进度.md |
+| 墨水屏接口 | [墨水屏/02-帧接口.md](墨水屏/02-帧接口.md) | 四个接口：queue/dashboard/page/preview；`src/server.js:1298,1309,1355,1356` |
+| 墨水屏看板版面 | [墨水屏/01-看板设计.md](墨水屏/01-看板设计.md) | 题目/答案页仍以 [墨水屏/03-服务端渲染补充说明.md](墨水屏/03-服务端渲染补充说明.md) 为准 |
+| 部署 | [07-部署手册.md](07-部署手册.md) | K3s + self-hosted runner 为 CI 实际路线 |
 
-## 2. 文档处置总表
+## 2. 文档目录
 
-处置取值：保留 / 更新（本轮改口径或加批注）/ 新建 / 归档。批注详见各文件内 `<!-- NOTE ... -->`。
+### 2.1 根目录（总览、计划、规范、验收）
 
-### 2.1 docs/ 根目录
+| 编号 | 文档 | 用途 |
+|---|---|---|
+| 00 | [设计总览](00-设计总览.md) | 总体架构、模块入口和阅读顺序 |
+| 01 | [项目进度](01-项目进度.md) | 已完成、进行中/待验收、未开始 |
+| 02 | [缺陷与修复](02-缺陷与修复.md) | 缺陷台账、复验状态和验收门禁 |
+| 03 | [实施计划](03-实施计划.md) | 总设计基线（M0～M9.3） |
+| 04 | [实施进度](04-实施进度.md) | 进度唯一权威 |
+| 05 | [工具契约](05-工具契约.md) | Agent 工具契约 |
+| 06 | [LLM接入与诊断](06-LLM接入与诊断.md) | 模型配置、诊断和降级 |
+| 07 | [部署手册](07-部署手册.md) | Docker/K3s、备份恢复 |
+| 08 | [M7安全清单](08-M7安全清单.md) | M7 安全测试 |
+| 09 | [教材切换与系统配置](09-教材切换与系统配置.md) | 教材切换、系统配置、审计日志 |
+| 10 | [学生首页](10-学生首页.md) | 今日任务、学习反馈和打卡月历 |
+| 11 | [北师大教材审核清单](11-北师大教材审核清单.md) | 北师大六年级教材人工核对 |
 
-| 文件 | 处置 | 权威归属 | 说明 |
-|---|---|---|---|
-| [README.md](README.md) | 新建 | L0 导航 | 本索引页；替代根 README 中的零散文档列表 |
-| [00-设计总览.md](00-设计总览.md) | 新建 | L1 导航 | 软件设计总览：总体架构概要 + 模块职责表 + 模块设计细节入口 |
-| [01-项目进度.md](01-项目进度.md) | 新建 | L2 派生视图 | 项目进度看板：已完成、进行中/待验收、未完成；权威进度仍以 IMPLEMENTATION_STATUS.md 为准 |
-| [02-缺陷与修复.md](02-缺陷与修复.md) | 新建 | L2 派生视图 | 缺陷与修复台账：已修复/已关闭、待复验、未关闭、验收门禁 |
-| [UI_DEVELOPMENT_SPEC.md](UI_DEVELOPMENT_SPEC.md) | 更新 | L1 | v1.1：B1–B7 已落地；UI 取值唯一权威，R1–R19 + §6 棘轮基线 |
-| [UI_ACCEPTANCE_CHECKLIST.md](UI_ACCEPTANCE_CHECKLIST.md) | 更新 | L2 | 字号口径 15px→16px，对齐 styles.css:20-22 与 ui-readability.test.js:54；补 44px 触控与 ui-tokens 棘轮基线；头部登记上游规范 |
-| [TOOL_CONTRACTS.md](TOOL_CONTRACTS.md) | 更新 | L1 | 第 4 行内嵌进度改为链接 IMPLEMENTATION_STATUS.md；范围说明统一为小学 3～6 年级全学科（当前契约覆盖六年级数学） |
-| [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) | 更新 | L1 | 实施进度唯一来源；范围与 M7 口径已写明（整体验收待验收，评测“门禁通过”仅指评测/安全门禁） |
-| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | 更新 | L2 | 范围统一为小学 3～6 年级全学科（暂不含初中，当前数据覆盖六年级数学）；MVP 学习闭环已并入 §11 |
-| [KNOWLEDGE_BASE.md](KNOWLEDGE_BASE.md) | 更新 | L1 | M5 知识库与检索说明；头部加范围说明（当前仅人教版六年级数学） |
-| [KNOWLEDGE_REVIEW_CHECKLIST.md](KNOWLEDGE_REVIEW_CHECKLIST.md) | 保留 | L2 | 知识内容审核流程 |
-| [LLM_SETUP.md](LLM_SETUP.md) | 保留 | L1 | LLM 配置、诊断与降级 |
-| [M7_SECURITY_CHECKLIST.md](M7_SECURITY_CHECKLIST.md) | 保留 | L2 | M7 安全测试清单 |
-| [M9_IMAGE_INTAKE.md](M9_IMAGE_INTAKE.md) | 更新 | L1 | 图片录题契约；新增 2026-11-26 题框确认流程与历史口径边界（:5-12） |
-| [DEPLOYMENT_RUNBOOK.md](DEPLOYMENT_RUNBOOK.md) | 保留 | L1 | Docker Compose 手工部署 + K3s CI/CD 手册 |
-| [textbook-switching.md](textbook-switching.md) | 保留 | L1 | 教材切换数据契约与回滚 |
-| [beishida-2024-teacher-review-checklist.md](beishida-2024-teacher-review-checklist.md) | 保留 | L2 | 北师大 2024 教材人工核对清单 |
+### 2.2 题库模块（`题库/`）
 
-### 2.2 docs/eink/
+| 编号 | 文档 | 用途 |
+|---|---|---|
+| — | [模块索引](题库/README.md) | 题库模块入口 |
+| 01 | [产品需求](题库/01-产品需求.md) | 产品目标、范围、硬规则和发布门槛 |
+| 02 | [产品设计](题库/02-产品设计.md) | 信息架构、内容模型、页面与状态 |
+| 03 | [开发计划](题库/03-开发计划.md) | 模块边界、阶段拆分和风险 |
+| 04 | [验收计划](题库/04-验收计划.md) | QA 用例、证据要求和退出标准 |
+| 05 | [补充裁决](题库/05-补充裁决.md) | 首轮范围和实施口径 |
+| 06 | [拍照选题流程](题库/06-拍照选题流程.md) | 当前拍照选题 UI 与 OCR 复用 |
+| 07 | [查询兼容说明](题库/07-查询兼容说明.md) | 统一题库查询与兼容接口 |
+| 08 | [图片录题契约](题库/08-图片录题契约.md) | 附件、裁剪、OCR 和文件生命周期 |
 
-| 文件 | 处置 | 权威归属 | 说明 |
-|---|---|---|---|
-| [eink/eink-frame-api.md](eink/eink-frame-api.md) | 更新 | L1 | 四接口实现说明；首页看板已实现、依赖改 sharp；PD-12 不适配口径已落地（`:21,63,84`：队列排除、页 409 `EINK_UNFIT`、不截断不省略） |
-| [eink/电子墨水屏看板设计.md](eink/电子墨水屏看板设计.md) | 更新 | L1 | 相关文档链接改指归档路径 |
-| [eink/服务端渲染-产品补充说明.md](eink/服务端渲染-产品补充说明.md) | 更新 | L1 | 对《服务端改造需求》的引用改指归档路径 |
+### 2.3 墨水屏模块（`墨水屏/`）
 
-### 2.3 docs/题库/
+| 编号 | 文档 | 用途 |
+|---|---|---|
+| — | [模块索引](墨水屏/README.md) | 墨水屏模块入口 |
+| 01 | [看板设计](墨水屏/01-看板设计.md) | 看板版面、字号、数据口径和空状态 |
+| 02 | [帧接口](墨水屏/02-帧接口.md) | 队列、看板、页面、预览、字词帧和学习包 |
+| 03 | [服务端渲染补充说明](墨水屏/03-服务端渲染补充说明.md) | 题目/答案页渲染与验收基线 |
 
-| 文件 | 处置 | 权威归属 | 说明 |
-|---|---|---|---|
-| [题库/01-产品需求-拍照批量识别与统一题库.md](题库/01-产品需求-拍照批量识别与统一题库.md) | 更新 | L1 | PRD v1.4，题框确认现行流程；正文已按 v1.4 更新（:3-10） |
-| [题库/02-题库产品设计.md](题库/02-题库产品设计.md) | 更新 | L2 | 产品设计基线 v1.3；题框确认流程已并入（:3-9） |
-| [题库/03-开发计划-拍照批量识别与统一题库.md](题库/03-开发计划-拍照批量识别与统一题库.md) | 更新 | L2 | 头部对应需求版本 v1.3→v1.4 |
-| [题库/04-QA验收计划-拍照批量识别与统一题库.md](题库/04-QA验收计划-拍照批量识别与统一题库.md) | 保留 | L2 | QA 验收计划 v0.5 |
-| [题库/05-产品补充裁决与实施口径.md](题库/05-产品补充裁决与实施口径.md) | 更新 | L1 | 补充裁决；入口与题框确认口径已更新（:3-11），冲突时优先于 01–04（不降 PRD 13 门槛） |
-| [题库/07-拍照选题最终流程.md](题库/07-拍照选题最终流程.md) | 新建 | L1 | 本轮固化并纳入索引；拍照选题现行 UI/OCR 流程唯一说明 |
-| [题库/07-统一题库查询兼容说明.md](题库/07-统一题库查询兼容说明.md) | 保留 | L1 | 统一题库查询、分类筛选与 `/api/mistakes` 兼容期说明 |
+### 2.4 字词模块（`字词/`）
 
-### 2.4 docs/reports/（已删除）
+| 编号 | 文档 | 用途 |
+|---|---|---|
+| — | [模块索引](字词/README.md) | 字词模块入口 |
+| 01 | [字词模块设计](字词/01-字词模块设计.md) | 教材选择、学习新字词、复习、训练营和词书 |
 
-报告证据目录已按用户授权于 2026-12-11 删除；需要追溯时以 Git 历史为准，不再作为现行验收依据。
+### 2.5 知识库模块（`知识库/`）
+
+| 编号 | 文档 | 用途 |
+|---|---|---|
+| — | [模块索引](知识库/README.md) | 知识库模块入口 |
+| 01 | [知识库](知识库/01-知识库.md) | M5 知识库与检索 |
+| 02 | [审核清单](知识库/02-审核清单.md) | 知识内容审核与教师签字 |
+
+### 2.6 界面模块（`界面/`）
+
+| 编号 | 文档 | 用途 |
+|---|---|---|
+| — | [模块索引](界面/README.md) | 界面模块入口 |
+| 01 | [开发规范](界面/01-开发规范.md) | 字体、字号、颜色、尺寸唯一权威 |
+| 02 | [验收清单](界面/02-验收清单.md) | UI 自测与验收项 |
+
+### 2.7 归档与笔记
+
+| 目录/文件 | 用途 |
+|---|---|
+| `_archive/` | 作废或历史文档；不再引用 |
+| `_notes/qa-findings.md` | 历史 QA 发现 |
+| `assets/` | 文档图片资源 |
 
 ## 3. 归档清单
 
@@ -92,11 +115,11 @@
 
 | 原路径 | 归档路径 | 原因 | 取代者 |
 |---|---|---|---|
-| `docs/eink/服务端改造需求.md` | `docs/_archive/nightly-2026-11-26/eink/服务端改造需求.md` | 只声明 3 接口，是 eink-frame-api 四接口真子集（实际路由 `src/server.js:1298,1309,1355,1356`） | [eink/eink-frame-api.md](eink/eink-frame-api.md) |
-| `docs/eink/软件安装清单.md` | `docs/_archive/nightly-2026-11-26/eink/软件安装清单.md` | 主体记录另一台机器 `D:\Andy\Projects\esp32` 的工具链 | 无（部署见 [DEPLOYMENT_RUNBOOK.md](DEPLOYMENT_RUNBOOK.md)） |
-| `docs/DEPLOYER_AGENT.md` | `docs/_archive/nightly-2026-11-26/DEPLOYER_AGENT.md` | Compose+deployer 手工路线与 CI（kustomize+self-hosted runner）冲突 | [DEPLOYMENT_RUNBOOK.md](DEPLOYMENT_RUNBOOK.md) |
+| `docs/eink/服务端改造需求.md` | `docs/_archive/nightly-2026-11-26/eink/服务端改造需求.md` | 只声明 3 接口，是 eink-frame-api 四接口真子集（实际路由 `src/server.js:1298,1309,1355,1356`） | [墨水屏/02-帧接口.md](墨水屏/02-帧接口.md) |
+| `docs/eink/软件安装清单.md` | `docs/_archive/nightly-2026-11-26/eink/软件安装清单.md` | 主体记录另一台机器 `D:\Andy\Projects\esp32` 的工具链 | 无（部署见 [07-部署手册.md](07-部署手册.md)） |
+| `docs/DEPLOYER_AGENT.md` | `docs/_archive/nightly-2026-11-26/DEPLOYER_AGENT.md` | Compose+deployer 手工路线与 CI（kustomize+self-hosted runner）冲突 | [07-部署手册.md](07-部署手册.md) |
 | `docs/PROD_UPDATE_ROUTE_DIAGNOSIS.md` | `docs/_archive/nightly-2026-11-26/PROD_UPDATE_ROUTE_DIAGNOSIS.md` | 被 11-15 修复记录取代；该报告已删除 | 无（以 Git 历史为准） |
-| `docs/题库/06-统一题库重构夜跑计划.md` | `docs/_archive/nightly-2026-11-26/题库/06-统一题库重构夜跑计划.md` | 一次性计划，执行日 11-25 已过，PR #59 已闭环 | [题库/05](题库/05-产品补充裁决与实施口径.md)、[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) |
+| `docs/题库/06-统一题库重构夜跑计划.md` | `docs/_archive/nightly-2026-11-26/题库/06-统一题库重构夜跑计划.md` | 一次性计划，执行日 11-25 已过，PR #59 已闭环 | [题库/05](题库/05-补充裁决.md)、[04-实施进度.md](04-实施进度.md) |
 
 每份归档文件头部含固定块（原因/取代者/还原命令）。批量还原：
 
@@ -112,8 +135,8 @@ git mv docs/_archive/nightly-2026-11-26/题库/06-统一题库重构夜跑计划
 
 | 原路径 | 归档路径 | 原因 | 取代者 |
 |---|---|---|---|
-| `docs/MVP.md` | `docs/_archive/deprecated-2026-12-11/MVP.md` | 六年级数学单学科历史基线；学习闭环与掌握验收口径已并入实施计划 | [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) §3、§11 |
-| `docs/eink/eink-review-pack.md` | `docs/_archive/deprecated-2026-12-11/eink/eink-review-pack.md` | 一次性终端接口升级任务包；接口、字词答案帧、今日学习包与超采样均已在实现说明落地 | [eink/eink-frame-api.md](eink/eink-frame-api.md) |
+| `docs/MVP.md` | `docs/_archive/deprecated-2026-12-11/MVP.md` | 六年级数学单学科历史基线；学习闭环与掌握验收口径已并入实施计划 | [03-实施计划.md](03-实施计划.md) §3、§11 |
+| `docs/eink/eink-review-pack.md` | `docs/_archive/deprecated-2026-12-11/eink/eink-review-pack.md` | 一次性终端接口升级任务包；接口、字词答案帧、今日学习包与超采样均已在实现说明落地 | [墨水屏/02-帧接口.md](墨水屏/02-帧接口.md) |
 | `docs/题库/README.md` | `docs/_archive/deprecated-2026-12-11/题库/README.md` | 目录索引与根文档索引、设计总览重复 | [README.md](README.md) §0、§2.3；[00-设计总览.md](00-设计总览.md) |
 
 批量还原：
@@ -142,7 +165,8 @@ grep -rho "type=[^ ]*" docs | sort | uniq -c
 ## 5. 维护约定
 
 1. 新增文档必须在本页登记（文件、级别、权威归属）。
-2. 进度权威只写 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)；[01-项目进度.md](01-项目进度.md) 是派生汇总视图，冲突时以权威表为准。其他文档只链接，不复制状态。
+2. 进度权威只写 [04-实施进度.md](04-实施进度.md)；[01-项目进度.md](01-项目进度.md) 是派生汇总视图，冲突时以权威表为准。其他文档只链接，不复制状态。
 3. `reports/` 已于 2026-12-11 按用户授权删除；新验收证据在本地生成、不入库，以 Git 历史追溯旧报告。
 4. 归档必须使用 `_archive/<batch>/<原相对路径>` 结构，并在头部写原因/取代者/还原命令。
-5. UI 取值先查 [UI_DEVELOPMENT_SPEC.md](UI_DEVELOPMENT_SPEC.md)，再查 `public/styles.css` 与 CI 门禁。
+5. UI 取值先查 [界面/01-开发规范.md](界面/01-开发规范.md)，再查 `public/styles.css` 与 CI 门禁。
+6. 命名统一：根目录用 `NN-中文短名.md`（`NN` 为 00～99）；多文档模块建独立中文目录，目录内用 `README.md` + `NN-中文短名.md`。新增文档不得再用全大写英文文件名。
