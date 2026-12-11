@@ -2971,7 +2971,7 @@ const vocabReviewsResultSchema = {
 
 const vocabSettingsSchema = {
   type: "object",
-  required: ["dailyLimit", "englishMode", "textbooks"],
+  required: ["dailyLimit", "englishMode", "textbooks", "englishSource"],
   properties: {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
     englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
@@ -2985,6 +2985,16 @@ const vocabSettingsSchema = {
       additionalProperties: false,
       description: "显式设置的教材编号；null 表示未设置（读取时回退第一本有词教材）。"
     },
+    englishSource: {
+      type: "object",
+      required: ["type", "id"],
+      properties: {
+        type: { type: "string", enum: ["textbook", "wordbook"] },
+        id: anyOfNullable({ type: "integer", minimum: 1 })
+      },
+      additionalProperties: false,
+      description: "英语当前学习源；type 为 wordbook 时 id 是词书编号。"
+    },
     updatedAt: { type: "string", format: "date-time" }
   },
   additionalProperties: false
@@ -2996,7 +3006,9 @@ const vocabSettingsInputSchema = {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
     englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
     chineseTextbookId: anyOfNullable({ type: "integer", minimum: 1 }),
-    englishTextbookId: anyOfNullable({ type: "integer", minimum: 1 })
+    englishTextbookId: anyOfNullable({ type: "integer", minimum: 1 }),
+    englishWordbookId: anyOfNullable({ type: "integer", minimum: 1 }),
+    englishSourceType: { type: "string", enum: ["textbook", "wordbook"] }
   },
   minProperties: 1,
   additionalProperties: false
@@ -3004,12 +3016,14 @@ const vocabSettingsInputSchema = {
 
 const vocabTrainingPlanInputSchema = {
   type: "object",
-  required: ["textbookId", "durationDays"],
+  required: ["durationDays"],
   properties: {
     subject: { type: "string", enum: ["chinese", "english"], default: "english" },
     textbookId: { type: "integer", minimum: 1 },
+    wordbookId: { type: "integer", minimum: 1 },
     durationDays: { type: "integer", minimum: 1, maximum: 3650 }
   },
+  anyOf: [{ required: ["textbookId"] }, { required: ["wordbookId"] }],
   additionalProperties: false
 };
 
@@ -3017,8 +3031,9 @@ const vocabTrainingPlanSchema = {
   type: "object",
   required: [
     "subject",
-    "textbookId",
-    "textbookName",
+    "sourceType",
+    "sourceId",
+    "bookName",
     "totalWords",
     "remainingNewWords",
     "durationDays",
@@ -3037,8 +3052,12 @@ const vocabTrainingPlanSchema = {
   ],
   properties: {
     subject: { type: "string", enum: ["chinese", "english"] },
-    textbookId: { type: "integer", minimum: 1 },
+    sourceType: { type: "string", enum: ["textbook", "wordbook"] },
+    sourceId: { type: "integer", minimum: 1 },
+    bookName: { type: "string" },
+    textbookId: anyOfNullable({ type: "integer", minimum: 1 }),
     textbookName: { type: "string" },
+    wordbookId: anyOfNullable({ type: "integer", minimum: 1 }),
     totalWords: { type: "integer", minimum: 0 },
     remainingNewWords: { type: "integer", minimum: 0 },
     durationDays: anyOfNullable({ type: "integer", minimum: 1, maximum: 3650 }),
@@ -3195,12 +3214,16 @@ const vocabCatalogUnitSchema = {
 
 const vocabCatalogTextbookSchema = {
   type: "object",
-  required: ["id", "name", "grade", "semester", "units"],
+  required: ["id", "name", "kind", "grade", "semester", "units"],
   properties: {
     id: { type: "integer", minimum: 1 },
     name: { type: "string" },
-    grade: { type: "integer" },
-    semester: { type: "string", enum: ["full", "upper", "lower"] },
+    kind: { type: "string", enum: ["textbook", "wordbook"] },
+    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
+    semester: anyOfNullable({
+      type: "string",
+      enum: ["full", "upper", "lower"]
+    }),
     units: { type: "array", items: ref("VocabCatalogUnit") }
   },
   additionalProperties: false
@@ -3208,8 +3231,10 @@ const vocabCatalogTextbookSchema = {
 
 const vocabCatalogSchema = {
   type: "object",
-  required: ["textbooks"],
+  required: ["sourceType", "sourceId", "textbooks"],
   properties: {
+    sourceType: anyOfNullable({ type: "string", enum: ["textbook", "wordbook"] }),
+    sourceId: anyOfNullable({ type: "integer", minimum: 1 }),
     textbooks: {
       type: "array",
       items: ref("VocabCatalogTextbook")
@@ -3309,11 +3334,6 @@ const vocabWordbookInputSchema = {
   required: ["name"],
   properties: {
     name: { type: "string", minLength: 1, maxLength: 80 },
-    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
-    semester: anyOfNullable({
-      type: "string",
-      enum: ["full", "upper", "lower"]
-    }),
     subject: {
       type: "string",
       enum: ["english"],
@@ -3323,63 +3343,48 @@ const vocabWordbookInputSchema = {
   additionalProperties: false
 };
 
-const vocabWordbookCreatedSchema = {
+const vocabSourcesSchema = {
   type: "object",
   required: [
-    "id",
-    "name",
-    "kind",
     "subject",
-    "grade",
-    "semester",
-    "unitId",
-    "unitName"
+    "sourceType",
+    "sourceId",
+    "sourceName",
+    "isDefault",
+    "textbooks",
+    "wordbooks"
   ],
   properties: {
-    id: { type: "integer", minimum: 1 },
-    name: { type: "string" },
-    kind: { type: "string", enum: ["wordbook"] },
-    subject: { type: "string", enum: ["english"] },
-    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
-    semester: anyOfNullable({
-      type: "string",
-      enum: ["full", "upper", "lower"]
-    }),
-    unitId: { type: "integer", minimum: 1 },
-    unitName: { type: "string" }
+    subject: { type: "string", enum: ["chinese", "english"] },
+    sourceType: anyOfNullable({ type: "string", enum: ["textbook", "wordbook"] }),
+    sourceId: anyOfNullable({ type: "integer", minimum: 1 }),
+    sourceName: anyOfNullable({ type: "string" }),
+    isDefault: { type: "boolean" },
+    textbooks: { type: "array", items: ref("VocabTextbookSummary") },
+    wordbooks: { type: "array", items: ref("VocabTextbookSummary") }
   },
   additionalProperties: false
 };
-
 const vocabWordbookPatchSchema = {
   type: "object",
+  required: ["name"],
   properties: {
     name: {
       type: "string",
       minLength: 1,
       maxLength: 80,
       description: "去除首尾空格后的词书名称。"
-    },
-    grade: anyOfNullable({ type: "integer", minimum: 1, maximum: 12 }),
-    semester: anyOfNullable({
-      type: "string",
-      enum: ["full", "upper", "lower"]
-    })
+    }
   },
-  anyOf: [
-    { required: ["name"] },
-    { required: ["grade"] },
-    { required: ["semester"] }
-  ],
   additionalProperties: false
 };
 
 const vocabWordbookDeletedSchema = {
   type: "object",
-  required: ["deleted", "textbookId"],
+  required: ["deleted", "wordbookId"],
   properties: {
     deleted: { type: "boolean", const: true },
-    textbookId: { type: "integer", minimum: 1 }
+    wordbookId: { type: "integer", minimum: 1 }
   },
   additionalProperties: false
 };
@@ -3394,11 +3399,6 @@ const vocabWordbookImportInputSchema = {
       description:
         "Markdown/TSV/CSV 表格；表头：单词、音标、中文含义、英文例句、例句中文、词性。"
     },
-    unitId: {
-      type: "integer",
-      minimum: 1,
-      description: "放入教材单元；独立词书无需选择，缺省使用内部「全书」容器。"
-    },
     listType: {
       type: "string",
       enum: ["单词", "短语"],
@@ -3407,7 +3407,6 @@ const vocabWordbookImportInputSchema = {
   },
   additionalProperties: false
 };
-
 const vocabWordbookImportRowSchema = {
   type: "object",
   required: ["line", "status", "word"],
@@ -3426,10 +3425,8 @@ const vocabWordbookImportRowSchema = {
 const vocabWordbookImportSchema = {
   type: "object",
   required: [
-    "textbookId",
-    "textbookName",
-    "unitId",
-    "unitName",
+    "wordbookId",
+    "wordbookName",
     "imported",
     "skipped",
     "failed",
@@ -3437,10 +3434,8 @@ const vocabWordbookImportSchema = {
     "rows"
   ],
   properties: {
-    textbookId: { type: "integer", minimum: 1 },
-    textbookName: { type: "string" },
-    unitId: { type: "integer", minimum: 1 },
-    unitName: { type: "string" },
+    wordbookId: { type: "integer", minimum: 1 },
+    wordbookName: { type: "string" },
     imported: { type: "integer", minimum: 0 },
     skipped: { type: "integer", minimum: 0 },
     failed: { type: "integer", minimum: 0 },
@@ -3579,7 +3574,7 @@ const components = {
     VocabOccurrences: vocabOccurrencesSchema,
     VocabOccurrencePatch: vocabOccurrencePatchSchema,
     VocabWordbookInput: vocabWordbookInputSchema,
-    VocabWordbookCreated: vocabWordbookCreatedSchema,
+    VocabSources: vocabSourcesSchema,
     VocabWordbookPatch: vocabWordbookPatchSchema,
     VocabWordbookDeleted: vocabWordbookDeletedSchema,
     VocabWordbookImportInput: vocabWordbookImportInputSchema,
@@ -6143,9 +6138,9 @@ Object.assign(paths, {
   "/api/vocab/textbooks": {
     get: {
       tags: ["字词"],
-      summary: "读取学科教材与独立词书列表及当前选择",
+      summary: "读取学科教材列表及当前选择",
       description:
-        "返回该学科教材与独立词书列表、当前学习源编号及是否为回退默认值；kind 区分 textbook/wordbook，无任何学习源时 currentTextbookId 为 null。",
+        "返回该学科教材（不含独立词书）及当前语文教材编号；英语当前学习源请使用 /api/vocab/sources。",
       operationId: "listVocabTextbooks",
       parameters: [
         {
@@ -6157,19 +6152,51 @@ Object.assign(paths, {
         }
       ],
       responses: {
-        200: jsonResponse("教材与词书列表", ref("VocabTextbooks"), {
+        200: jsonResponse("教材列表", ref("VocabTextbooks"), {
           currentTextbookId: null,
           isDefault: true,
           textbooks: []
         }),
         400: errorResponse("subject 不是 chinese 或 english")
       }
-    },
+    }
+  },
+  "/api/vocab/sources": {
+    get: {
+      tags: ["字词"],
+      summary: "读取学科学习源（教材或英语词书）",
+      description:
+        "返回教材与独立词书列表、当前学习源类型与编号；英语可返回 wordbook 词书，语文只返回教材。",
+      operationId: "listVocabSources",
+      parameters: [
+        {
+          name: "subject",
+          in: "query",
+          required: true,
+          description: "学科",
+          schema: { type: "string", enum: ["chinese", "english"] }
+        }
+      ],
+      responses: {
+        200: jsonResponse("学习源列表", ref("VocabSources"), {
+          subject: "english",
+          sourceType: "wordbook",
+          sourceId: 1,
+          sourceName: "PET 词汇",
+          isDefault: false,
+          textbooks: [],
+          wordbooks: []
+        }),
+        400: errorResponse("subject 不是 chinese 或 english")
+      }
+    }
+  },
+  "/api/vocab/wordbooks": {
     post: {
       tags: ["字词"],
       summary: "新建英语词书",
       description:
-        "新建不绑定教材的英语词书，自动创建内部「全书」容器；年级与学期可选，空词书也会出现在英语单词页。本期只支持英语。",
+        "词书是独立的英语词汇集合，不绑定年级、学期或单元；创建后自动设为当前学生的英语词源。本期只支持英语。",
       operationId: "createVocabWordbook",
       requestBody: requestBody(ref("VocabWordbookInput"), {
         example: {
@@ -6177,33 +6204,28 @@ Object.assign(paths, {
         }
       }),
       responses: {
-        201: jsonResponse("新建的词书与默认单元", ref("VocabWordbookCreated"), {
+        201: jsonResponse("新建的词书", ref("VocabTextbookSummary"), {
           id: 1,
           name: "PET 词汇",
           kind: "wordbook",
           subject: "english",
           grade: null,
-          semester: null,
-          unitId: 1,
-          unitName: "全书"
+          semester: null
         }),
-        400: errorResponse("词书名称或学科无效；年级、学期可选")
+        400: errorResponse("词书名称或学科无效")
       }
     }
   },
-  "/api/vocab/textbooks/{id}": {
+  "/api/vocab/wordbooks/{id}": {
     patch: {
       tags: ["字词"],
-      summary: "修改用户自建英语词书",
-      description:
-        "只允许修改 source_key 以 vocab-wordbook: 开头的英语词书；可修改名称、年级和学期，至少提供一个字段。内置英语教材受保护。",
+      summary: "修改英语词书",
+      description: "只允许修改词书名称；词书不存在或编号无效时返回 404。",
       operationId: "updateVocabWordbook",
       parameters: [idParameter("英语词书编号")],
       requestBody: requestBody(ref("VocabWordbookPatch"), {
         example: {
-          name: "六年级核心词汇",
-          grade: 6,
-          semester: "upper"
+          name: "六年级核心词汇"
         }
       }),
       responses: {
@@ -6212,22 +6234,18 @@ Object.assign(paths, {
           name: "六年级核心词汇",
           kind: "wordbook",
           subject: "english",
-          grade: 6,
-          semester: "upper"
+          grade: null,
+          semester: null
         }),
-        400: errorResponse("没有可修改字段，或名称、年级、学期无效"),
-        404: errorResponse("词书不存在或不是英语词书"),
-        409: errorResponse("内置英语教材不能修改", {
-          error: "内置英语教材不能修改或删除",
-          code: "VOCAB_WORDBOOK_PROTECTED"
-        })
+        400: errorResponse("没有可修改字段或名称无效"),
+        404: errorResponse("词书不存在")
       }
     },
     delete: {
       tags: ["字词"],
-      summary: "删除用户自建英语词书",
+      summary: "删除英语词书",
       description:
-        "删除训练计划、单元、课文和本册 occurrence；共享单词的学习条目会改挂到其他词书，仅属于本词书的条目及复习事件会删除。必须提供二次确认请求头。",
+        "删除本词书 occurrence；共享单词的学习条目会改挂到其他词书，仅属于本词书的条目及复习事件会删除；正在使用该词书的学生会回退到默认教材选择。必须提供二次确认请求头。",
       operationId: "deleteVocabWordbook",
       parameters: [
         idParameter("英语词书编号"),
@@ -6245,23 +6263,19 @@ Object.assign(paths, {
       responses: {
         200: jsonResponse("删除成功", ref("VocabWordbookDeleted"), {
           deleted: true,
-          textbookId: 12
+          wordbookId: 12
         }),
         400: errorResponse("缺少或错误的删除确认请求头"),
-        404: errorResponse("词书不存在或不是英语词书"),
-        409: errorResponse("内置英语教材不能删除", {
-          error: "内置英语教材不能修改或删除",
-          code: "VOCAB_WORDBOOK_PROTECTED"
-        })
+        404: errorResponse("词书不存在")
       }
     }
   },
-  "/api/vocab/textbooks/{id}/import": {
+  "/api/vocab/wordbooks/{id}/import": {
     post: {
       tags: ["字词"],
       summary: "导入英语词书表格",
       description:
-        "支持最多 10000 行、800 万字符的 Markdown、TSV、CSV 表格，表头含单词、音标、中文含义、英文例句、例句中文、词性；额外列忽略，词性原文保留。按行部分成功：失败行返回行号和原因；同一词书重复单词不重复挂载。新词首次导入写入主释义，已有词只写本册 occurrence 释义，不覆盖主释义。",
+        "支持最多 10000 行、800 万字符的 Markdown、TSV、CSV 表格，表头含单词、音标、中文含义、英文例句、例句中文、词性；额外列忽略，词性原文保留。按行部分成功：失败行返回行号和原因；同一词书重复单词不重复挂载。新词首次导入写入主释义，已有词只写本词书 occurrence 释义，不覆盖主释义。",
       operationId: "importVocabWordbook",
       parameters: [idParameter("英语词书编号")],
       requestBody: requestBody(ref("VocabWordbookImportInput"), {
@@ -6272,10 +6286,8 @@ Object.assign(paths, {
       }),
       responses: {
         200: jsonResponse("逐行导入结果", ref("VocabWordbookImport"), {
-          textbookId: 1,
-          textbookName: "六年级英语词书",
-          unitId: 1,
-          unitName: "全书",
+          wordbookId: 1,
+          wordbookName: "PET 词汇",
           imported: 1,
           skipped: 0,
           failed: 0,
@@ -6284,16 +6296,16 @@ Object.assign(paths, {
         }),
         400: errorResponse("表格格式无效、缺少单词表头或单元格过长"),
         413: errorResponse("导入表格请求内容超过 10 MB"),
-        404: errorResponse("词书不存在或不是英语词书")
+        404: errorResponse("词书不存在")
       }
     }
   },
   "/api/vocab/occurrences": {
     get: {
       tags: ["字词"],
-      summary: "读取教材词条列表",
+      summary: "读取教材或词书词条列表",
       description:
-        "按教材返回全书词条（textbookId），或按单元/课文返回该学科词条（subject + unitId/lessonId）；含单元与课文名及当前学生是否已入册（itemId 为 null 表示未入册）。语文返回字/词、课本拼音与释义；英语返回单词与中文释义。",
+        "按教材或英语词书返回全书词条（textbookId/wordbookId），或按单元/课文返回该学科词条（subject + unitId/lessonId）；含单元与课文名及当前学生是否已入册（itemId 为 null 表示未入册）。语文返回字/词、课本拼音与释义；英语返回单词与中文释义。",
       operationId: "listVocabOccurrences",
       parameters: [
         {
@@ -6305,17 +6317,25 @@ Object.assign(paths, {
           schema: { type: "integer", minimum: 1 }
         },
         {
+          name: "wordbookId",
+          in: "query",
+          required: false,
+          description:
+            "英语词书编号；提供时返回该词书分页词条并忽略 subject/unitId/lessonId",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
           name: "page",
           in: "query",
           required: false,
-          description: "配合 textbookId 使用；默认第 1 页",
+          description: "配合 textbookId/wordbookId 使用；默认第 1 页",
           schema: { type: "integer", minimum: 1 }
         },
         {
           name: "pageSize",
           in: "query",
           required: false,
-          description: "配合 textbookId 使用；默认 20，最大 100",
+          description: "配合 textbookId/wordbookId 使用；默认 20，最大 100",
           schema: { type: "integer", minimum: 1, maximum: 100 }
         },
         {
@@ -6485,7 +6505,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "更新字词复习设置",
       description:
-        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
+        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文教材编号、英语教材编号或英语词书编号（null 清除，读取时回退第一本有词教材）。englishSourceType 指定英语学习源为 textbook 或 wordbook，englishWordbookId 指定词书。",
       operationId: "updateVocabSettings",
       requestBody: requestBody(ref("VocabSettingsInput"), {
         example: {
@@ -6505,7 +6525,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "读取字词训练计划",
       description:
-        "按学科和显式教材返回未复习新词、计划剩余天数、今日新词及复习数量；subject 缺省 english，兼容旧调用。",
+        "按学科和显式教材或英语词书返回未复习新词、计划剩余天数、今日新词及复习数量；subject 缺省 english，兼容旧调用。",
       operationId: "getVocabTrainingPlan",
       parameters: [
         {
@@ -6518,22 +6538,29 @@ Object.assign(paths, {
         {
           name: "textbookId",
           in: "query",
-          required: true,
-          description: "对应学科的教材或英语词书编号",
+          required: false,
+          description: "对应学科的教材编号；与 wordbookId 至少提供一个",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "wordbookId",
+          in: "query",
+          required: false,
+          description: "英语词书编号；与 textbookId 至少提供一个",
           schema: { type: "integer", minimum: 1 }
         }
       ],
       responses: {
         200: jsonResponse("字词训练计划", ref("VocabTrainingPlan")),
-        400: errorResponse("学科或教材编号无效"),
-        404: errorResponse("没有找到对应学科教材")
+        400: errorResponse("学科或教材/词书编号无效"),
+        404: errorResponse("没有找到对应学科教材或词书")
       }
     },
     put: {
       tags: ["字词"],
       summary: "设置字词训练计划",
       description:
-        "保存所选语文或英语教材的完成天数；subject 缺省 english。调整同一教材天数时保留原开始日期。",
+        "保存所选语文教材或英语教材/词书的完成天数；subject 缺省 english。调整同一学习源天数时保留原开始日期。",
       operationId: "saveVocabTrainingPlan",
       requestBody: requestBody(ref("VocabTrainingPlanInput"), {
         example: { subject: "chinese", textbookId: 1, durationDays: 60 }

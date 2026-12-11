@@ -72,12 +72,18 @@ test("字词库按科目加载教材、文案与本地存储键", () => {
   assert.match(library, /chinese:\s*\{[\s\S]*?title: "按教材查看字词"/);
   assert.match(library, /english:\s*\{[\s\S]*?title: "选择词书"/);
   assert.match(library, /`\$\{VOCAB_LIBRARY_BOOK_KEY\}:\$\{subject\}`/);
-  assert.match(library, /localStorage\.getItem\(VOCAB_LIBRARY_BOOK_KEY\)/);
+  assert.match(library, /localStorage\.getItem\(vocabLibraryBookKey\(subject\)\)/);
   assert.match(library, /book\.subject === lib\.subject/);
   assert.match(library, /document\.createElement\("optgroup"\)/);
   assert.match(library, /label: "教材"/);
   assert.match(library, /label: "独立词书"/);
   assert.match(library, /kind === "wordbook"/);
+});
+
+test("教材与词书使用前缀不同的存储键并各自解析", () => {
+  const keys = appSection("function vocabBookKey", "function readVocabLibraryBook");
+  assert.match(keys, /kind === "wordbook" \? "w" : "t"/);
+  assert.match(keys, /prefix === "w" \? "wordbook" : "textbook"/);
 });
 
 test("独立词书不展示教材单元且表格导入不指定单元", () => {
@@ -88,18 +94,22 @@ test("独立词书不展示教材单元且表格导入不指定单元", () => {
   assert.match(units, /vocabLibraryIsWordbook\(\)/);
   assert.match(units, /field\.hidden = isWordbook/);
   assert.match(units, /classList\.toggle\("is-wordbook", isWordbook\)/);
+  assert.match(units, /select\.disabled = true/);
 
-  const bindings = appSection("function bindEvents");
-  assert.match(bindings, /!vocabLibraryIsWordbook\(\) && lib\.pasteUnitId/);
+  const englishImport = appSection(
+    'if (lib.subject === "english") {',
+    'if (!lib.subject || !lib.pasteUnitId)'
+  );
+  assert.match(englishImport, /book\.kind !== "wordbook"/);
+  assert.match(englishImport, /`\/api\/vocab\/wordbooks\/\$\{book\.id\}\/import`/);
+  assert.match(englishImport, /body: JSON\.stringify\(\{ text \}\)/);
+  assert.doesNotMatch(englishImport, /unitId/);
+
   const wordbookForm = appSection('const wordbookForm = $("#vocab-wordbook-form")');
-  assert.ok(
-    wordbookForm.includes('grade: $("#vocab-wordbook-grade").value'),
-    "词书创建提交可选年级"
-  );
-  assert.ok(
-    wordbookForm.includes('semester: $("#vocab-wordbook-semester").value || null'),
-    "词书创建提交可选学期"
-  );
+  assert.match(wordbookForm, /api\("\/api\/vocab\/wordbooks"/);
+  assert.match(wordbookForm, /body: JSON\.stringify\(\{ name \}\)/);
+  assert.doesNotMatch(wordbookForm, /vocab-wordbook-grade/);
+  assert.doesNotMatch(wordbookForm, /vocab-wordbook-semester/);
   assert.match(
     wordbookForm,
     /wordbookDialog\.showModal\(\)/
@@ -114,6 +124,7 @@ test("独立词书不展示教材单元且表格导入不指定单元", () => {
     html.indexOf('id="vocab-library-search"')
   );
   assert.match(toolbar, /id="vocab-wordbook-create"/);
+  assert.match(toolbar, /id="vocab-library-set-source"/);
   assert.doesNotMatch(toolbar, /id="vocab-wordbook-name"/);
   assert.doesNotMatch(toolbar, /id="vocab-wordbook-grade"/);
   assert.doesNotMatch(toolbar, /id="vocab-wordbook-semester"/);
@@ -123,8 +134,8 @@ test("独立词书不展示教材单元且表格导入不指定单元", () => {
     html.indexOf('id="toast-region"')
   );
   assert.match(dialog, /id="vocab-wordbook-name"/);
-  assert.match(dialog, /id="vocab-wordbook-grade"/);
-  assert.match(dialog, /id="vocab-wordbook-semester"/);
+  assert.doesNotMatch(dialog, /id="vocab-wordbook-grade"/);
+  assert.doesNotMatch(dialog, /id="vocab-wordbook-semester"/);
 
   const editDialog = html.slice(
     html.indexOf('id="vocab-edit-dialog"'),
@@ -163,7 +174,7 @@ test("英语词书使用三态选择并按计划天数实时估算每日新词",
   assert.match(html, /<h2 id="vocab-review-settings-title">听写设置<\/h2>/);
 });
 
-test("进入子页只请求并展示当前科目的教材", () => {
+test("进入子页只请求并展示当前科目的教材或词源", () => {
   const show = appSection(
     "function showSettingsSubpage",
     "function applySettingsRoute"
@@ -177,13 +188,14 @@ test("进入子页只请求并展示当前科目的教材", () => {
     "async function loadVocabLibrary()",
     "async function loadVocabLibraryData"
   );
-  assert.match(load, /api\(`\/api\/vocab\/textbooks\?subject=\$\{subject\}`\)/);
-  assert.match(load, /catalog\.currentTextbookId/);
+  assert.match(load, /\/api\/vocab\/sources\?subject=english/);
+  assert.match(load, /\/api\/vocab\/textbooks\?subject=/);
+  assert.match(load, /vocabBookKey\(/);
   assert.match(load, /writeVocabLibraryBook\(subject, lib\.textbookId\)/);
   assert.equal(load.includes("Promise.all"), false);
 });
 
-test("两个入口卡片分别展示各自当前教材", () => {
+test("两个入口卡片分别展示各自当前教材或词源", () => {
   const cards = appSection(
     "function renderVocabLibraryCards",
     "async function loadVocabTextbookOptions"
@@ -191,7 +203,29 @@ test("两个入口卡片分别展示各自当前教材", () => {
   assert.match(cards, /\["chinese", "settings-vocab-chinese-status"\]/);
   assert.match(cards, /\["english", "settings-vocab-english-status"\]/);
   assert.match(cards, /state\.vocab\.textbookOptions\?\.\[subject\]/);
+  assert.match(cards, /options\.sourceType === "wordbook" \? "词书" : "教材"/);
   assert.match(cards, /options\.isDefault \? "（自动）"/);
+
+  const options = appSection(
+    "async function loadVocabTextbookOptions",
+    "async function applyVocabLibrarySource"
+  );
+  assert.match(options, /\/api\/vocab\/textbooks\?subject=chinese/);
+  assert.match(options, /\/api\/vocab\/sources\?subject=english/);
+
+  const settingsLoad = appSection("async function loadSettings", "const textbookOptions");
+  assert.match(settingsLoad, /\/api\/vocab\/sources\?subject=english/);
+  assert.doesNotMatch(settingsLoad, /\/api\/vocab\/textbooks\?subject=english/);
+});
+
+test("设为当前词源按教材或词书提交对应设置", () => {
+  const apply = appSection(
+    "async function applyVocabLibrarySource",
+    "async function applyVocabTextbook"
+  );
+  assert.match(apply, /chineseTextbookId: book\.id/);
+  assert.match(apply, /englishSourceType: "wordbook", englishWordbookId: book\.id/);
+  assert.match(apply, /englishSourceType: "textbook", englishTextbookId: book\.id/);
 });
 
 test("旧版语文字词页可保存显式教材的训练完成天数", () => {

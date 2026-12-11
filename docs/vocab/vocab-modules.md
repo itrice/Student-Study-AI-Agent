@@ -151,48 +151,58 @@ schema 版本升为 18；`test/migrations.test.js` 同步更新。不新增表�
 5. 原独立「抄写」模式不再保留（学习新字词即卡片浏览+朗读）；如后续需要再单列需求。
 6. 英语训练营与语文学习页不再完全同构；英语以词书计划安排新词，复习页仍按未掌握/已掌握查看。
 
-## 9. 英语词书自建与表格导入（migration 19，2026-11-30）
+## 9. 英语词书独立实体与当前词源（migration 27，2026-12-11）
 
 ### 9.1 数据契约
 
-- `en_terms` 增加主词条级 `example_en`、`example_zh`。
-- `en_occurrences` 增加本册字段：`meaning_zh`、`phonetic_in_book`、`pos_in_book`、`example_en_in_book`、`example_zh_in_book`。
-- 展示优先级：英语教材内 `occurrence` 字段优先，空值回退主词条；不覆盖主释义，除非显式“设为主释义”。
-- 自建词书写入 `textbooks` 时 `subject='english'`、`source_key` 以 `vocab-wordbook:` 开头，并默认创建 `unit_no=1`、标题“全书”的内部容器。教材列表通过 `kind` 区分 `textbook` 与 `wordbook`，独立词书可无年级/学期，且会与尚无单词的词书一起出现在英语单词页。
+- 新增独立实体 `en_wordbooks(id, name, created_at, updated_at)`；词书只存名称，不绑定年级、学期、单元或课，也不写入 `textbooks`。
+- `vocab_settings` 增加 `english_source_type`（`textbook | wordbook`，默认 `textbook`）与 `english_wordbook_id`；读取设置时返回 `englishSource: { type, id }`，语文仍只使用 `chinese_textbook_id`。
+- `en_occurrences` 允许 `textbook_id/unit_id/lesson_id` 为空并新增 `wordbook_id`；CHECK 约束保证 occurrence 只能属于教材或词书之一：
+  - 教材唯一键：`(term_id, textbook_id, unit_id, COALESCE(lesson_id, 0), list_type)`
+  - 词书唯一键：`(term_id, wordbook_id)`
+- 迁移 27 保持 occurrence 主键不变，因此 `vocab_items.source_occurrence_id` 仍有效；旧版 `source_key LIKE 'vocab-wordbook:%'` 的伪教材词书按原 ID 复制到 `en_wordbooks`，再把设置、训练计划和 occurrence 改挂到词书，最后删除旧教材单元/课文/教材行。
+- `vocab_training_plans` 重建为 `(student_id, source_type, source_id, started_on, duration_days, ...)`，教材与词书计划使用统一学习源键。
+- 主词条仍只有一个：`en_terms` 为主词条；教材和词书都是 occurrence 来源。
+- 展示优先级：英语教材/词书内 occurrence 字段优先，空值回退主词条；不覆盖主释义，除非显式“设为主释义”。
+- 新词首次导入时以该词书释义作为初始主释义；已有词再次导入只写 occurrence 释义，不覆盖主释义。
 
 ### 9.2 接口
 
-- `POST /api/vocab/textbooks`
-  - body：`{ name, grade?, semester?, subject? }`；本期 `subject` 只允许 `english`，年级/学期可省略。
-  - 返回：`{ id, name, kind:"wordbook", subject, grade, semester, unitId, unitName }`；未提供年级/学期时返回 `null`。
-- `PATCH /api/vocab/textbooks/{id}`
-  - 只允许修改 `source_key` 以 `vocab-wordbook:` 开头的英语词书；`name`、`grade`、`semester` 至少提供一个，`grade/semester` 可传 `null` 清除。
-  - 内置英语教材返回 `409 VOCAB_WORDBOOK_PROTECTED`；不存在或学科不符返回 `404`。
-- `DELETE /api/vocab/textbooks/{id}`
-  - 必须携带 `X-Confirm-Delete: DELETE_VOCAB_WORDBOOK`；只允许删除用户自建英语词书。
-  - 单事务清理训练计划、单元、课文和 occurrence；共享单词的学习条目改挂其他 occurrence，仅属于该词书的条目及复习事件删除。
+- `GET /api/vocab/sources?subject=english|chinese`
+  - 返回 `{ subject, sourceType, sourceId, sourceName, isDefault, textbooks, wordbooks }`；英语同时返回教材与词书，语文 `wordbooks` 为空。
+- `POST /api/vocab/wordbooks`
+  - body：`{ name, subject?: "english" }`；名称 1～80 字符，不接收年级/学期。
+  - 返回：`{ id, name, kind:"wordbook", subject:"english", grade:null, semester:null }`；创建后自动设为当前学生的英语词源。
+- `PATCH /api/vocab/wordbooks/{id}`
+  - body：`{ name }`，只允许修改词书名称；不存在返回 `404`。
+- `DELETE /api/vocab/wordbooks/{id}`
+  - 必须携带 `X-Confirm-Delete: DELETE_VOCAB_WORDBOOK`。
+  - 单事务清理训练计划与 occurrence；共享单词的学习条目改挂其他 occurrence，仅属于该词书的条目及复习事件删除；正在使用该词书的学生清除英语词源设置并回退到默认教材选择。
 - `GET /api/vocab/textbooks?subject=`
-  - 返回该科教材与独立词书；每项含 `kind: "textbook" | "wordbook"` 和 `subject`，独立词书未填写年级/学期时为 `null`。
-- `POST /api/vocab/textbooks/{id}/import`
-  - body：`{ text, unitId?, listType? }`。
+  - 返回该科教材（不含词书）与当前语文教材编号；英语当前学习源请用 `sources`。
+- `POST /api/vocab/wordbooks/{id}/import`
+  - body：`{ text, listType? }`；词书导入不接收 `unitId`。
   - 支持 Markdown / TSV / CSV；表头：`单词`、`音标`、`中文含义`、`英文例句`、`例句中文`、`词性`。额外列忽略；`词性` 原文保存不拆分。
-  - 按行部分成功：返回 `{ imported, skipped, failed, total, rows:[{ line, status, word, reason? }] }`，`line` 为原文件行号。
+  - 按行部分成功：返回 `{ wordbookId, wordbookName, imported, skipped, failed, total, rows:[{ line, status, word, reason? }] }`，`line` 为原文件行号。
   - 同一词书重复单词不重复挂载；同一次导入中重复单词计入 `skipped`。
-  - 新词首次导入写入主释义；已有词再次导入只写本册 occurrence 释义。导入成功后同时为当前学生建立/复用复习条目。
-- `GET /api/vocab/occurrences?textbookId=&page=&pageSize=&query=`
-  - 默认 `page=1`、`pageSize=20`，上限 100；`query` 同时匹配单词与中文含义（英语优先本册释义）。
-  - 返回在原有字段上增加 `page/pageSize/total/units`；教材的 `units` 为该教材全部单元；独立词书的 `units` 仅含内部“全书”容器，UI 不展示。
+- `GET /api/vocab/occurrences?textbookId=|wordbookId=&page=&pageSize=&query=`
+  - 默认 `page=1`、`pageSize=20`，上限 100；`query` 同时匹配单词与中文含义（英语优先本册/本词书释义）。
+  - 返回在原有字段上增加 `page/pageSize/total/units`；词书无单元，`units` 为空数组。
+- `PUT /api/vocab/settings`
+  - 在原有字段上支持 `englishSourceType`（`textbook | wordbook`）与 `englishWordbookId`；响应增加 `englishSource: { type, id }`。
+- `GET/PUT /api/vocab/training-plan`
+  - 学习源用 `textbookId` 或 `wordbookId`；响应增加 `sourceType/sourceId/bookName/wordbookId`。
 - `PATCH /api/vocab/occurrences/{id}`
-  - 英语 `meaning/phonetic/pos/exampleEn/exampleZh` 默认只改本册 occurrence。
-  - `promoteMainMeaning: true` 时才把本册释义写回主词条；不传或 false 不触碰主释义。
+  - 英语 `meaning/phonetic/pos/exampleEn/exampleZh` 默认只改本条 occurrence。
+  - `promoteMainMeaning: true` 时才把本条释义写回主词条；不传或 false 不触碰主释义。
 
 ### 9.3 兼容与限制
 
 - 语文字词、旧 `POST /api/vocab/items`、复习、掌握度、e-ink 接口行为不变。
-- 响应对旧调用方为增补字段；`textbookId` 查询改为默认 20 条/页。
-- 本期只做英语词书自建与单表导入；不做多学生切换、云端同步、自动音标/例句生成。
+- 旧词书数据由 migration 27 自动迁移：ID 不变，设置、计划、occurrence 与学习条目一并改挂；备份/恢复按普通 SQLite 数据库处理即可。
+- 内置英语教材仍出现在英语单词页用于查看；教材单词请在词书中导入（界面会拒绝向教材导入并提示改用词书）。
+- 本期只做单学生当前词源切换；不做多学生切换 UI、云端同步、自动音标/例句生成。
 - 失败行通过 SQLite savepoint 回滚，不会留下半行词条或空壳 occurrence。
-
 ## 10. 英语单词训练营（migration 20）
 
 - 训练营内选择英语教材或词书，选择同步写入现有英语教材设置；切换词书时弹出计划设置。

@@ -32,9 +32,9 @@ async function api(server, pathname, { method = "GET", body } = {}) {
 }
 
 async function createBook(server, name = "六年级英语词书") {
-  const response = await api(server, "/api/vocab/textbooks", {
+  const response = await api(server, "/api/vocab/wordbooks", {
     method: "POST",
-    body: { name, grade: 6, semester: "upper" }
+    body: { name }
   });
   assert.equal(response.status, 201);
   return response.data;
@@ -52,40 +52,39 @@ const NINE_ROWS = `| 单词 | 音标 | 中文含义 | 英文例句 | 例句中�
 | lemon | ˈlemən | 柠檬 | Lemon tastes sour. | 柠檬尝起来很酸。 | n. |
 | mango | ˈmæŋɡəʊ | 芒果 | Mango is a fruit. | 芒果是一种水果。 | n. |`;
 
-test("新建英语词书会出现在英语单词页并默认创建全书容器", async () => {
+test("新建英语词书出现在词书列表且不写入教材表", async () => {
   await withVocabServer(async (server) => {
     const book = await createBook(server);
     assert.equal(book.subject, "english");
     assert.equal(book.kind, "wordbook");
-    assert.equal(book.unitName, "全书");
-    assert.ok(book.unitId);
+    assert.equal(book.grade, null);
+    assert.equal(book.semester, null);
 
-    const list = await api(server, "/api/vocab/textbooks?subject=english");
+    const list = await api(server, "/api/vocab/sources?subject=english");
     assert.equal(list.status, 200);
-    assert.equal(list.data.currentTextbookId, book.id);
+    assert.equal(list.data.sourceType, "wordbook");
+    assert.equal(list.data.sourceId, book.id);
+    assert.deepEqual(list.data.textbooks, []);
     assert.deepEqual(
-      list.data.textbooks.map((item) => [
-        item.id,
-        item.name,
-        item.kind,
-        item.grade,
-        item.semester
-      ]),
-      [[book.id, book.name, "wordbook", 6, "upper"]]
+      list.data.wordbooks.map((item) => [item.id, item.name]),
+      [[book.id, book.name]]
     );
+
+    const textbooks = await api(server, "/api/vocab/textbooks?subject=english");
+    assert.deepEqual(textbooks.data.textbooks, []);
 
     const occurrences = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${book.id}`
+      `/api/vocab/occurrences?wordbookId=${book.id}`
     );
     assert.equal(occurrences.status, 200);
     assert.equal(occurrences.data.total, 0);
     assert.deepEqual(occurrences.data.items, []);
-    assert.deepEqual(occurrences.data.units, [{ id: book.unitId, name: "全书" }]);
+    assert.deepEqual(occurrences.data.units, []);
 
-    const invalid = await api(server, "/api/vocab/textbooks", {
+    const invalid = await api(server, "/api/vocab/wordbooks", {
       method: "POST",
-      body: { name: "语文词书", grade: 6, semester: "upper", subject: "chinese" }
+      body: { name: "语文词书", subject: "chinese" }
     });
     assert.equal(invalid.status, 400);
   });
@@ -93,7 +92,7 @@ test("新建英语词书会出现在英语单词页并默认创建全书容器",
 
 test("独立词书可不填年级学期并与教材区分", async () => {
   await withVocabServer(async (server) => {
-    const created = await api(server, "/api/vocab/textbooks", {
+    const created = await api(server, "/api/vocab/wordbooks", {
       method: "POST",
       body: { name: "PET 词汇" }
     });
@@ -102,17 +101,17 @@ test("独立词书可不填年级学期并与教材区分", async () => {
     assert.equal(created.data.grade, null);
     assert.equal(created.data.semester, null);
 
-    const list = await api(server, "/api/vocab/textbooks?subject=english");
-    const book = list.data.textbooks.find(
+    const list = await api(server, "/api/vocab/sources?subject=english");
+    const book = list.data.wordbooks.find(
       (item) => item.id === created.data.id
     );
     assert.equal(book.kind, "wordbook");
     assert.equal(book.grade, null);
     assert.equal(book.semester, null);
 
-    const invalid = await api(server, "/api/vocab/textbooks", {
+    const invalid = await api(server, "/api/vocab/wordbooks", {
       method: "POST",
-      body: { name: "无效词书", grade: 99 }
+      body: { name: "" }
     });
     assert.equal(invalid.status, 400);
   });
@@ -123,7 +122,7 @@ test("Markdown 9 行样例全部入库并保留例句与词性原文", async () 
     const book = await createBook(server);
     const imported = await api(
       server,
-      `/api/vocab/textbooks/${book.id}/import`,
+      `/api/vocab/wordbooks/${book.id}/import`,
       { method: "POST", body: { text: NINE_ROWS } }
     );
     assert.equal(imported.status, 200);
@@ -139,7 +138,7 @@ test("Markdown 9 行样例全部入库并保留例句与词性原文", async () 
 
     const list = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${book.id}`
+      `/api/vocab/occurrences?wordbookId=${book.id}`
     );
     assert.equal(list.data.total, 9);
     assert.equal(list.data.page, 1);
@@ -175,7 +174,7 @@ test("已有词再次导入只写本册释义，设为主释义必须显式操�
 
     assert.equal(
       (
-        await api(server, `/api/vocab/textbooks/${bookA.id}/import`, {
+        await api(server, `/api/vocab/wordbooks/${bookA.id}/import`, {
           method: "POST",
           body: { text: rowA }
         })
@@ -184,7 +183,7 @@ test("已有词再次导入只写本册释义，设为主释义必须显式操�
     );
     assert.equal(
       (
-        await api(server, `/api/vocab/textbooks/${bookB.id}/import`, {
+        await api(server, `/api/vocab/wordbooks/${bookB.id}/import`, {
           method: "POST",
           body: { text: rowB }
         })
@@ -194,7 +193,7 @@ test("已有词再次导入只写本册释义，设为主释义必须显式操�
 
     const bookBList = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${bookB.id}&query=apple`
+      `/api/vocab/occurrences?wordbookId=${bookB.id}&query=apple`
     );
     const occurrence = bookBList.data.items[0];
     assert.equal(occurrence.mainMeaning, "苹果");
@@ -215,21 +214,21 @@ test("已有词再次导入只写本册释义，设为主释义必须显式操�
 
     const bookAList = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${bookA.id}&query=apple`
+      `/api/vocab/occurrences?wordbookId=${bookA.id}&query=apple`
     );
     assert.equal(bookAList.data.items[0].mainMeaning, "苹果（主）");
     assert.equal(bookAList.data.items[0].meaning, "苹果");
 
     const reimportB = await api(
       server,
-      `/api/vocab/textbooks/${bookB.id}/import`,
+      `/api/vocab/wordbooks/${bookB.id}/import`,
       { method: "POST", body: { text: rowB } }
     );
     assert.equal(reimportB.data.imported, 0);
     assert.equal(reimportB.data.skipped, 1);
     const after = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${bookB.id}&query=apple`
+      `/api/vocab/occurrences?wordbookId=${bookB.id}&query=apple`
     );
     assert.equal(after.data.items[0].meaning, "苹果（主）");
   });
@@ -246,7 +245,7 @@ test("导入按行部分成功，失败行返回行号和原因，重复词不�
 | banana | bəˈnɑːnə | 香蕉 | Banana. | 香蕉。 | n. |`;
     const result = await api(
       server,
-      `/api/vocab/textbooks/${book.id}/import`,
+      `/api/vocab/wordbooks/${book.id}/import`,
       { method: "POST", body: { text: table } }
     );
     assert.equal(result.status, 200);
@@ -267,7 +266,7 @@ test("导入按行部分成功，失败行返回行号和原因，重复词不�
 
     const list = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${book.id}`
+      `/api/vocab/occurrences?wordbookId=${book.id}`
     );
     assert.equal(list.data.total, 2);
     assert.deepEqual(
@@ -277,7 +276,7 @@ test("导入按行部分成功，失败行返回行号和原因，重复词不�
 
     const missingHeader = await api(
       server,
-      `/api/vocab/textbooks/${book.id}/import`,
+      `/api/vocab/wordbooks/${book.id}/import`,
       { method: "POST", body: { text: "apple,苹果" } }
     );
     assert.equal(missingHeader.status, 400);
@@ -291,7 +290,7 @@ test("TSV 与 CSV（含引号逗号）均可导入", async () => {
 cat\tkæt\t猫\tThe cat sleeps.\t猫在睡觉。\tn.`;
     const tsvResult = await api(
       server,
-      `/api/vocab/textbooks/${book.id}/import`,
+      `/api/vocab/wordbooks/${book.id}/import`,
       { method: "POST", body: { text: tsv } }
     );
     assert.equal(tsvResult.data.imported, 1);
@@ -300,13 +299,13 @@ cat\tkæt\t猫\tThe cat sleeps.\t猫在睡觉。\tn.`;
 dog,kɒɡ,狗,"A dog, small",一只小狗,n.`;
     const csvResult = await api(
       server,
-      `/api/vocab/textbooks/${book.id}/import`,
+      `/api/vocab/wordbooks/${book.id}/import`,
       { method: "POST", body: { text: csv } }
     );
     assert.equal(csvResult.data.imported, 1);
     const list = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${book.id}&query=dog`
+      `/api/vocab/occurrences?wordbookId=${book.id}&query=dog`
     );
     assert.equal(list.data.items[0].exampleEn, "A dog, small");
   });
@@ -324,7 +323,7 @@ test("大体积 CSV 可一次导入 3099 个单词", async () => {
 
     const result = await api(
       server,
-      `/api/vocab/textbooks/${book.id}/import`,
+      `/api/vocab/wordbooks/${book.id}/import`,
       { method: "POST", body: { text } }
     );
     assert.equal(result.status, 200);
@@ -345,14 +344,14 @@ test("英语词书默认 20 条分页并支持单词与中文含义搜索", asyn
     }
     const result = await api(
       server,
-      `/api/vocab/textbooks/${book.id}/import`,
+      `/api/vocab/wordbooks/${book.id}/import`,
       { method: "POST", body: { text: lines.join("\n") } }
     );
     assert.equal(result.data.imported, 25);
 
     const first = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${book.id}`
+      `/api/vocab/occurrences?wordbookId=${book.id}`
     );
     assert.equal(first.data.total, 25);
     assert.equal(first.data.page, 1);
@@ -361,39 +360,39 @@ test("英语词书默认 20 条分页并支持单词与中文含义搜索", asyn
 
     const second = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${book.id}&page=2`
+      `/api/vocab/occurrences?wordbookId=${book.id}&page=2`
     );
     assert.equal(second.data.items.length, 5);
     assert.equal(second.data.items[0].word, "word21");
 
     const byWord = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${book.id}&query=word25`
+      `/api/vocab/occurrences?wordbookId=${book.id}&query=word25`
     );
     assert.equal(byWord.data.total, 1);
     assert.equal(byWord.data.items[0].word, "word25");
 
     const byMeaning = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${book.id}&query=含义17`
+      `/api/vocab/occurrences?wordbookId=${book.id}&query=含义17`
     );
     assert.equal(byMeaning.data.total, 1);
     assert.equal(byMeaning.data.items[0].word, "word17");
 
     const noMatch = await api(
       server,
-      `/api/vocab/occurrences?textbookId=${book.id}&query=不存在`
+      `/api/vocab/occurrences?wordbookId=${book.id}&query=不存在`
     );
     assert.equal(noMatch.data.total, 0);
     assert.deepEqual(noMatch.data.items, []);
 
     assert.equal(
-      (await api(server, `/api/vocab/occurrences?textbookId=${book.id}&pageSize=101`))
+      (await api(server, `/api/vocab/occurrences?wordbookId=${book.id}&pageSize=101`))
         .status,
       400
     );
     assert.equal(
-      (await api(server, `/api/vocab/occurrences?textbookId=${book.id}&page=0`))
+      (await api(server, `/api/vocab/occurrences?wordbookId=${book.id}&page=0`))
         .status,
       400
     );

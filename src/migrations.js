@@ -2804,6 +2804,216 @@ const QUESTION_BASIC_TYPES_CHECKSUM_SOURCE = JSON.stringify({
   schema: QUESTION_BASIC_TYPES_SCHEMA_SQL
 });
 
+const VOCAB_WORDBOOK_SOURCE_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS en_wordbooks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  INSERT OR IGNORE INTO en_wordbooks (id, name, created_at, updated_at)
+  SELECT id, display_name, created_at, updated_at
+  FROM textbooks
+  WHERE subject = 'english'
+    AND source_key LIKE 'vocab-wordbook:%';
+
+  ALTER TABLE vocab_settings
+  ADD COLUMN english_source_type TEXT NOT NULL DEFAULT 'textbook'
+    CHECK (english_source_type IN ('textbook', 'wordbook'));
+
+  ALTER TABLE vocab_settings
+  ADD COLUMN english_wordbook_id INTEGER
+    REFERENCES en_wordbooks(id) ON DELETE SET NULL;
+
+  UPDATE vocab_settings
+  SET english_source_type = 'wordbook',
+      english_wordbook_id = english_textbook_id,
+      english_textbook_id = NULL
+  WHERE english_textbook_id IN (
+    SELECT id FROM textbooks
+    WHERE subject = 'english' AND source_key LIKE 'vocab-wordbook:%'
+  );
+
+  CREATE TABLE vocab_training_plans_v27 (
+    student_id INTEGER NOT NULL,
+    source_type TEXT NOT NULL CHECK (source_type IN ('textbook', 'wordbook')),
+    source_id INTEGER NOT NULL,
+    started_on TEXT NOT NULL,
+    duration_days INTEGER NOT NULL CHECK (duration_days BETWEEN 1 AND 3650),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (student_id, source_type, source_id),
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  INSERT INTO vocab_training_plans_v27 (
+    student_id, source_type, source_id, started_on, duration_days,
+    created_at, updated_at
+  )
+  SELECT
+    student_id,
+    CASE
+      WHEN textbook_id IN (
+        SELECT id FROM textbooks
+        WHERE subject = 'english' AND source_key LIKE 'vocab-wordbook:%'
+      ) THEN 'wordbook'
+      ELSE 'textbook'
+    END,
+    textbook_id,
+    started_on,
+    duration_days,
+    created_at,
+    updated_at
+  FROM vocab_training_plans;
+
+  DROP TABLE vocab_training_plans;
+
+  ALTER TABLE vocab_training_plans_v27 RENAME TO vocab_training_plans;
+
+  CREATE TABLE en_occurrences_v27 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    term_id INTEGER NOT NULL,
+    textbook_id INTEGER,
+    unit_id INTEGER,
+    lesson_id INTEGER,
+    wordbook_id INTEGER,
+    list_type TEXT NOT NULL CHECK (list_type IN ('单词', '短语')),
+    position INTEGER NOT NULL DEFAULT 0,
+    meaning_zh TEXT NOT NULL DEFAULT '',
+    phonetic_in_book TEXT NOT NULL DEFAULT '',
+    pos_in_book TEXT NOT NULL DEFAULT '',
+    example_en_in_book TEXT NOT NULL DEFAULT '',
+    example_zh_in_book TEXT NOT NULL DEFAULT '',
+    review_status TEXT NOT NULL DEFAULT 'unreviewed'
+      CHECK (review_status IN ('unreviewed', 'self_reviewed', 'teacher_reviewed')),
+    source_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+      (textbook_id IS NOT NULL AND wordbook_id IS NULL AND unit_id IS NOT NULL)
+      OR (
+        textbook_id IS NULL AND wordbook_id IS NOT NULL
+        AND unit_id IS NULL AND lesson_id IS NULL
+      )
+    ),
+    FOREIGN KEY(term_id) REFERENCES en_terms(id) ON DELETE CASCADE,
+    FOREIGN KEY(textbook_id) REFERENCES textbooks(id) ON DELETE CASCADE,
+    FOREIGN KEY(wordbook_id) REFERENCES en_wordbooks(id) ON DELETE CASCADE,
+    FOREIGN KEY(unit_id) REFERENCES textbook_units(id) ON DELETE CASCADE,
+    FOREIGN KEY(lesson_id) REFERENCES textbook_lessons(id) ON DELETE SET NULL
+  );
+
+  INSERT INTO en_occurrences_v27 (
+    id, term_id, textbook_id, unit_id, lesson_id, wordbook_id, list_type,
+    position, meaning_zh, phonetic_in_book, pos_in_book, example_en_in_book,
+    example_zh_in_book, review_status, source_key, created_at, updated_at
+  )
+  SELECT
+    o.id,
+    o.term_id,
+    CASE WHEN is_wordbook.rowid IS NULL THEN o.textbook_id ELSE NULL END,
+    CASE WHEN is_wordbook.rowid IS NULL THEN o.unit_id ELSE NULL END,
+    CASE WHEN is_wordbook.rowid IS NULL THEN o.lesson_id ELSE NULL END,
+    CASE WHEN is_wordbook.rowid IS NULL THEN NULL ELSE o.textbook_id END,
+    o.list_type,
+    o.position,
+    o.meaning_zh,
+    o.phonetic_in_book,
+    o.pos_in_book,
+    o.example_en_in_book,
+    o.example_zh_in_book,
+    o.review_status,
+    o.source_key,
+    o.created_at,
+    o.updated_at
+  FROM en_occurrences o
+  LEFT JOIN textbooks is_wordbook
+    ON is_wordbook.id = o.textbook_id
+   AND is_wordbook.subject = 'english'
+   AND is_wordbook.source_key LIKE 'vocab-wordbook:%';
+
+  DROP TABLE en_occurrences;
+
+  ALTER TABLE en_occurrences_v27 RENAME TO en_occurrences;
+
+  CREATE UNIQUE INDEX idx_en_occurrences_textbook_unique
+  ON en_occurrences(
+    term_id, textbook_id, unit_id, COALESCE(lesson_id, 0), list_type
+  )
+  WHERE textbook_id IS NOT NULL;
+
+  CREATE UNIQUE INDEX idx_en_occurrences_wordbook_unique
+  ON en_occurrences(term_id, wordbook_id)
+  WHERE wordbook_id IS NOT NULL;
+
+  CREATE INDEX idx_en_occurrences_lesson
+  ON en_occurrences(textbook_id, unit_id, lesson_id, position);
+
+  CREATE INDEX idx_en_occurrences_wordbook
+  ON en_occurrences(wordbook_id, position, id);
+
+  DELETE FROM textbook_lessons
+  WHERE textbook_id IN (
+    SELECT id FROM textbooks
+    WHERE subject = 'english' AND source_key LIKE 'vocab-wordbook:%'
+  );
+
+  DELETE FROM textbook_units
+  WHERE textbook_id IN (
+    SELECT id FROM textbooks
+    WHERE subject = 'english' AND source_key LIKE 'vocab-wordbook:%'
+  );
+
+  DELETE FROM textbooks
+  WHERE subject = 'english' AND source_key LIKE 'vocab-wordbook:%';
+`;
+
+const VOCAB_WORDBOOK_SOURCE_REQUIRED_COLUMNS = {
+  en_wordbooks: ["id", "name", "created_at", "updated_at"],
+  en_occurrences: [
+    "id",
+    "term_id",
+    "textbook_id",
+    "unit_id",
+    "lesson_id",
+    "wordbook_id",
+    "list_type",
+    "position",
+    "meaning_zh",
+    "phonetic_in_book",
+    "pos_in_book",
+    "example_en_in_book",
+    "example_zh_in_book",
+    "review_status",
+    "source_key",
+    "created_at",
+    "updated_at"
+  ],
+  vocab_settings: [
+    "student_id",
+    "daily_limit",
+    "english_mode",
+    "chinese_textbook_id",
+    "english_textbook_id",
+    "english_source_type",
+    "english_wordbook_id",
+    "updated_at"
+  ],
+  vocab_training_plans: [
+    "student_id",
+    "source_type",
+    "source_id",
+    "started_on",
+    "duration_days",
+    "created_at",
+    "updated_at"
+  ]
+};
+
+const VOCAB_WORDBOOK_SOURCE_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_WORDBOOK_SOURCE_SCHEMA_SQL
+});
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -3139,8 +3349,23 @@ export const SCHEMA_MIGRATIONS = [
         assertRequiredColumns(db, table, columns);
       }
     }
+  },
+  {
+    version: 27,
+    name: "vocab_wordbook_source",
+    checksumSource: VOCAB_WORDBOOK_SOURCE_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(VOCAB_WORDBOOK_SOURCE_SCHEMA_SQL);
+      for (const [table, columns] of Object.entries(
+        VOCAB_WORDBOOK_SOURCE_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
   }
 ];
+
 
 function migrationChecksum(migration) {
   return createHash("sha256")

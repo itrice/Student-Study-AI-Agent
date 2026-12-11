@@ -1481,6 +1481,13 @@
                     </label>
                     <button
                       class="secondary-button"
+                      id="vocab-library-set-source"
+                      type="button"
+                    >
+                      设为当前词源
+                    </button>
+                    <button
+                      class="secondary-button"
                       id="vocab-wordbook-create"
                       type="button"
                       hidden
@@ -2094,27 +2101,9 @@
               required
             />
           </label>
-          <div class="form-row">
-            <label class="field">
-              <span>年级 <small>可选</small></span>
-              <input
-                id="vocab-wordbook-grade"
-                type="number"
-                min="1"
-                max="12"
-                placeholder="可选"
-              />
-            </label>
-            <label class="field">
-              <span>学期</span>
-              <select id="vocab-wordbook-semester">
-                <option value="">不限</option>
-                <option value="upper">上册</option>
-                <option value="lower">下册</option>
-                <option value="full">全册</option>
-              </select>
-            </label>
-          </div>
+          <p class="vocab-note" id="vocab-wordbook-note">
+            词书是独立词汇集合，不绑定年级、学期或单元。
+          </p>
         </div>
         <div class="dialog-footer">
           <div class="vocab-edit-actions">

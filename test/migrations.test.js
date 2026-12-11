@@ -77,7 +77,7 @@ function createLegacyDatabase(filePath) {
 test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   const repository = new LearningRepository();
 
-  assert.equal(repository.getSchemaVersion(), 26);
+  assert.equal(repository.getSchemaVersion(), 27);
   assert.equal(repository.lastBackupPath, null);
   assert.equal(repository.getStudent().name, "六年级同学");
   assert.equal(repository.getKnowledgePoints().length, 12);
@@ -115,7 +115,8 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
       "question_multisubject_subject",
       "question_intake_ocr_agent",
       "question_scan_async",
-      "question_basic_types_and_groups"
+      "question_basic_types_and_groups",
+      "vocab_wordbook_source"
     ]
   );
   assert.equal(migrations[0].checksum.length, 64);
@@ -142,9 +143,12 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   assert.equal(migrations[21].checksum.length, 64);
   assert.equal(migrations[22].checksum.length, 64);
   assert.equal(migrations[23].checksum.length, 64);
+  assert.equal(migrations[24].checksum.length, 64);
+  assert.equal(migrations[25].checksum.length, 64);
+  assert.equal(migrations[26].checksum.length, 64);
   assert.equal(
     Number(repository.db.prepare("PRAGMA user_version").get().user_version),
-    26
+    27
   );
 
   for (const table of [
@@ -165,7 +169,8 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
     "knowledge_chunks",
     "knowledge_reviews",
     "attachment_crops",
-    "vocab_training_plans"
+    "vocab_training_plans",
+    "en_wordbooks"
   ]) {
     assert.ok(
       repository.db
@@ -238,7 +243,7 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     createLegacyDatabase(databasePath);
 
     const repository = new LearningRepository(databasePath);
-    assert.equal(repository.getSchemaVersion(), 26);
+    assert.equal(repository.getSchemaVersion(), 27);
     assert.ok(repository.lastBackupPath);
     assert.equal(fs.existsSync(repository.lastBackupPath), true);
     assert.equal(fs.existsSync(`${repository.lastBackupPath}-wal`), false);
@@ -287,13 +292,13 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     repository.close();
     const reopened = new LearningRepository(databasePath);
     assert.equal(reopened.lastBackupPath, null);
-    assert.equal(reopened.getSchemaVersion(), 26);
+    assert.equal(reopened.getSchemaVersion(), 27);
     assert.equal(reopened.listMistakes().length, 1);
     assert.equal(
       reopened.db
         .prepare("SELECT COUNT(*) AS count FROM schema_migrations")
         .get().count,
-      26
+      27
     );
     reopened.close();
   });
@@ -306,8 +311,8 @@ test("已有 v1 数据库可以增量升级到最新版本", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 1);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 27);
+  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   assert.equal(
     db
       .prepare(
@@ -326,8 +331,8 @@ test("已有 v2 数据库可以增量升级到最新数据模型", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 2);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 27);
+  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   const toolColumns = new Set(
     db
       .prepare('PRAGMA table_info("tool_calls")')
@@ -353,8 +358,8 @@ test("已有 v3 数据库可以增量升级到最新数据模型", () => {
   assert.equal(getSchemaVersion(db), 3);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 27);
+  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   const mistakeColumns = new Set(
     db
       .prepare('PRAGMA table_info("mistakes")')
@@ -379,8 +384,8 @@ test("已有 v4 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 4);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 27);
+  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   assert.equal(
     db
       .prepare(
@@ -398,8 +403,8 @@ test("已有 v5 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 5);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 27);
+  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   assert.equal(
     db
       .prepare(
@@ -425,8 +430,8 @@ test("已有 v6 数据库可以增量升级到 v9 掌握证据模型", () => {
   assert.equal(getSchemaVersion(db), 6);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 27);
+  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   assert.equal(
     db
       .prepare(
@@ -529,7 +534,7 @@ test("v7 零作答旧题升级后补齐掌握证据且不重复回填", () => {
   );
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
+  assert.equal(result.toVersion, 27);
   const zeroEvidence = db
     .prepare(
       `SELECT evidence_type, attempt_id, previous_status, next_status
@@ -617,4 +622,171 @@ test("检测已执行迁移被修改和未知的未来版本", () => {
     /高于当前程序支持的版本/
   );
   futureDb.close();
+});
+test("v27 把词书教材转换为独立词书并保留设置、计划与错题关联", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  migrateDatabase(db, { migrations: SCHEMA_MIGRATIONS.slice(0, 26) });
+
+  const timestamp = "2026-01-01T00:00:00.000Z";
+  const studentId = Number(
+    db.prepare("SELECT id FROM students ORDER BY id LIMIT 1").get().id
+  );
+  const textbookId = Number(
+    db
+      .prepare(
+        `INSERT INTO textbooks
+         (textbook_key, edition_key, publisher, edition, grade, semester,
+          display_name, selectable, review_status, source_key, subject,
+          created_at, updated_at)
+         VALUES (?, ?, '自建', '用户词书', 0, 'full', ?, 1, 'unreviewed', ?,
+                 'english', ?, ?)`
+      )
+      .run(
+        "vocab-wordbook:english:legacy",
+        "vocab-wordbook:english:legacy:edition",
+        "旧词书",
+        "vocab-wordbook:english:legacy",
+        timestamp,
+        timestamp
+      ).lastInsertRowid
+  );
+  const unitId = Number(
+    db
+      .prepare(
+        `INSERT INTO textbook_units
+         (textbook_id, unit_no, title, position, review_status, source_key,
+          note, created_at, updated_at)
+         VALUES (?, 1, '全书', 1, 'unreviewed', '', '', ?, ?)`
+      )
+      .run(textbookId, timestamp, timestamp).lastInsertRowid
+  );
+  const termId = Number(
+    db
+      .prepare(
+        `INSERT INTO en_terms
+         (term, phonetic, pos, meaning_zh, example_en, example_zh,
+          created_at, updated_at)
+         VALUES ('apple', '', '', '苹果', '', '', ?, ?)`
+      )
+      .run(timestamp, timestamp).lastInsertRowid
+  );
+  const occurrenceId = Number(
+    db
+      .prepare(
+        `INSERT INTO en_occurrences
+         (term_id, textbook_id, unit_id, lesson_id, list_type, position,
+          meaning_zh, phonetic_in_book, pos_in_book, example_en_in_book,
+          example_zh_in_book, review_status, source_key, created_at,
+          updated_at)
+         VALUES (?, ?, ?, NULL, '单词', 1, '旧册苹果', '', '', '', '',
+                 'unreviewed', '', ?, ?)`
+      )
+      .run(termId, textbookId, unitId, timestamp, timestamp).lastInsertRowid
+  );
+  const itemId = Number(
+    db
+      .prepare(
+        `INSERT INTO vocab_items
+         (student_id, subject, term_id, interval_index, due_at, status,
+          consecutive_correct, lapses, source_occurrence_id,
+          last_reviewed_at, created_at, updated_at)
+         VALUES (?, 'english', ?, 0, NULL, 'active', 0, 0, ?, NULL, ?, ?)`
+      )
+      .run(studentId, termId, occurrenceId, timestamp, timestamp)
+      .lastInsertRowid
+  );
+  db.prepare(
+    `INSERT INTO vocab_settings
+     (student_id, daily_limit, english_mode, english_textbook_id, updated_at)
+     VALUES (?, 25, 'zh_to_en', ?, ?)
+     ON CONFLICT(student_id) DO UPDATE SET
+       english_textbook_id = excluded.english_textbook_id`
+  ).run(studentId, textbookId, timestamp);
+  db.prepare(
+    `INSERT INTO vocab_training_plans
+     (student_id, textbook_id, started_on, duration_days, created_at,
+      updated_at)
+     VALUES (?, ?, '2026-01-01', 30, ?, ?)`
+  ).run(studentId, textbookId, timestamp, timestamp);
+  migrateDatabase(db);
+  assert.equal(Number(getSchemaVersion(db)), 27);
+
+  const wordbook = db
+    .prepare("SELECT id, name FROM en_wordbooks WHERE id = ?")
+    .get(textbookId);
+  assert.deepEqual({ ...wordbook }, { id: textbookId, name: "旧词书" });
+
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS count FROM textbooks WHERE id = ?").get(
+      textbookId
+    ).count,
+    0
+  );
+  assert.equal(
+    db
+      .prepare("SELECT COUNT(*) AS count FROM textbook_units WHERE textbook_id = ?")
+      .get(textbookId).count,
+    0
+  );
+
+  const occurrence = db
+    .prepare(
+      `SELECT id, term_id, textbook_id, unit_id, wordbook_id
+       FROM en_occurrences WHERE id = ?`
+    )
+    .get(occurrenceId);
+  assert.deepEqual(
+    {
+      id: Number(occurrence.id),
+      term_id: Number(occurrence.term_id),
+      textbook_id: occurrence.textbook_id,
+      unit_id: occurrence.unit_id,
+      wordbook_id: Number(occurrence.wordbook_id)
+    },
+    {
+      id: occurrenceId,
+      term_id: termId,
+      textbook_id: null,
+      unit_id: null,
+      wordbook_id: textbookId
+    }
+  );
+
+  const item = db
+    .prepare("SELECT source_occurrence_id FROM vocab_items WHERE id = ?")
+    .get(itemId);
+  assert.equal(Number(item.source_occurrence_id), occurrenceId);
+
+  const settings = db
+    .prepare(
+      `SELECT english_textbook_id, english_source_type, english_wordbook_id
+       FROM vocab_settings WHERE student_id = ?`
+    )
+    .get(studentId);
+  assert.deepEqual(
+    {
+      english_textbook_id: settings.english_textbook_id,
+      english_source_type: settings.english_source_type,
+      english_wordbook_id: Number(settings.english_wordbook_id)
+    },
+    {
+      english_textbook_id: null,
+      english_source_type: "wordbook",
+      english_wordbook_id: textbookId
+    }
+  );
+
+  const plan = db
+    .prepare(
+      `SELECT source_type, source_id FROM vocab_training_plans
+       WHERE student_id = ?`
+    )
+    .get(studentId);
+  assert.deepEqual(
+    { source_type: plan.source_type, source_id: Number(plan.source_id) },
+    { source_type: "wordbook", source_id: textbookId }
+  );
+
+  db.close();
 });

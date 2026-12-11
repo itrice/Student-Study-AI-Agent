@@ -411,7 +411,7 @@ test("教材列表返回生效值与默认回退，设置接口校验教材归�
 
 test("英语训练计划按完成天数分配新词并将听写结果纳入间隔复习", async () => {
   await withModuleServer(async (server) => {
-    const createdBook = await api(server, "/api/vocab/textbooks", {
+    const createdBook = await api(server, "/api/vocab/wordbooks", {
       method: "POST",
       body: { name: "训练计划测试词书" }
     });
@@ -419,7 +419,7 @@ test("英语训练计划按完成天数分配新词并将听写结果纳入间�
     const textbookId = createdBook.data.id;
     const imported = await api(
       server,
-      `/api/vocab/textbooks/${textbookId}/import`,
+      `/api/vocab/wordbooks/${textbookId}/import`,
       {
         method: "POST",
         body: {
@@ -438,11 +438,11 @@ test("英语训练计划按完成天数分配新词并将听写结果纳入间�
 
     await api(server, "/api/vocab/settings", {
       method: "PUT",
-      body: { englishTextbookId: textbookId, dailyLimit: 5 }
+      body: { englishWordbookId: textbookId, dailyLimit: 5 }
     });
     const unplanned = await api(
       server,
-      `/api/vocab/training-plan?textbookId=${textbookId}`
+      `/api/vocab/training-plan?wordbookId=${textbookId}`
     );
     assert.equal(unplanned.status, 200);
     assert.equal(unplanned.data.totalWords, 6);
@@ -454,13 +454,13 @@ test("英语训练计划按完成天数分配新词并将听写结果纳入间�
 
     const invalid = await api(server, "/api/vocab/training-plan", {
       method: "PUT",
-      body: { textbookId, durationDays: 0 }
+      body: { wordbookId: textbookId, durationDays: 0 }
     });
     assert.equal(invalid.status, 400);
 
     const saved = await api(server, "/api/vocab/training-plan", {
       method: "PUT",
-      body: { textbookId, durationDays: 2 }
+      body: { wordbookId: textbookId, durationDays: 2 }
     });
     assert.equal(saved.status, 200);
     assert.equal(saved.data.durationDays, 2);
@@ -489,7 +489,7 @@ test("英语训练计划按完成天数分配新词并将听写结果纳入间�
     assert.equal(reviewed.status, 200);
     const updated = await api(
       server,
-      `/api/vocab/training-plan?textbookId=${textbookId}`
+      `/api/vocab/training-plan?wordbookId=${textbookId}`
     );
     assert.equal(updated.data.remainingNewWords, 5);
     assert.equal(updated.data.todayNewCount, 2);
@@ -514,7 +514,7 @@ test("英语训练计划按完成天数分配新词并将听写结果纳入间�
 test("复习已学只包含真实学习记录并保持分页、计数和教材口径一致", async () => {
   await withModuleServer(async (server) => {
     const { ids } = server;
-    const createdBook = await api(server, "/api/vocab/textbooks", {
+    const createdBook = await api(server, "/api/vocab/wordbooks", {
       method: "POST",
       body: { name: "复习已学口径测试词书" }
     });
@@ -522,7 +522,7 @@ test("复习已学只包含真实学习记录并保持分页、计数和教材�
     const textbookId = createdBook.data.id;
     const imported = await api(
       server,
-      `/api/vocab/textbooks/${textbookId}/import`,
+      `/api/vocab/wordbooks/${textbookId}/import`,
       {
         method: "POST",
         body: {
@@ -542,11 +542,11 @@ test("复习已学只包含真实学习记录并保持分页、计数和教材�
 
     await api(server, "/api/vocab/settings", {
       method: "PUT",
-      body: { englishTextbookId: textbookId, dailyLimit: 5 }
+      body: { englishWordbookId: textbookId, dailyLimit: 5 }
     });
     const savedPlan = await api(server, "/api/vocab/training-plan", {
       method: "PUT",
-      body: { textbookId, durationDays: 20 }
+      body: { wordbookId: textbookId, durationDays: 20 }
     });
     assert.equal(savedPlan.status, 200);
     assert.equal(savedPlan.data.todayNewCount, 5);
@@ -614,7 +614,7 @@ test("复习已学只包含真实学习记录并保持分页、计数和教材�
 
     const afterLearning = await api(
       server,
-      `/api/vocab/training-plan?textbookId=${textbookId}`
+      `/api/vocab/training-plan?wordbookId=${textbookId}`
     );
     assert.equal(afterLearning.data.activeReviewCount, 5);
     assert.equal(afterLearning.data.masteredReviewCount, 0);
@@ -676,7 +676,7 @@ test("复习已学只包含真实学习记录并保持分页、计数和教材�
     assert.equal(mastered.data.updated[0].status, "mastered");
     const afterMastery = await api(
       server,
-      `/api/vocab/training-plan?textbookId=${textbookId}`
+      `/api/vocab/training-plan?wordbookId=${textbookId}`
     );
     assert.equal(afterMastery.data.activeReviewCount, 4);
     assert.equal(afterMastery.data.masteredReviewCount, 1);

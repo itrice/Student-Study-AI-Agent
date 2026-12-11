@@ -3545,7 +3545,7 @@ async function loadSettings() {
     api("/api/curriculum/switches?limit=10"),
     api("/api/vocab/settings"),
     api("/api/vocab/textbooks?subject=chinese"),
-    api("/api/vocab/textbooks?subject=english")
+    api("/api/vocab/sources?subject=english")
   ]);
   if (curriculumResult.status === "fulfilled") {
     applyCurriculumData(curriculumResult.value);
@@ -6950,14 +6950,18 @@ function renderVocabTrainingCamp() {
   const edit = $("#vocab-training-plan-edit");
   const start = $("#vocab-training-start");
   const review = $("#vocab-training-review");
-  const books = vocab.trainingBooks?.textbooks || [];
-  const selectedId =
-    vocab.settings?.textbooks?.english ??
-    vocab.trainingBooks?.currentTextbookId ??
-    null;
+  const books = [
+    ...(vocab.trainingBooks?.textbooks || []),
+    ...(vocab.trainingBooks?.wordbooks || [])
+  ];
+  const selectedSource = vocab.settings?.englishSource ?? null;
+  const selectedKey =
+    selectedSource?.type && selectedSource?.id
+      ? vocabBookKey({ kind: selectedSource.type, id: selectedSource.id })
+      : null;
   select.replaceChildren();
   if (!books.length) {
-    const option = createElement("option", "", "尚无可用英语词书");
+    const option = createElement("option", "", "尚无可用英语教材或词书");
     option.value = "";
     select.append(option);
   } else {
@@ -6967,10 +6971,10 @@ function renderVocabTrainingCamp() {
         "",
         `${book.kind === "wordbook" ? "词书" : "教材"} · ${book.name}`
       );
-      option.value = String(book.id);
+      option.value = vocabBookKey(book);
       select.append(option);
     }
-    if (selectedId) select.value = String(selectedId);
+    if (selectedKey) select.value = selectedKey;
   }
   select.disabled = books.length === 0;
 
@@ -7032,11 +7036,17 @@ function openVocabTrainingPlanDialog(plan = state.vocab.trainingPlan) {
   if (!dialog.open) dialog.showModal();
 }
 
-async function switchVocabTrainingBook(textbookId) {
+async function switchVocabTrainingBook(bookKey) {
   try {
+    const parsed = parseVocabBookKey(bookKey);
+    if (!parsed.id) return;
+    const payload =
+      parsed.kind === "wordbook"
+        ? { englishSourceType: "wordbook", englishWordbookId: parsed.id }
+        : { englishSourceType: "textbook", englishTextbookId: parsed.id };
     const settings = await api("/api/vocab/settings", {
       method: "PUT",
-      body: JSON.stringify({ englishTextbookId: textbookId })
+      body: JSON.stringify(payload)
     });
     state.vocab.settings = settings;
     await Promise.all([loadVocabTextbookOptions(), loadVocab()]);
@@ -7049,14 +7059,17 @@ async function switchVocabTrainingBook(textbookId) {
 
 async function saveVocabTrainingPlan(event) {
   event.preventDefault();
-  const textbookId = Number($("#vocab-training-book").value);
+  const parsed = parseVocabBookKey($("#vocab-training-book").value);
+  if (!parsed.id) return;
   try {
+    const payload = {
+      durationDays: Number($("#vocab-training-days").value)
+    };
+    if (parsed.kind === "wordbook") payload.wordbookId = parsed.id;
+    else payload.textbookId = parsed.id;
     const plan = await api("/api/vocab/training-plan", {
       method: "PUT",
-      body: JSON.stringify({
-        textbookId,
-        durationDays: Number($("#vocab-training-days").value)
-      })
+      body: JSON.stringify(payload)
     });
     state.vocab.trainingPlan = plan;
     $("#vocab-training-plan-dialog").close();
@@ -7353,12 +7366,23 @@ function vocabLibraryBookKey(subject) {
   return `${VOCAB_LIBRARY_BOOK_KEY}:${subject}`;
 }
 
-function readVocabLibraryBook(subject, textbooks) {
+function vocabBookKey(book) {
+  const kind = book.kind === "wordbook" ? "wordbook" : "textbook";
+  return `${kind === "wordbook" ? "w" : "t"}:${book.id}`;
+}
+
+function parseVocabBookKey(key) {
+  const [prefix, rawId] = String(key ?? "").split(":");
+  return {
+    kind: prefix === "w" ? "wordbook" : "textbook",
+    id: Number(rawId) || null
+  };
+}
+
+function readVocabLibraryBook(subject, books) {
   try {
-    const stored = Number(window.localStorage.getItem(vocabLibraryBookKey(subject)));
-    if (textbooks.some((book) => book.id === stored)) return stored;
-    const legacy = Number(window.localStorage.getItem(VOCAB_LIBRARY_BOOK_KEY));
-    if (textbooks.some((book) => book.id === legacy)) return legacy;
+    const stored = window.localStorage.getItem(vocabLibraryBookKey(subject));
+    if (stored && books.some((book) => book.key === stored)) return stored;
   } catch (error) {
     return null;
   }
@@ -7380,7 +7404,7 @@ function writeVocabLibraryBook(subject, textbookId) {
 
 function vocabLibrarySelectedBook() {
   const lib = state.vocab.library;
-  return lib.textbooks.find((book) => book.id === lib.textbookId) || null;
+  return lib.textbooks.find((book) => book.key === lib.textbookId) || null;
 }
 
 function vocabLibraryIsWordbook() {
@@ -7404,7 +7428,7 @@ function renderVocabLibraryHeading(subject) {
   const empty = $("#vocab-empty");
   if (empty) empty.textContent = config.empty;
   const bookLabel = $("#vocab-library-book-label");
-  if (bookLabel) bookLabel.textContent = english ? "当前词书" : "教材";
+  if (bookLabel) bookLabel.textContent = english ? "当前教材/词书" : "教材";
   const wordbookCreate = $("#vocab-wordbook-create");
   if (wordbookCreate) wordbookCreate.hidden = !english;
   const fileField = $("#vocab-import-file")?.closest(".vocab-import-file");
@@ -7433,14 +7457,14 @@ function renderVocabLibraryBookSelect() {
     optgroup.label = group.label;
     for (const book of groupBooks) {
       const option = createElement("option", "", book.name);
-      option.value = String(book.id);
+      option.value = book.key;
       option.title = book.name;
       optgroup.append(option);
     }
     select.append(optgroup);
   }
   select.disabled = books.length === 0;
-  if (lib.textbookId) select.value = String(lib.textbookId);
+  if (lib.textbookId) select.value = lib.textbookId;
 }
 
 function renderVocabLibraryPasteUnits() {
@@ -7588,25 +7612,55 @@ async function loadVocabLibrary() {
   const lib = state.vocab.library;
   const subject = VOCAB_LIBRARY_LABELS[lib.subject] ? lib.subject : "chinese";
   const requestId = ++lib.request;
-  const catalog = await api(`/api/vocab/textbooks?subject=${subject}`);
-  if (requestId !== lib.request) return;
+  let books = [];
+  let currentKey = null;
+  if (subject === "english") {
+    const sources = await api("/api/vocab/sources?subject=english");
+    if (requestId !== lib.request) return;
+    books = [
+      ...(sources.textbooks || []),
+      ...(sources.wordbooks || [])
+    ].map((book) => ({
+      ...book,
+      kind: book.kind || "textbook",
+      subject,
+      key: vocabBookKey(book)
+    }));
+    if (sources.sourceType && sources.sourceId) {
+      currentKey = vocabBookKey({
+        kind: sources.sourceType,
+        id: sources.sourceId
+      });
+    }
+  } else {
+    const catalog = await api(`/api/vocab/textbooks?subject=${subject}`);
+    if (requestId !== lib.request) return;
+    books = (catalog.textbooks || []).map((book) => ({
+      ...book,
+      kind: "textbook",
+      subject,
+      key: vocabBookKey({ kind: "textbook", id: book.id })
+    }));
+    if (catalog.currentTextbookId) {
+      currentKey = vocabBookKey({
+        kind: "textbook",
+        id: catalog.currentTextbookId
+      });
+    }
+  }
   lib.subject = subject;
-  lib.textbooks = (catalog.textbooks || []).map((book) => ({
-    ...book,
-    kind: book.kind || "textbook",
-    subject
-  }));
+  lib.textbooks = books;
   lib.page = 1;
   lib.query = "";
   const search = $("#vocab-library-search-input");
   if (search) search.value = "";
-  const stored = readVocabLibraryBook(subject, lib.textbooks);
+  const stored = readVocabLibraryBook(subject, books);
   const book =
-    lib.textbooks.find((entry) => entry.id === stored) ||
-    lib.textbooks.find((entry) => entry.id === catalog.currentTextbookId) ||
-    lib.textbooks[0] ||
+    books.find((entry) => entry.key === stored) ||
+    books.find((entry) => entry.key === currentKey) ||
+    books[0] ||
     null;
-  lib.textbookId = book ? book.id : null;
+  lib.textbookId = book ? book.key : null;
   lib.pasteUnitId = null;
   lib.total = 0;
   lib.units = [];
@@ -7620,8 +7674,8 @@ async function loadVocabLibrary() {
 async function loadVocabLibraryData() {
   const lib = state.vocab.library;
   const requestId = ++lib.dataRequest;
-  const { textbookId, subject, page, pageSize, query } = lib;
-  if (!textbookId || !subject) {
+  const { textbookId: bookKey, subject, page, pageSize, query } = lib;
+  if (!bookKey || !subject) {
     lib.occurrences = [];
     lib.itemsById = new Map();
     lib.total = 0;
@@ -7631,17 +7685,22 @@ async function loadVocabLibraryData() {
     renderVocabOccurrences();
     return;
   }
+  const parsedKey = parseVocabBookKey(bookKey);
   const params = new URLSearchParams({
-    textbookId: String(textbookId),
     page: String(page),
     pageSize: String(pageSize)
   });
+  if (parsedKey.kind === "wordbook") {
+    params.set("wordbookId", String(parsedKey.id));
+  } else {
+    params.set("textbookId", String(parsedKey.id));
+  }
   if (query) params.set("query", query);
   const [occurrences, items] = await Promise.all([
     api(`/api/vocab/occurrences?${params.toString()}`),
     api(`/api/vocab/items?subject=${subject}`)
   ]);
-  if (requestId !== lib.dataRequest || lib.textbookId !== textbookId) return;
+  if (requestId !== lib.dataRequest || lib.textbookId !== bookKey) return;
   lib.occurrences = occurrences.items;
   lib.total = Number(occurrences.total ?? occurrences.items.length);
   lib.page = Number(occurrences.page ?? page);
@@ -7662,14 +7721,21 @@ async function loadVocab() {
     api(`/api/vocab/items?subject=${subject}`),
     api("/api/vocab/settings"),
     api(`/api/vocab/catalog?subject=${subject}`),
-    api("/api/vocab/textbooks?subject=english")
+    api("/api/vocab/sources?subject=english")
   ]);
   if (requestId !== vocab.request || subject !== vocab.subject) return;
-  const trainingBookId =
-    settings.textbooks.english || trainingBooks.currentTextbookId;
+  const trainingSource =
+    trainingBooks.sourceType && trainingBooks.sourceId
+      ? { type: trainingBooks.sourceType, id: trainingBooks.sourceId }
+      : null;
+  const planQuery = trainingSource
+    ? trainingSource.type === "wordbook"
+      ? `wordbookId=${trainingSource.id}`
+      : `textbookId=${trainingSource.id}`
+    : null;
   const trainingPlan =
-    subject === "english" && trainingBookId
-      ? await api(`/api/vocab/training-plan?textbookId=${trainingBookId}`)
+    subject === "english" && planQuery
+      ? await api(`/api/vocab/training-plan?${planQuery}`)
       : null;
   if (requestId !== vocab.request || subject !== vocab.subject) return;
   vocab.todayBySubject = { chinese: chineseToday, english: englishToday };
@@ -7717,13 +7783,19 @@ function renderVocabLibraryCards() {
       label.textContent = "加载中…";
       continue;
     }
+    if (subject === "english") {
+      label.textContent = options.sourceName
+        ? `${options.sourceType === "wordbook" ? "词书" : "教材"}：${
+            options.sourceName
+          }${options.isDefault ? "（自动）" : ""}`
+        : "暂无教材或词书";
+      continue;
+    }
     const current = (options.textbooks || []).find(
       (book) => book.id === options.currentTextbookId
     );
     label.textContent = current
-      ? `${current.kind === "wordbook" ? "词书" : "教材"}：${current.name}${
-          options.isDefault ? "（自动）" : ""
-        }`
+      ? `教材：${current.name}${options.isDefault ? "（自动）" : ""}`
       : "暂无教材";
   }
 }
@@ -7731,10 +7803,31 @@ function renderVocabLibraryCards() {
 async function loadVocabTextbookOptions() {
   const [chinese, english] = await Promise.all([
     api("/api/vocab/textbooks?subject=chinese"),
-    api("/api/vocab/textbooks?subject=english")
+    api("/api/vocab/sources?subject=english")
   ]);
   state.vocab.textbookOptions = { chinese, english };
   renderSettings();
+}
+
+async function applyVocabLibrarySource() {
+  const lib = state.vocab.library;
+  const book = vocabLibrarySelectedBook();
+  if (!book) return;
+  const payload =
+    lib.subject === "chinese"
+      ? { chineseTextbookId: book.id }
+      : book.kind === "wordbook"
+        ? { englishSourceType: "wordbook", englishWordbookId: book.id }
+        : { englishSourceType: "textbook", englishTextbookId: book.id };
+  const settings = await api("/api/vocab/settings", {
+    method: "PUT",
+    body: JSON.stringify(payload)
+  });
+  state.vocab.settings = settings;
+  state.vocab.learnKey = "";
+  await loadVocabTextbookOptions();
+  await loadVocab();
+  showToast("已切换当前词源");
 }
 
 async function applyVocabTextbook(subject, textbookId) {
@@ -7744,7 +7837,7 @@ async function applyVocabTextbook(subject, textbookId) {
       body: JSON.stringify(
         subject === "chinese"
           ? { chineseTextbookId: textbookId }
-          : { englishTextbookId: textbookId }
+          : { englishSourceType: "textbook", englishTextbookId: textbookId }
       )
     });
     state.vocab.settings = settings;
@@ -8323,9 +8416,9 @@ function bindVocabLibraryControls() {
   if (bookSelect) {
     bookSelect.addEventListener("change", (event) => {
       const lib = state.vocab.library;
-      const id = Number(event.target.value) || null;
-      const book = lib.textbooks.find((entry) => entry.id === id) || null;
-      lib.textbookId = book ? book.id : null;
+      const bookKey = event.target.value;
+      const book = lib.textbooks.find((entry) => entry.key === bookKey) || null;
+      lib.textbookId = book ? book.key : null;
       lib.subject = book ? book.subject : null;
       lib.pasteUnitId = null;
       lib.page = 1;
@@ -8335,6 +8428,12 @@ function bindVocabLibraryControls() {
       writeVocabLibraryBook(lib.subject, lib.textbookId);
       renderVocabLibraryPasteUnits();
       loadVocabLibraryData().catch((error) => showToast(error.message, true));
+    });
+  }
+  const setSource = $("#vocab-library-set-source");
+  if (setSource) {
+    setSource.addEventListener("click", () => {
+      applyVocabLibrarySource().catch((error) => showToast(error.message, true));
     });
   }
   const unitSelect = $("#vocab-paste-unit");
@@ -8405,8 +8504,6 @@ function bindVocabLibraryControls() {
   const wordbookCreate = $("#vocab-wordbook-create");
   const resetWordbookDialog = () => {
     $("#vocab-wordbook-name").value = "";
-    $("#vocab-wordbook-grade").value = "";
-    $("#vocab-wordbook-semester").value = "";
   };
   const closeWordbookDialog = () => {
     if (wordbookDialog?.open) wordbookDialog.close();
@@ -8440,15 +8537,9 @@ function bindVocabLibraryControls() {
       const submit = wordbookForm.querySelector('button[type="submit"]');
       setBusy(submit, true, "正在创建…");
       try {
-        const wordbook = await api("/api/vocab/textbooks", {
+        const wordbook = await api("/api/vocab/wordbooks", {
           method: "POST",
-          body: JSON.stringify({
-            name,
-            grade: $("#vocab-wordbook-grade").value
-              ? Number($("#vocab-wordbook-grade").value)
-              : null,
-            semester: $("#vocab-wordbook-semester").value || null
-          })
+          body: JSON.stringify({ name })
         });
         writeVocabLibraryBook("english", wordbook.id);
         await loadVocabLibrary();
@@ -8497,9 +8588,9 @@ function bindVocabModuleEvents() {
     moveVocabLearnUnit("next")
   );
   $("#vocab-training-book").addEventListener("change", (event) => {
-    const textbookId = Number(event.target.value);
-    if (textbookId) {
-      switchVocabTrainingBook(textbookId).catch((error) =>
+    const bookKey = event.target.value;
+    if (bookKey) {
+      switchVocabTrainingBook(bookKey).catch((error) =>
         showToast(error.message, true)
       );
     }
@@ -8622,19 +8713,20 @@ function bindEvents() {
     }
     const status = $("#vocab-paste-status");
     if (lib.subject === "english") {
-      if (!lib.textbookId) {
+      const book = vocabLibrarySelectedBook();
+      if (!book) {
         showToast("请先新建或选择英语词书", true);
+        return;
+      }
+      if (book.kind !== "wordbook") {
+        showToast("英语教材单词请在词书中导入", true);
         return;
       }
       if (status) status.textContent = "正在导入…";
       try {
-        const body = { text };
-        if (!vocabLibraryIsWordbook() && lib.pasteUnitId) {
-          body.unitId = lib.pasteUnitId;
-        }
         const result = await api(
-          `/api/vocab/textbooks/${lib.textbookId}/import`,
-          { method: "POST", body: JSON.stringify(body) }
+          `/api/vocab/wordbooks/${book.id}/import`,
+          { method: "POST", body: JSON.stringify({ text }) }
         );
         input.value = "";
         if (status) {

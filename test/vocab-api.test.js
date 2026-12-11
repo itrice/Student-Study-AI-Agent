@@ -963,7 +963,11 @@ test("教材目录只返回有数据的学科教材并保留单元课文顺序",
   await withVocabServer(async (server) => {
     const empty = await api(server, "/api/vocab/catalog?subject=chinese");
     assert.equal(empty.status, 200);
-    assert.deepEqual(empty.data, { textbooks: [] });
+    assert.deepEqual(empty.data, {
+      sourceType: null,
+      sourceId: null,
+      textbooks: []
+    });
   });
 
   await withVocabServer(
