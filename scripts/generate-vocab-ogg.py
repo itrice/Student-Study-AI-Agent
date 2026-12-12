@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT_ROOT = ROOT / "public" / "vocab-audio"
+OUTPUT_ROOT = Path(
+    os.environ.get("VOCAB_AUDIO_DIR", ROOT / "data" / "vocab-audio")
+).expanduser().resolve()
 MANIFEST_PATH = OUTPUT_ROOT / "manifest.json"
 FORMATS = ["mp3", "ogg"]
 

@@ -8,6 +8,7 @@ data:
   DB_PATH: /app/data/learning.sqlite
   ATTACHMENTS_DIR: /app/data/attachments
   BACKUP_DIR: /app/data/backups
+  VOCAB_AUDIO_DIR: /home/public/ssaa-data/vocab-audio
   TZ: Asia/Shanghai
   OCR_BASE_URL: http://student-study-ai-agent-ocr.student-study-ai-agent-ocr.svc.cluster.local:8000
   OCR_TIMEOUT_MS: "60000"
