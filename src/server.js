@@ -75,6 +75,10 @@ const serverStartedAt = new Date().toISOString();
 const host = process.env.HOST || "127.0.0.1";
 const databasePath =
   process.env.DB_PATH || path.join(projectRoot, "data", "learning.sqlite");
+const vocabAudioDirectory = path.resolve(
+  process.env.VOCAB_AUDIO_DIR ||
+    path.join(path.dirname(databasePath), "vocab-audio")
+);
 const attachmentsDirectory = process.env.ATTACHMENTS_DIR
   ? path.resolve(process.env.ATTACHMENTS_DIR)
   : undefined;
@@ -83,7 +87,7 @@ const repository = createRepository(databasePath, {
 });
 const vocabStore = createVocabStore(repository.db);
 const vocabAudioCatalog = new VocabAudioCatalog({
-  rootDir: path.join(publicDir, "vocab-audio")
+  rootDir: vocabAudioDirectory
 });
 const learningTools = createLearningTools(repository);
 const llmGateway = createGatewayFromEnvironment(process.env);
@@ -3609,6 +3613,50 @@ async function serveAudioAsset(request, response, asset) {
   });
 }
 
+async function serveVocabAudioStatic(request, response, pathname) {
+  const requested = pathname.slice("/vocab-audio".length) || "/";
+  const resolved = path.resolve(vocabAudioDirectory, `.${requested}`);
+  if (!resolved.startsWith(`${vocabAudioDirectory}${path.sep}`)) {
+    throw new HttpError(403, "禁止访问");
+  }
+  const extension = path.extname(resolved).toLowerCase();
+  if (requested === "/manifest.json") {
+    try {
+      const content = await fs.readFile(resolved);
+      response.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": content.length,
+        "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff"
+      });
+      response.end(content);
+      return;
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        throw new HttpError(404, "音频清单不存在");
+      }
+      throw error;
+    }
+  }
+  if (extension !== ".mp3" && extension !== ".ogg") {
+    throw new HttpError(404, "页面不存在");
+  }
+  try {
+    const stats = await fs.stat(resolved);
+    if (!stats.isFile()) throw new HttpError(404, "页面不存在");
+    return serveAudioAsset(request, response, {
+      path: resolved,
+      size: stats.size,
+      contentType: MIME_TYPES[extension]
+    });
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new HttpError(404, "页面不存在");
+    }
+    throw error;
+  }
+}
+
 async function serveStatic(request, response, pathname, extraHeaders = {}) {
   const requested = pathname === "/" ? "/index.html" : pathname;
   const resolved = path.resolve(publicDir, `.${requested}`);
@@ -3618,14 +3666,6 @@ async function serveStatic(request, response, pathname, extraHeaders = {}) {
 
   try {
     const extension = path.extname(resolved).toLowerCase();
-    if (extension === ".mp3" || extension === ".ogg") {
-      const stats = await fs.stat(resolved);
-      return serveAudioAsset(request, response, {
-        path: resolved,
-        size: stats.size,
-        contentType: MIME_TYPES[extension]
-      });
-    }
     let content = await fs.readFile(resolved);
     if (requested === "/index.html") {
       const build = await getBuildInfo();
@@ -3663,11 +3703,12 @@ const server = http.createServer(async (request, response) => {
     ) {
       await handleApi(request, response, url);
     } else if (request.method === "GET") {
-      await serveStatic(
-        request,
-        response,
-        decodeURIComponent(url.pathname)
-      );
+      const pathname = decodeURIComponent(url.pathname);
+      if (pathname.startsWith("/vocab-audio/")) {
+        await serveVocabAudioStatic(request, response, pathname);
+      } else {
+        await serveStatic(request, response, pathname);
+      }
     } else {
       throw new HttpError(405, "不支持该请求");
     }

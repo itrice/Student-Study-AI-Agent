@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 import sys
 import subprocess
 from pathlib import Path
@@ -21,7 +22,9 @@ CATALOGS = {
     "zh": ROOT / "data" / "vocab" / "pep-zh-6-upper.json",
     "en": ROOT / "data" / "vocab" / "pep-en-6-upper.json",
 }
-OUTPUT_ROOT = ROOT / "public" / "vocab-audio"
+OUTPUT_ROOT = Path(
+    os.environ.get("VOCAB_AUDIO_DIR", ROOT / "data" / "vocab-audio")
+).expanduser().resolve()
 MANIFEST_PATH = OUTPUT_ROOT / "manifest.json"
 VOICES = {
     "zh": "zh-CN-XiaoxiaoNeural",
