@@ -355,3 +355,111 @@ test("匿名请求不能回退默认家庭，家庭 B 不能读写家庭 A 的�
     removeTemporaryDirectory(directory);
   }
 });
+
+test("扫描导入幂等键按孩子作用域隔离，不同家庭相同 key 不冲突", () => {
+  const repository = new LearningRepository(":memory:");
+  const familyA = repository.createFamily({ name: "导入隔离家庭 A" });
+  const familyB = repository.createFamily({ name: "导入隔离家庭 B" });
+  const userA = repository.createFamilyUser({
+    familyId: familyA.id,
+    loginName: "import-isolation-a",
+    passwordHash: TEST_PASSWORD_HASH
+  });
+  const userB = repository.createFamilyUser({
+    familyId: familyB.id,
+    loginName: "import-isolation-b",
+    passwordHash: TEST_PASSWORD_HASH
+  });
+  const studentA = repository.createFamilyStudent({
+    familyId: familyA.id,
+    name: "导入孩子 A",
+    grade: 5
+  });
+  const studentB = repository.createFamilyStudent({
+    familyId: familyB.id,
+    name: "导入孩子 B",
+    grade: 6
+  });
+  const contextA = contextFor(familyA.id, userA.id);
+  const contextB = contextFor(familyB.id, userB.id);
+
+  function createScan(context, suffix, sha) {
+    return runWithTenantContext(context, () => {
+      const attachment = repository.insertAttachment({
+        storageKey: `${suffix}.png`,
+        mimeType: "image/png",
+        byteSize: 10,
+        width: 2,
+        height: 2,
+        sha256: sha.repeat(64),
+        originalName: `${suffix}.png`,
+        kind: "question"
+      });
+      return repository.createQuestionScanTask({
+        subject: "math",
+        attachmentIds: [attachment.id],
+        status: "ready",
+        candidates: [
+          {
+            text: `候选题 ${suffix}`,
+            questionType: "short_answer",
+            suggestedAnswer: "1",
+            completenessStatus: "complete",
+            region: { x: 0, y: 0, width: 1, height: 1 }
+          }
+        ]
+      });
+    });
+  }
+
+  try {
+    const scanA = createScan(contextA, "import-a", "a");
+    const scanB = createScan(contextB, "import-b", "b");
+    const candidateA = scanA.candidates[0];
+    const candidateB = scanB.candidates[0];
+    const requestA = { candidateIds: [candidateA.id] };
+    const requestB = { candidateIds: [candidateB.id] };
+
+    const batchA = runWithTenantContext(contextA, () =>
+      repository.beginQuestionScanImportBatch({
+        scanId: scanA.id,
+        idempotencyKey: "shared-import-key",
+        request: requestA
+      })
+    );
+    assert.equal(batchA.scanId, scanA.id);
+
+    const replayA = runWithTenantContext(contextA, () =>
+      repository.beginQuestionScanImportBatch({
+        scanId: scanA.id,
+        idempotencyKey: "shared-import-key",
+        request: requestA
+      })
+    );
+    assert.equal(replayA.id, batchA.id);
+
+    const batchB = runWithTenantContext(contextB, () =>
+      repository.beginQuestionScanImportBatch({
+        scanId: scanB.id,
+        idempotencyKey: "shared-import-key",
+        request: requestB
+      })
+    );
+    assert.notEqual(batchB.id, batchA.id);
+    assert.equal(batchB.scanId, scanB.id);
+
+    const readA = runWithTenantContext(contextA, () =>
+      repository.getQuestionScanImportBatch("shared-import-key")
+    );
+    assert.equal(readA.id, batchA.id);
+    assert.equal(readA.scanId, scanA.id);
+    const readB = runWithTenantContext(contextB, () =>
+      repository.getQuestionScanImportBatch("shared-import-key")
+    );
+    assert.equal(readB.id, batchB.id);
+    assert.equal(readB.scanId, scanB.id);
+    assert.notEqual(studentA.id, studentB.id);
+  } finally {
+    repository.close();
+  }
+});

@@ -3257,6 +3257,55 @@ const M11_ACCEPTANCE_FIXES_CHECKSUM_SOURCE = JSON.stringify({
   questionSourceField: "source_json"
 });
 
+const M11_IMPORT_IDEMPOTENCY_SCOPE_SCHEMA_SQL = `
+  CREATE TABLE question_scan_import_batches_v30 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_task_id INTEGER NOT NULL,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_json TEXT NOT NULL DEFAULT '{}',
+    response_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'in_progress'
+      CHECK (status IN ('in_progress', 'completed', 'failed')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    FOREIGN KEY(scan_task_id)
+      REFERENCES question_scan_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id)
+      REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id)
+      REFERENCES students(id) ON DELETE CASCADE,
+    UNIQUE(student_id, idempotency_key)
+  );
+
+  INSERT INTO question_scan_import_batches_v30 (
+    id, scan_task_id, family_id, student_id, idempotency_key,
+    request_json, response_json, status, created_at, updated_at,
+    completed_at
+  )
+  SELECT
+    b.id, b.scan_task_id, s.family_id, t.student_id, b.idempotency_key,
+    b.request_json, b.response_json, b.status, b.created_at, b.updated_at,
+    b.completed_at
+  FROM question_scan_import_batches b
+  JOIN question_scan_tasks t ON t.id = b.scan_task_id
+  JOIN students s ON s.id = t.student_id;
+
+  DROP TABLE question_scan_import_batches;
+  ALTER TABLE question_scan_import_batches_v30
+  RENAME TO question_scan_import_batches;
+
+  CREATE INDEX idx_question_scan_import_batches_student
+  ON question_scan_import_batches(student_id, idempotency_key);
+`;
+
+const M11_IMPORT_IDEMPOTENCY_SCOPE_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M11_IMPORT_IDEMPOTENCY_SCOPE_SCHEMA_SQL,
+  importIdempotencyScope: "student"
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -3799,6 +3848,19 @@ export const SCHEMA_MIGRATIONS = [
     up(db) {
       db.exec(M11_ACCEPTANCE_FIXES_SCHEMA_SQL);
       assertRequiredColumns(db, "question_versions", ["source_json"]);
+    }
+  },
+  {
+    version: 30,
+    name: "m11_import_idempotency_scope",
+    checksumSource: M11_IMPORT_IDEMPOTENCY_SCOPE_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(M11_IMPORT_IDEMPOTENCY_SCOPE_SCHEMA_SQL);
+      assertRequiredColumns(db, "question_scan_import_batches", [
+        "family_id",
+        "student_id"
+      ]);
     }
   }
 ];

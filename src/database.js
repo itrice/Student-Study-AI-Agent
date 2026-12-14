@@ -8719,12 +8719,22 @@ export class LearningRepository {
   }
 
   getQuestionScanImportBatch(idempotencyKey) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
+    const student = familyId ? this.getStudent() : null;
+    if (familyId && !student) return null;
     const row = this.db
       .prepare(
         `SELECT * FROM question_scan_import_batches
-         WHERE idempotency_key = ?`
+         WHERE idempotency_key = ?
+           AND (? IS NULL OR student_id = ?)`
       )
-      .get(String(idempotencyKey || ""));
+      .get(
+        String(idempotencyKey || ""),
+        student?.id ?? null,
+        student?.id ?? null
+      );
     if (!row) return null;
     return {
       id: row.id,
@@ -8767,16 +8777,27 @@ export class LearningRepository {
       return existing;
     }
     const timestamp = nowIso();
+    const student = this.getStudent();
+    const familyId = student?.familyId ?? null;
+    if (!student || !familyId) {
+      throw new LearningValidationError(
+        "TENANT_CONTEXT_REQUIRED",
+        "导入批次需要孩子和家庭上下文"
+      );
+    }
     try {
       const result = this.db
         .prepare(
           `INSERT INTO question_scan_import_batches (
-            scan_task_id, idempotency_key, request_json, response_json,
-            status, created_at, updated_at, completed_at
-          ) VALUES (?, ?, ?, '{}', 'in_progress', ?, ?, NULL)`
+            scan_task_id, family_id, student_id, idempotency_key,
+            request_json, response_json, status, created_at, updated_at,
+            completed_at
+          ) VALUES (?, ?, ?, ?, ?, '{}', 'in_progress', ?, ?, NULL)`
         )
         .run(
           Number(scanId),
+          familyId,
+          student.id,
           String(idempotencyKey),
           JSON.stringify(request),
           timestamp,
