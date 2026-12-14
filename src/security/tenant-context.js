@@ -70,7 +70,7 @@ export function assertStudentAccess(context, student) {
 export function resolveRequestTenantContext({
   repository,
   headers = {},
-  allowDefaultFamily = true
+  allowDefaultFamily = false
 } = {}) {
   const token = String(headers[TENANT_SESSION_HEADER] || "").trim();
   if (token) {

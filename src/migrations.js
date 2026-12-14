@@ -3242,6 +3242,21 @@ const FAMILY_AUTH_MANAGEMENT_CHECKSUM_SOURCE = JSON.stringify({
   questionLayering: "public-family-versioned"
 });
 
+const M11_ACCEPTANCE_FIXES_SCHEMA_SQL = `
+  ALTER TABLE question_versions ADD COLUMN source_json TEXT NOT NULL DEFAULT '{}';
+
+  DROP INDEX IF EXISTS idx_question_scan_tasks_idempotency;
+  CREATE UNIQUE INDEX idx_question_scan_tasks_idempotency
+  ON question_scan_tasks(student_id, idempotency_key)
+  WHERE idempotency_key <> '';
+`;
+
+const M11_ACCEPTANCE_FIXES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M11_ACCEPTANCE_FIXES_SCHEMA_SQL,
+  scanIdempotencyScope: "student",
+  questionSourceField: "source_json"
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -3775,6 +3790,15 @@ export const SCHEMA_MIGRATIONS = [
       )) {
         assertRequiredColumns(db, table, columns);
       }
+    }
+  },
+  {
+    version: 29,
+    name: "m11_acceptance_fixes",
+    checksumSource: M11_ACCEPTANCE_FIXES_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M11_ACCEPTANCE_FIXES_SCHEMA_SQL);
+      assertRequiredColumns(db, "question_versions", ["source_json"]);
     }
   }
 ];

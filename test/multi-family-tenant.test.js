@@ -6,6 +6,7 @@ import {
   TenantAccessError,
   assertFamilyAccess,
   assertStudentAccess,
+  createTenantContext,
   resolveRequestTenantContext
 } from "../src/security/tenant-context.js";
 
@@ -76,19 +77,23 @@ test("家长会话解析为不可跨家庭的租户上下文", () => {
   assert.equal(familyStudents[0].id, student.id);
 
   const defaultContext = resolveRequestTenantContext({ repository });
-  assert.equal(defaultContext.source, "legacy_default");
-  const defaultStudent = repository.getStudent(null, defaultContext);
+  assert.equal(defaultContext, null);
+  const legacyContext = createTenantContext({
+    familyId: repository.getDefaultFamily().id,
+    source: "legacy_default"
+  });
+  const defaultStudent = repository.getStudent(null, legacyContext);
   assert.notEqual(defaultStudent.id, student.id);
-  assert.equal(repository.getStudent(student.id, defaultContext), null);
+  assert.equal(repository.getStudent(student.id, legacyContext), null);
   assert.throws(
-    () => assertStudentAccess(defaultContext, student),
+    () => assertStudentAccess(legacyContext, student),
     (error) =>
       error instanceof TenantAccessError &&
       error.code === "FAMILY_ACCESS_DENIED" &&
       error.status === 403
   );
   assert.throws(
-    () => assertFamilyAccess(defaultContext, family.id),
+    () => assertFamilyAccess(legacyContext, family.id),
     /其他家庭/
   );
   assert.equal(assertStudentAccess(context, student).id, student.id);

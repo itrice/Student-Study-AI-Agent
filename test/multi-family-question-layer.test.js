@@ -97,10 +97,36 @@ test("公共题所有家庭可读，家庭题跨家庭不可见也不可写", ()
     scope: "public",
     subject: "math",
     grade: 5,
-    content: { question: "公共题：1 + 1 等于多少？", correctAnswer: "2" },
+    content: {
+      question: "公共题：1 + 1 等于多少？",
+      correctAnswer: "2",
+      source: "平台题库",
+      copyright: "平台自有版权"
+    },
     createdByType: "admin"
   });
   assert.equal(publicQuestion.ownerFamilyId, null);
+  assert.equal(publicQuestion.status, "draft");
+  assert.throws(
+    () =>
+      repository.createQuestionBankQuestion({
+        scope: "public",
+        subject: "math",
+        content: {
+          question: "公共题不能创建即发布",
+          source: "平台题库",
+          copyright: "平台自有版权"
+        },
+        status: "published",
+        createdByType: "admin"
+      }),
+    (error) => error.code === "PUBLIC_QUESTION_REVIEW_REQUIRED"
+  );
+  const publishedQuestion = repository.publishQuestionBankQuestion(
+    publicQuestion.id,
+    { publishedByType: "admin" }
+  );
+  assert.equal(publishedQuestion.status, "published");
 
   const familyQuestion = runWithTenantContext(contextA, () =>
     repository.createQuestionBankQuestion({
@@ -188,7 +214,7 @@ test("公共题所有家庭可读，家庭题跨家庭不可见也不可写", ()
   assert.equal(copied.scope, "family");
   assert.equal(copied.ownerFamilyId, familyA.id);
   assert.equal(copied.originQuestionId, publicQuestion.id);
-  assert.equal(copied.originVersionId, publicQuestion.currentVersionId);
+  assert.equal(copied.originVersionId, publishedQuestion.currentVersionId);
   assert.equal(
     runWithTenantContext(contextB, () =>
       repository.getQuestionBankQuestion(copied.id)

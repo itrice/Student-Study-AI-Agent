@@ -7106,7 +7106,7 @@ Object.assign(paths, {
     post: {
       tags: ["后台"],
       summary: "创建公共题",
-      description: "平台管理员创建公共题并发布首个不可变版本；家庭只能读取和使用。",
+      description: "平台管理员创建公共题草稿；来源和版权/授权说明齐全后才能发布。家庭只能读取已发布题目。",
       operationId: "createPublicQuestion",
       parameters: [
         { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
@@ -7119,7 +7119,10 @@ Object.assign(paths, {
           grade: { type: ["integer", "null"], minimum: 1, maximum: 12 },
           content: { type: "object", additionalProperties: true },
           textbookAlignments: { type: "array", items: { type: "object", additionalProperties: true } },
-          contentTags: { type: "array", items: { type: "string" } }
+          contentTags: { type: "array", items: { type: "string" } },
+          source: { description: "题目来源" },
+          copyright: { description: "版权说明" },
+          license: { description: "授权说明" }
         },
         additionalProperties: false
       }),
@@ -7133,8 +7136,8 @@ Object.assign(paths, {
   "/api/admin/question-bank/{id}/versions": {
     post: {
       tags: ["后台"],
-      summary: "发布公共题新版本",
-      description: "已发布内容不可原地修改；新增版本，历史错题继续引用旧版本。",
+      summary: "新增公共题版本",
+      description: "已发布内容不可原地修改；新增版本默认草稿，发布时校验来源和版权/授权说明。",
       operationId: "addPublicQuestionVersion",
       parameters: [
         idParameter("题目编号"),
@@ -7143,12 +7146,36 @@ Object.assign(paths, {
       requestBody: requestBody({
         type: "object",
         required: ["content"],
-        properties: { content: { type: "object", additionalProperties: true } },
+        properties: {
+          content: { type: "object", additionalProperties: true },
+          status: { type: "string", enum: ["draft", "reviewing", "published"] },
+          source: { description: "题目来源" },
+          copyright: { description: "版权说明" },
+          license: { description: "授权说明" }
+        },
         additionalProperties: false
       }),
       responses: {
         201: jsonResponse("更新后的公共题与新版本", ref("QuestionBankQuestion")),
         400: errorResponse("题目内容无效"),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("公共题不存在")
+      }
+    }
+  },
+  "/api/admin/question-bank/{id}/publish": {
+    post: {
+      tags: ["后台"],
+      summary: "发布公共题",
+      description: "发布最新版本；来源或版权/授权说明缺失时拒绝发布。",
+      operationId: "publishPublicQuestion",
+      parameters: [
+        idParameter("题目编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("已发布的公共题", ref("QuestionBankQuestion")),
+        400: errorResponse("来源或版权/授权说明缺失"),
         403: errorResponse("需要平台管理员权限"),
         404: errorResponse("公共题不存在")
       }

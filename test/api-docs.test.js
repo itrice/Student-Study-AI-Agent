@@ -22,6 +22,7 @@ const DOCUMENTED_PATHS = [
   "/api/admin/families/{id}/quota",
   "/api/admin/question-bank",
   "/api/admin/question-bank/{id}/versions",
+  "/api/admin/question-bank/{id}/publish",
   "/api/tools",
   "/api/ai/status",
   "/api/ai/test",
@@ -201,7 +202,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 123);
+      assert.equal(operations.length, 124);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -488,7 +489,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    123
+    124
   );
 });
 

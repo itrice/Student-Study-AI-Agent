@@ -392,7 +392,8 @@ export function createAuthService({ repository } = {}) {
         scope: "public",
         ownerFamilyId: null,
         createdByType: "admin",
-        createdById: adminContext.adminId
+        createdById: adminContext.adminId,
+        status: "draft"
       });
     },
 
@@ -400,9 +401,30 @@ export function createAuthService({ repository } = {}) {
       ensureAdminContext(adminContext);
       return repository.addQuestionBankVersion(questionId, {
         ...input,
+        status: input.status || "draft",
         publishedByType: "admin",
         publishedById: adminContext.adminId
       });
+    },
+
+    publishPublicQuestion(adminContext, questionId) {
+      ensureAdminContext(adminContext);
+      const published = repository.publishQuestionBankQuestion(questionId, {
+        publishedByType: "admin",
+        publishedById: adminContext.adminId
+      });
+      repository.insertPlatformAuditEvent({
+        adminId: adminContext.adminId,
+        action: "question.published",
+        targetType: "question",
+        targetId: published.id,
+        before: {},
+        after: {
+          scope: published.scope,
+          versionNo: published.currentVersion?.versionNo || null
+        }
+      });
+      return published;
     },
 
     listInviteCodes(adminContext, options) {

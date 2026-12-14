@@ -222,6 +222,53 @@ function parseJsonObject(text) {
   }
 }
 
+function hasMeaningfulText(value) {
+  if (typeof value === "string") return Boolean(value.trim());
+  if (value && typeof value === "object") {
+    return ["name", "title", "url", "publisher", "description", "value"].some(
+      (key) => hasMeaningfulText(value[key])
+    );
+  }
+  return false;
+}
+
+function normalizeQuestionSourceInfo({ content, source, copyright, license } = {}) {
+  return {
+    source:
+      source ??
+      content?.source ??
+      content?.sourceInfo ??
+      content?.citation ??
+      null,
+    copyright:
+      copyright ??
+      content?.copyright ??
+      content?.copyrightNotice ??
+      null,
+    license: license ?? content?.license ?? content?.licenseInfo ?? null
+  };
+}
+
+function assertPublicQuestionPublishable(sourceInfo = {}, content = {}) {
+  const normalized = normalizeQuestionSourceInfo({ content, ...sourceInfo });
+  if (!hasMeaningfulText(normalized.source)) {
+    const error = new Error("公共题发布前必须填写来源");
+    error.status = 400;
+    error.code = "PUBLIC_QUESTION_SOURCE_REQUIRED";
+    throw error;
+  }
+  if (
+    !hasMeaningfulText(normalized.copyright) &&
+    !hasMeaningfulText(normalized.license)
+  ) {
+    const error = new Error("公共题发布前必须填写版权或授权说明");
+    error.status = 400;
+    error.code = "PUBLIC_QUESTION_COPYRIGHT_REQUIRED";
+    throw error;
+  }
+  return normalized;
+}
+
 function buildMistakeDiagnosis(input) {
   const base = diagnoseMistake(input);
   const confirmed = input.confirmedDiagnosis;
@@ -1201,7 +1248,10 @@ export class LearningRepository {
     contentTags = [],
     createdByType = "parent",
     createdById = null,
-    status = "published"
+    status = null,
+    source = null,
+    copyright = null,
+    license = null
   } = {}) {
     const context = getCurrentTenantContext();
     const normalizedScope = String(scope);
@@ -1230,6 +1280,28 @@ export class LearningRepository {
       }
     }
     const parsedSubject = parseQuestionSubject(subject);
+    const isPublic = normalizedScope === "public";
+    const requestedStatus =
+      status === null || status === undefined
+        ? isPublic
+          ? "draft"
+          : "published"
+        : String(status);
+    if (!["draft", "reviewing", "published"].includes(requestedStatus)) {
+      throw new Error("题目状态无效");
+    }
+    if (isPublic && requestedStatus === "published") {
+      const error = new Error("公共题必须先保存草稿或送审，不能创建即发布");
+      error.status = 400;
+      error.code = "PUBLIC_QUESTION_REVIEW_REQUIRED";
+      throw error;
+    }
+    const sourceInfo = normalizeQuestionSourceInfo({
+      content,
+      source,
+      copyright,
+      license
+    });
     const timestamp = nowIso();
     const contentJson = JSON.stringify(content);
     const contentHash = createHash("sha256").update(contentJson).digest("hex");
@@ -1260,14 +1332,16 @@ export class LearningRepository {
       const version = this.db
         .prepare(
           `INSERT INTO question_versions (
-            question_id, version_no, content_json, content_hash, published_at,
+            question_id, version_no, content_json, content_hash, source_json,
+            published_at,
             published_by_type, published_by_id, created_at
-          ) VALUES (?, 1, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           questionId,
           contentJson,
           contentHash,
+          JSON.stringify(sourceInfo),
           timestamp,
           createdByType,
           createdById,
@@ -1280,7 +1354,7 @@ export class LearningRepository {
            SET status = ?, current_version_id = ?, updated_at = ?
            WHERE id = ?`
         )
-        .run(status, versionId, timestamp, questionId);
+        .run(requestedStatus, versionId, timestamp, questionId);
       this.db.exec("COMMIT");
       return this.getQuestionBankQuestion(questionId, { includeContent: true });
     } catch (error) {
@@ -1295,7 +1369,10 @@ export class LearningRepository {
       content,
       publishedByType = "parent",
       publishedById = null,
-      status = "published"
+      status = null,
+      source = null,
+      copyright = null,
+      license = null
     } = {}
   ) {
     const question = this.getQuestionBankQuestion(questionId, {
@@ -1311,6 +1388,25 @@ export class LearningRepository {
     if (!content || typeof content !== "object" || Array.isArray(content)) {
       throw new Error("题目内容必须是对象");
     }
+    const isPublic = question.scope === "public";
+    const requestedStatus =
+      status === null || status === undefined
+        ? isPublic
+          ? "draft"
+          : "published"
+        : String(status);
+    if (!["draft", "reviewing", "published"].includes(requestedStatus)) {
+      throw new Error("题目状态无效");
+    }
+    const sourceInfo = normalizeQuestionSourceInfo({
+      content,
+      source,
+      copyright,
+      license
+    });
+    if (isPublic && requestedStatus === "published") {
+      assertPublicQuestionPublishable(sourceInfo, content);
+    }
     const timestamp = nowIso();
     const contentJson = JSON.stringify(content);
     const contentHash = createHash("sha256").update(contentJson).digest("hex");
@@ -1324,28 +1420,45 @@ export class LearningRepository {
       const version = this.db
         .prepare(
           `INSERT INTO question_versions (
-            question_id, version_no, content_json, content_hash, published_at,
+            question_id, version_no, content_json, content_hash, source_json,
+            published_at,
             published_by_type, published_by_id, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           question.id,
           next,
           contentJson,
           contentHash,
+          JSON.stringify(sourceInfo),
           timestamp,
           publishedByType,
           publishedById,
           timestamp
         );
       const versionId = Number(version.lastInsertRowid);
-      this.db
-        .prepare(
-          `UPDATE questions
-           SET status = ?, current_version_id = ?, updated_at = ?
-           WHERE id = ?`
-        )
-        .run(status, versionId, timestamp, question.id);
+      const shouldPublish =
+        !isPublic || requestedStatus === "published";
+      const isUnpublishedQuestion =
+        question.status === "draft" || question.status === "reviewing";
+      if (shouldPublish || isUnpublishedQuestion) {
+        this.db
+          .prepare(
+            `UPDATE questions
+             SET status = ?, current_version_id = ?, updated_at = ?
+             WHERE id = ?`
+          )
+          .run(
+            requestedStatus === "published" ? "published" : requestedStatus,
+            versionId,
+            timestamp,
+            question.id
+          );
+      } else {
+        this.db
+          .prepare("UPDATE questions SET updated_at = ? WHERE id = ?")
+          .run(timestamp, question.id);
+      }
       this.db.exec("COMMIT");
       return this.getQuestionBankQuestion(question.id, { includeContent: true });
     } catch (error) {
@@ -1357,7 +1470,7 @@ export class LearningRepository {
   getQuestionBankQuestion(questionId, { includeContent = true } = {}) {
     const row = this.db
       .prepare(
-        `SELECT q.*, v.version_no, v.content_json, v.content_hash,
+        `SELECT q.*, v.version_no, v.content_json, v.content_hash, v.source_json,
                 v.published_at, v.published_by_type, v.published_by_id
          FROM questions q
          LEFT JOIN question_versions v ON v.id = q.current_version_id
@@ -1369,11 +1482,14 @@ export class LearningRepository {
     if (context) {
       if (context.source === "platform_admin") {
         if (row.scope !== "public") return null;
-      } else if (
-        row.scope === "family" &&
-        Number(row.owner_family_id) !== Number(context.familyId)
-      ) {
-        return null;
+      } else {
+        if (row.scope === "public" && row.status !== "published") return null;
+        if (
+          row.scope === "family" &&
+          Number(row.owner_family_id) !== Number(context.familyId)
+        ) {
+          return null;
+        }
       }
     }
     const question = {
@@ -1401,6 +1517,7 @@ export class LearningRepository {
             id: question.currentVersionId,
             versionNo: Number(row.version_no),
             content: parseJsonObject(row.content_json),
+            source: parseJsonObject(row.source_json),
             contentHash: row.content_hash,
             publishedAt: row.published_at,
             publishedByType: row.published_by_type,
@@ -1410,6 +1527,41 @@ export class LearningRepository {
         : null;
     }
     return question;
+  }
+
+  publishQuestionBankQuestion(
+    questionId,
+    { publishedByType = "admin", publishedById = null } = {}
+  ) {
+    const question = this.getQuestionBankQuestion(questionId, {
+      includeContent: true
+    });
+    if (!question) throw new Error("题目不存在或无权访问");
+    if (question.scope !== "public") {
+      throw new Error("只有公共题需要平台审核发布");
+    }
+    const latest = this.db
+      .prepare(
+        `SELECT id, content_json, source_json
+         FROM question_versions
+         WHERE question_id = ?
+         ORDER BY version_no DESC LIMIT 1`
+      )
+      .get(question.id);
+    if (!latest) throw new Error("题目版本不存在");
+    assertPublicQuestionPublishable(
+      parseJsonObject(latest.source_json),
+      parseJsonObject(latest.content_json)
+    );
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE questions
+         SET status = 'published', current_version_id = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(Number(latest.id), timestamp, question.id);
+    return this.getQuestionBankQuestion(question.id, { includeContent: true });
   }
 
   listQuestionBankQuestions({
@@ -2518,6 +2670,7 @@ export class LearningRepository {
         .get(input.mistakeId);
       familyId = owner?.family_id ?? null;
     }
+    if (!familyId) familyId = this.getDefaultFamily()?.id ?? null;
     const result = this.db
       .prepare(
         `INSERT INTO attachments (
@@ -6546,12 +6699,14 @@ export class LearningRepository {
         "首期只支持单页单图，多图请分别扫描"
       );
     }
+    const familyId = getCurrentTenantContext()?.familyId ?? null;
     const attachments = this.db
       .prepare(
         `SELECT id, mistake_id, mime_type FROM attachments
-         WHERE id IN (${ids.map(() => "?").join(",")})`
+         WHERE id IN (${ids.map(() => "?").join(",")})
+           AND (? IS NULL OR family_id = ?)`
       )
-      .all(...ids);
+      .all(...ids, familyId, familyId);
     if (attachments.length !== ids.length) {
       throw new LearningValidationError(
         "ATTACHMENT_NOT_FOUND",
@@ -6839,13 +6994,19 @@ export class LearningRepository {
   findQuestionScanByIdempotencyKey(idempotencyKey) {
     const key = String(idempotencyKey || "").trim();
     if (!key) return null;
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
+    const student = familyId ? this.getStudent() : null;
+    if (familyId && !student) return null;
     const row = this.db
       .prepare(
         `SELECT id, request_fingerprint
          FROM question_scan_tasks
-         WHERE idempotency_key = ?`
+         WHERE idempotency_key = ?
+           AND (? IS NULL OR student_id = ?)`
       )
-      .get(key);
+      .get(key, student?.id ?? null, student?.id ?? null);
     if (!row) return null;
     return {
       id: row.id,
@@ -6855,13 +7016,18 @@ export class LearningRepository {
   }
 
   getQuestionScanWorkItem(scanId) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
     const row = this.db
       .prepare(
-        `SELECT id, status, stage, progress_json
-         FROM question_scan_tasks
-         WHERE id = ?`
+        `SELECT qst.id, qst.student_id, s.family_id, qst.status,
+                qst.stage, qst.progress_json
+         FROM question_scan_tasks qst
+         JOIN students s ON s.id = qst.student_id
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)`
       )
-      .get(Number(scanId));
+      .get(Number(scanId), familyId, familyId);
     if (!row) return null;
     const progress = parseJsonObject(row.progress_json);
     const analysisCandidateIds = [
@@ -6876,6 +7042,8 @@ export class LearningRepository {
     ];
     return {
       id: row.id,
+      studentId: Number(row.student_id),
+      familyId: Number(row.family_id),
       status: row.status,
       stage: row.stage,
       operation:
@@ -6887,6 +7055,7 @@ export class LearningRepository {
   }
 
   queueQuestionAnalysisTask(scanId, candidateIds) {
+    this.assertQuestionScanAccess(scanId);
     const id = Number(scanId);
     const ids = [
       ...new Set(
@@ -6906,13 +7075,18 @@ export class LearningRepository {
     const timestamp = nowIso();
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      const context = getCurrentTenantContext();
+      const familyId = context?.familyId ?? null;
       const row = this.db
         .prepare(
           `SELECT status, stage, progress_json
            FROM question_scan_tasks
-           WHERE id = ?`
+           WHERE id = ?
+             AND (? IS NULL OR student_id IN (
+               SELECT id FROM students WHERE family_id = ?
+             ))`
         )
-        .get(id);
+        .get(id, familyId, familyId);
       if (!row) {
         throw new LearningValidationError(
           "SCAN_NOT_FOUND",
@@ -7001,17 +7175,22 @@ export class LearningRepository {
   }
 
   findActiveQuestionScanForAttachment(attachmentId) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
     const row = this.db
       .prepare(
         `SELECT qst.id
          FROM question_scan_images qsi
          JOIN question_scan_tasks qst ON qst.id = qsi.scan_task_id
+         JOIN students s ON s.id = qst.student_id
          WHERE qsi.attachment_id = ?
            AND qst.status IN ('queued', 'processing')
+           AND (? IS NULL OR s.family_id = ?)
          ORDER BY qst.id DESC
          LIMIT 1`
       )
-      .get(Number(attachmentId));
+      .get(Number(attachmentId), familyId, familyId);
     return row ? this.getQuestionScan(row.id) : null;
   }
 
@@ -7220,12 +7399,21 @@ export class LearningRepository {
   }
 
   cancelQuestionScanTask(scanId) {
+    this.assertQuestionScanAccess(scanId);
     const timestamp = nowIso();
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      const context = getCurrentTenantContext();
+      const familyId = context?.familyId ?? null;
       const row = this.db
-        .prepare("SELECT status FROM question_scan_tasks WHERE id = ?")
-        .get(Number(scanId));
+        .prepare(
+          `SELECT status FROM question_scan_tasks
+           WHERE id = ?
+             AND (? IS NULL OR student_id IN (
+               SELECT id FROM students WHERE family_id = ?
+             ))`
+        )
+        .get(Number(scanId), familyId, familyId);
       if (!row) {
         throw new LearningValidationError(
           "SCAN_NOT_FOUND",
@@ -7604,9 +7792,17 @@ export class LearningRepository {
   }
 
   getQuestionScan(scanId) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
     const row = this.db
-      .prepare("SELECT * FROM question_scan_tasks WHERE id = ?")
-      .get(scanId);
+      .prepare(
+        `SELECT qst.*
+         FROM question_scan_tasks qst
+         JOIN students s ON s.id = qst.student_id
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)`
+      )
+      .get(scanId, familyId, familyId);
     if (!row) return null;
     const expired = Date.parse(row.expires_at) <= Date.now();
     const effectiveStatus =
@@ -7762,6 +7958,19 @@ export class LearningRepository {
       updatedAt: row.updated_at,
       expiresAt: row.expires_at
     };
+  }
+
+  assertQuestionScanAccess(scanId) {
+    const scan = this.getQuestionScan(scanId);
+    if (!scan) {
+      const error = new LearningValidationError(
+        "SCAN_NOT_FOUND",
+        "没有找到这次扫描任务"
+      );
+      error.status = 404;
+      throw error;
+    }
+    return scan;
   }
 
   updateQuestionScanSelection(scanId, { action, candidateId } = {}) {
@@ -8280,6 +8489,7 @@ export class LearningRepository {
     candidateId,
     { expectedVersion, reviewedBy = "student" } = {}
   ) {
+    this.assertQuestionScanAccess(scanId);
     const scanTask = this.db
       .prepare("SELECT status, expires_at FROM question_scan_tasks WHERE id = ?")
       .get(Number(scanId));
@@ -8431,6 +8641,7 @@ export class LearningRepository {
     candidateId,
     { expectedVersion, reviewedBy = "student", reviewStatus }
   ) {
+    this.assertQuestionScanAccess(scanId);
     const scanTask = this.db
       .prepare("SELECT expires_at FROM question_scan_tasks WHERE id = ?")
       .get(Number(scanId));
@@ -8659,6 +8870,7 @@ export class LearningRepository {
       region = { x: 0, y: 0, width: 1, height: 1 }
     } = {}
   ) {
+    this.assertQuestionScanAccess(scanId);
     const scan = this.db
       .prepare("SELECT * FROM question_scan_tasks WHERE id = ?")
       .get(Number(scanId));
@@ -8801,6 +9013,7 @@ export class LearningRepository {
     candidateId,
     { expectedVersion, regions = [], reviewedBy = "student" } = {}
   ) {
+    this.assertQuestionScanAccess(scanId);
     const current = this.db
       .prepare(
         `SELECT * FROM question_scan_candidates
@@ -8940,6 +9153,7 @@ export class LearningRepository {
     candidateId,
     { expectedVersion, candidateIds = [], reviewedBy = "student" } = {}
   ) {
+    this.assertQuestionScanAccess(scanId);
     const ids = [
       Number(candidateId),
       ...new Set(
@@ -9080,9 +9294,17 @@ export class LearningRepository {
   }
 
   getQuestionScanImageContext(scanId, candidateId) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
     const task = this.db
-      .prepare("SELECT * FROM question_scan_tasks WHERE id = ?")
-      .get(scanId);
+      .prepare(
+        `SELECT qst.id
+         FROM question_scan_tasks qst
+         JOIN students s ON s.id = qst.student_id
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)`
+      )
+      .get(scanId, familyId, familyId);
     if (!task) return null;
     const primary = this.db
       .prepare(

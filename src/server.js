@@ -346,6 +346,12 @@ function parseId(value) {
   return id;
 }
 
+function requireQuestionScanAccess(scanId) {
+  const scan = repository.getQuestionScan(scanId);
+  if (!scan) throw new HttpError(404, "没有找到这次扫描任务");
+  return scan;
+}
+
 function parseQuestionTagLimit(value) {
   if (value === null) return 20;
   const text = String(value);
@@ -980,7 +986,8 @@ async function handleApi(request, response, url) {
 
   request.tenantContext = resolveRequestTenantContext({
     repository,
-    headers: request.headers
+    headers: request.headers,
+    allowDefaultFamily: false
   });
 
   return runWithTenantContext(request.tenantContext, () =>
@@ -1080,6 +1087,15 @@ async function handleTenantApi(request, response, url) {
     const token = request.headers["x-family-session"];
     return sendJson(response, 200, {
       revoked: authService.logoutFamily(token)
+    });
+  }
+
+  if (
+    !url.pathname.startsWith("/api/admin/") &&
+    !request.tenantContext
+  ) {
+    throw new HttpError(401, "请先登录家长账号", {
+      code: "TENANT_CONTEXT_REQUIRED"
     });
   }
 
@@ -1264,7 +1280,10 @@ async function handleTenantApi(request, response, url) {
         grade: body.grade === undefined ? null : body.grade,
         content: body.content,
         textbookAlignments: body.textbookAlignments,
-        contentTags: body.contentTags
+        contentTags: body.contentTags,
+        source: body.source,
+        copyright: body.copyright,
+        license: body.license
       })
     );
   }
@@ -1287,7 +1306,31 @@ async function handleTenantApi(request, response, url) {
       authService.addPublicQuestionVersion(
         adminContext,
         parseId(adminQuestionVersionMatch[1]),
-        { content: body.content }
+        {
+          content: body.content,
+          status: body.status,
+          source: body.source,
+          copyright: body.copyright,
+          license: body.license
+        }
+      )
+    );
+  }
+
+  const adminQuestionPublishMatch = url.pathname.match(
+    /^\/api\/admin\/question-bank\/(\d+)\/publish$/
+  );
+  if (adminQuestionPublishMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.publishPublicQuestion(
+        adminContext,
+        parseId(adminQuestionPublishMatch[1])
       )
     );
   }
@@ -1525,6 +1568,7 @@ async function handleTenantApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)\/image$/
   );
   if (scanImageMatch && request.method === "GET") {
+    requireQuestionScanAccess(parseId(scanImageMatch[1]));
     const context = repository.getQuestionScanImageContext(
       parseId(scanImageMatch[1]),
       parseId(scanImageMatch[2])
@@ -1572,6 +1616,7 @@ async function handleTenantApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/selection$/
   );
   if (scanSelectionMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanSelectionMatch[1]));
     const body = await readJson(request);
     return sendJson(
       response,
@@ -1590,6 +1635,7 @@ async function handleTenantApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/import$/
   );
   if (scanImportMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanImportMatch[1]));
     const body = await readJson(request);
     const idempotencyKey = firstHeaderValue(
       request.headers["idempotency-key"]
@@ -1648,6 +1694,7 @@ async function handleTenantApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/analyze$/
   );
   if (scanAnalyzeMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanAnalyzeMatch[1]));
     const body = await readJson(request);
     if (!Array.isArray(body.candidateIds) || !body.candidateIds.length) {
       throw new HttpError(400, "请先勾选要分析的题目");
@@ -1674,6 +1721,7 @@ async function handleTenantApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates$/
   );
   if (scanManualCandidateMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanManualCandidateMatch[1]));
     const body = await readJson(request);
     const text = optionalText(body.text, 5000);
     if (!text) throw new HttpError(400, "手工补录必须填写题干");
@@ -1706,6 +1754,7 @@ async function handleTenantApi(request, response, url) {
   );
   if (scanCandidateActionMatch && request.method === "POST") {
     const scanId = parseId(scanCandidateActionMatch[1]);
+    requireQuestionScanAccess(scanId);
     const candidateId = parseId(scanCandidateActionMatch[2]);
     const action = scanCandidateActionMatch[3];
     const body = await readJson(request);
@@ -1777,8 +1826,7 @@ async function handleTenantApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)$/
   );
   if (scanCandidateMatch && request.method === "PATCH") {
-    const scan = repository.getQuestionScan(parseId(scanCandidateMatch[1]));
-    if (!scan) throw new HttpError(404, "没有找到这次扫描任务");
+    requireQuestionScanAccess(parseId(scanCandidateMatch[1]));
     const body = await readJson(request);
     if (Object.hasOwn(body, "reviewStatus")) {
       throw new HttpError(
@@ -1926,6 +1974,7 @@ async function handleTenantApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/cancel$/
   );
   if (scanCancelMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanCancelMatch[1]));
     return sendJson(
       response,
       200,

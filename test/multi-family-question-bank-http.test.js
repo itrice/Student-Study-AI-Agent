@@ -40,6 +40,54 @@ test("公共题由管理员发布，家庭可读，版本更新不改变历史�
     assert.equal(adminLogin.status, 200);
     const adminToken = (await jsonBody(adminLogin)).token;
 
+    const unsourced = await postJson(
+      `${baseUrl}/api/admin/question-bank`,
+      {
+        subject: "math",
+        content: {
+          question: "缺少来源的公共题",
+          correctAnswer: "1",
+          analysis: "暂未填写来源与版权"
+        }
+      },
+      { "x-platform-session": adminToken }
+    );
+    assert.equal(unsourced.status, 201);
+    const unsourcedQuestion = await jsonBody(unsourced);
+    assert.equal(unsourcedQuestion.status, "draft");
+    const publishUnsourced = await postJson(
+      `${baseUrl}/api/admin/question-bank/${unsourcedQuestion.id}/publish`,
+      {},
+      { "x-platform-session": adminToken }
+    );
+    assert.equal(publishUnsourced.status, 400);
+    assert.equal((await jsonBody(publishUnsourced)).code, "PUBLIC_QUESTION_SOURCE_REQUIRED");
+
+    const noCopyright = await postJson(
+      `${baseUrl}/api/admin/question-bank`,
+      {
+        subject: "math",
+        content: {
+          question: "缺少版权说明的公共题",
+          correctAnswer: "2",
+          source: "平台自有题库"
+        }
+      },
+      { "x-platform-session": adminToken }
+    );
+    assert.equal(noCopyright.status, 201);
+    const noCopyrightQuestion = await jsonBody(noCopyright);
+    const publishNoCopyright = await postJson(
+      `${baseUrl}/api/admin/question-bank/${noCopyrightQuestion.id}/publish`,
+      {},
+      { "x-platform-session": adminToken }
+    );
+    assert.equal(publishNoCopyright.status, 400);
+    assert.equal(
+      (await jsonBody(publishNoCopyright)).code,
+      "PUBLIC_QUESTION_COPYRIGHT_REQUIRED"
+    );
+
     const invite = await postJson(
       `${baseUrl}/api/admin/invite-codes`,
       { maxUses: 2, ttlDays: 3 },
@@ -96,7 +144,9 @@ test("公共题由管理员发布，家庭可读，版本更新不改变历史�
         content: {
           question: "公共题：一个长方形长 5 厘米、宽 3 厘米，面积是多少？",
           correctAnswer: "15平方厘米",
-          analysis: "长方形面积 = 长 × 宽。"
+          analysis: "长方形面积 = 长 × 宽。",
+          source: "平台自有题库",
+          copyright: "平台自有版权，仅限站内使用"
         },
         contentTags: ["几何", "面积"]
       },
@@ -106,7 +156,21 @@ test("公共题由管理员发布，家庭可读，版本更新不改变历史�
     const question = await jsonBody(createQuestion);
     assert.equal(question.scope, "public");
     assert.equal(question.ownerFamilyId, null);
+    assert.equal(question.status, "draft");
     assert.equal(question.currentVersion.versionNo, 1);
+
+    const draftListA = await fetch(`${baseUrl}/api/question-bank?subject=math`, {
+      headers: { "x-family-session": familyA.token }
+    });
+    assert.ok(!(await jsonBody(draftListA)).some((item) => item.id === question.id));
+
+    const publish = await postJson(
+      `${baseUrl}/api/admin/question-bank/${question.id}/publish`,
+      {},
+      { "x-platform-session": adminToken }
+    );
+    assert.equal(publish.status, 200);
+    assert.equal((await jsonBody(publish)).status, "published");
 
     for (const family of [familyA, familyB]) {
       const list = await fetch(`${baseUrl}/api/question-bank?subject=math`, {
@@ -146,8 +210,11 @@ test("公共题由管理员发布，家庭可读，版本更新不改变历史�
       {
         content: {
           question: "公共题修订：长 6 厘米、宽 3 厘米。",
-          correctAnswer: "18平方厘米"
-        }
+          correctAnswer: "18平方厘米",
+          source: "平台自有题库",
+          copyright: "平台自有版权，仅限站内使用"
+        },
+        status: "published"
       },
       { "x-platform-session": adminToken }
     );
