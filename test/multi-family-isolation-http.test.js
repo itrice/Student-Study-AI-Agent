@@ -95,6 +95,20 @@ test("家庭 B 不能通过 ID 读取、删除或统计家庭 A 的孩子、错�
       originalName: "A.jpg"
     })
   );
+  const draftAttachmentA = runWithTenantContext(
+    contextFor(familyA.id, userA.id),
+    () =>
+      fixture.insertAttachment({
+        storageKey: `${randomUUID()}.jpg`,
+        kind: "draft",
+        mimeType: "image/jpeg",
+        byteSize: 3,
+        width: 2,
+        height: 2,
+        sha256: "b".repeat(64),
+        originalName: "A-draft.jpg"
+      })
+  );
   fs.writeFileSync(
     path.join(
       attachmentsDirectory,
@@ -102,6 +116,13 @@ test("家庭 B 不能通过 ID 读取、删除或统计家庭 A 的孩子、错�
         .prepare("SELECT storage_key FROM attachments WHERE id = ?")
         .get(attachmentA.id).storage_key
     ),
+    Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+  );
+  const draftStorageKey = fixture.db
+    .prepare("SELECT storage_key FROM attachments WHERE id = ?")
+    .get(draftAttachmentA.id).storage_key;
+  fs.writeFileSync(
+    path.join(attachmentsDirectory, draftStorageKey),
     Buffer.from([0xff, 0xd8, 0xff, 0xd9])
   );
 
@@ -201,6 +222,25 @@ test("家庭 B 不能通过 ID 读取、删除或统计家庭 A 的孩子、错�
     const ownAttachmentBody = await ownAttachment.clone().text();
     assert.equal(ownAttachment.status, 200, ownAttachmentBody);
 
+    const crossDraftDelete = await fetch(
+      `${baseUrl}/api/attachments/${draftAttachmentA.id}`,
+      { method: "DELETE", headers: headersB }
+    );
+    assert.equal(crossDraftDelete.status, 404);
+    assert.equal(
+      fs.existsSync(path.join(attachmentsDirectory, draftStorageKey)),
+      true
+    );
+    const ownDraftDelete = await fetch(
+      `${baseUrl}/api/attachments/${draftAttachmentA.id}`,
+      { method: "DELETE", headers: headersA }
+    );
+    assert.equal(ownDraftDelete.status, 200);
+    assert.equal(
+      fs.existsSync(path.join(attachmentsDirectory, draftStorageKey)),
+      false
+    );
+
     const crossDelete = await fetch(
       `${baseUrl}/api/mistakes/${mistakeA.id}`,
       { method: "DELETE", headers: headersB }
@@ -236,6 +276,64 @@ test("家庭 B 不能通过 ID 读取、删除或统计家庭 A 的孩子、错�
     const eink = await jsonBody(einkB);
     assert.equal(eink.items.length, 1);
     assert.equal(eink.items[0].id, mistakeB.id);
+
+    const crossAttempt = await fetch(
+      `${baseUrl}/api/mistakes/${mistakeA.id}/attempts`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headersB },
+        body: JSON.stringify({ answer: "288元" })
+      }
+    );
+    assert.equal(crossAttempt.status, 404);
+    const crossHint = await fetch(
+      `${baseUrl}/api/review/${mistakeA.id}/hints`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "cross-family-hint",
+          ...headersB
+        },
+        body: JSON.stringify({ level: 1 })
+      }
+    );
+    assert.equal(crossHint.status, 404);
+    const crossFollowUp = await fetch(
+      `${baseUrl}/api/review/${mistakeA.id}/follow-up`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "cross-family-follow-up",
+          ...headersB
+        },
+        body: JSON.stringify({ question: "为什么？" })
+      }
+    );
+    assert.equal(crossFollowUp.status, 404);
+    const crossEditSession = await fetch(
+      `${baseUrl}/api/mistakes/${mistakeA.id}/edit-session`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headersB },
+        body: JSON.stringify({ confirmed: true })
+      }
+    );
+    assert.equal(crossEditSession.status, 404);
+    const crossCurriculumResolve = await fetch(
+      `${baseUrl}/api/curriculum/mistakes/${mistakeA.id}/resolve`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "cross-family-curriculum",
+          ...headersB
+        },
+        body: JSON.stringify({ targetCurriculumPointId: 1 })
+      }
+    );
+    assert.equal(crossCurriculumResolve.status, 404);
 
     const dailyA = await jsonBody(
       await fetch(`${baseUrl}/api/feedback/daily?date=2026-06-15`, {

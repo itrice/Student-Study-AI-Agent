@@ -2742,15 +2742,16 @@ export class LearningRepository {
   }
 
   deleteUnboundAttachment(id) {
+    const familyId = getCurrentTenantContext()?.familyId ?? null;
     const row = this.db
       .prepare(
         `SELECT a.id, a.mistake_id, a.storage_key,
                 c.storage_key AS crop_storage_key
          FROM attachments a
          LEFT JOIN attachment_crops c ON c.attachment_id = a.id
-         WHERE a.id = ?`
+         WHERE a.id = ? AND (? IS NULL OR a.family_id = ?)`
       )
-      .get(id);
+      .get(id, familyId, familyId);
     if (!row) return { deleted: false, missing: true, bound: false };
     if (row.mistake_id !== null) {
       return { deleted: false, missing: false, bound: true };

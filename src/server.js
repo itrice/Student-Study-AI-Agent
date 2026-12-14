@@ -3755,10 +3755,15 @@ async function handleTenantApi(request, response, url) {
     /^\/api\/mistakes\/(\d+)\/attempts$/
   );
   if (attemptMatch && request.method === "POST") {
+    const mistakeId = parseId(attemptMatch[1]);
+    const mistake = repository.getMistake(mistakeId, {
+      includeSolution: false
+    });
+    if (!mistake) throw new HttpError(404, "没有找到这道错题");
     const body = await readJson(request);
     const answers = parseAttemptAnswers(body.answers);
     const result = await tutoringAgent.submitAttempt({
-      mistakeId: parseId(attemptMatch[1]),
+      mistakeId,
       answer: optionalText(body.answer),
       answers,
       independent:
@@ -3769,7 +3774,7 @@ async function handleTenantApi(request, response, url) {
     if (reviewSessionId) {
       markReviewSessionAnswered(
         reviewSessionId,
-        parseId(attemptMatch[1])
+        mistakeId
       );
     }
     return sendJson(response, 200, result);
