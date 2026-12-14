@@ -49,6 +49,45 @@ test("公共题由管理员发布，家庭可读，版本更新不改变历史�
     const familyA = await registerFamily(baseUrl, inviteCode, "a");
     const familyB = await registerFamily(baseUrl, inviteCode, "b");
 
+    const familyMistake = await postJson(
+      `${baseUrl}/api/mistakes`,
+      {
+        subject: "math",
+        question: "家庭 A 的私有题：12 + 8 等于多少？",
+        studentAnswer: "18",
+        correctAnswer: "20",
+        analysis: "12 + 8 = 20。"
+      },
+      { "x-family-session": familyA.token }
+    );
+    assert.equal(familyMistake.status, 201);
+
+    const familyListA = await fetch(`${baseUrl}/api/question-bank?scope=family`, {
+      headers: { "x-family-session": familyA.token }
+    });
+    assert.equal(familyListA.status, 200);
+    const familyQuestionsA = await jsonBody(familyListA);
+    assert.equal(familyQuestionsA.length, 1);
+    assert.equal(familyQuestionsA[0].scope, "family");
+    const familyQuestionId = familyQuestionsA[0].id;
+
+    const familyListB = await fetch(`${baseUrl}/api/question-bank?scope=family`, {
+      headers: { "x-family-session": familyB.token }
+    });
+    assert.equal(familyListB.status, 200);
+    assert.deepEqual(await jsonBody(familyListB), []);
+
+    const familyDetailA = await fetch(
+      `${baseUrl}/api/question-bank/${familyQuestionId}`,
+      { headers: { "x-family-session": familyA.token } }
+    );
+    assert.equal(familyDetailA.status, 200);
+    const familyDetailB = await fetch(
+      `${baseUrl}/api/question-bank/${familyQuestionId}`,
+      { headers: { "x-family-session": familyB.token } }
+    );
+    assert.equal(familyDetailB.status, 404);
+
     const createQuestion = await postJson(
       `${baseUrl}/api/admin/question-bank`,
       {
