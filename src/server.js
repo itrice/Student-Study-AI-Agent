@@ -47,6 +47,7 @@ import {
   resolveRequestTenantContext
 } from "./security/tenant-context.js";
 import { createAuthService } from "./security/auth-service.js";
+import { createDeviceService } from "./security/device-service.js";
 import {
   createInternalOcrTextExtractorFromEnvironment,
   createQuestionScannerFromEnvironment,
@@ -90,6 +91,7 @@ const repository = createRepository(databasePath, {
   attachmentDirectory: attachmentsDirectory
 });
 const authService = createAuthService({ repository });
+const deviceService = createDeviceService({ repository });
 if (
   process.env.PLATFORM_ADMIN_LOGIN &&
   process.env.PLATFORM_ADMIN_PASSWORD
@@ -1090,6 +1092,35 @@ async function handleTenantApi(request, response, url) {
     });
   }
 
+  if (request.method === "POST" && url.pathname === "/api/devices/pair") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      deviceService.pairDevice({
+        code: body.code,
+        name: body.name,
+        kind: body.kind
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/devices/me") {
+    return sendJson(
+      response,
+      200,
+      deviceService.getDeviceProfile(request.tenantContext)
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/devices/heartbeat") {
+    return sendJson(
+      response,
+      200,
+      deviceService.heartbeat(request.tenantContext)
+    );
+  }
+
   if (
     !url.pathname.startsWith("/api/admin/") &&
     !request.tenantContext
@@ -1097,6 +1128,82 @@ async function handleTenantApi(request, response, url) {
     throw new HttpError(401, "请先登录家长账号", {
       code: "TENANT_CONTEXT_REQUIRED"
     });
+  }
+
+  if (
+    request.tenantContext?.source === "device_token" &&
+    (url.pathname === "/api/family" ||
+      url.pathname.startsWith("/api/family/"))
+  ) {
+    throw new HttpError(403, "设备令牌不能访问家庭管理接口", {
+      code: "DEVICE_SCOPE_DENIED"
+    });
+  }
+
+  if (
+    request.tenantContext?.source === "device_token" &&
+    request.method !== "GET" &&
+    url.pathname !== "/api/devices/heartbeat"
+  ) {
+    throw new HttpError(403, "设备令牌只允许读取学习数据", {
+      code: "DEVICE_READ_ONLY"
+    });
+  }
+
+  if (
+    request.method === "POST" &&
+    url.pathname === "/api/family/devices/pairing-codes"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      deviceService.issuePairingCode(request.tenantContext, {
+        studentId: parseId(body.studentId),
+        ttlMs:
+          body.ttlMinutes === undefined
+            ? undefined
+            : Number(body.ttlMinutes) * 60 * 1000
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family/devices") {
+    return sendJson(
+      response,
+      200,
+      deviceService.listDevices(request.tenantContext)
+    );
+  }
+
+  const familyDeviceMatch = url.pathname.match(
+    /^\/api\/family\/devices\/(\d+)$/
+  );
+  if (familyDeviceMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      deviceService.rebindDevice(
+        request.tenantContext,
+        parseId(familyDeviceMatch[1]),
+        { studentId: parseId(body.studentId) }
+      )
+    );
+  }
+
+  const familyDeviceRevokeMatch = url.pathname.match(
+    /^\/api\/family\/devices\/(\d+)\/revoke$/
+  );
+  if (familyDeviceRevokeMatch && request.method === "POST") {
+    return sendJson(
+      response,
+      200,
+      deviceService.revokeDevice(
+        request.tenantContext,
+        parseId(familyDeviceRevokeMatch[1])
+      )
+    );
   }
 
   if (request.method === "GET" && url.pathname === "/api/family") {

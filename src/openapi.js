@@ -6966,6 +6966,147 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/family/devices": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取家庭设备列表",
+      operationId: "listFamilyDevices",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("设备列表", {
+          type: "array",
+          items: { type: "object", additionalProperties: true }
+        }),
+        401: errorResponse("需要家长会话")
+      }
+    }
+  },
+  "/api/family/devices/pairing-codes": {
+    post: {
+      tags: ["家庭"],
+      summary: "生成一次性设备配对码",
+      operationId: "createDevicePairingCode",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: {
+          studentId: { type: "integer", minimum: 1 },
+          ttlMinutes: { type: "integer", minimum: 1, maximum: 60 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("配对码与有效期", {
+          type: "object",
+          required: ["code", "expiresAt", "studentId"],
+          properties: {
+            code: { type: "string" },
+            expiresAt: { type: "string", format: "date-time" },
+            studentId: { type: "integer" }
+          }
+        }),
+        400: errorResponse("配对码参数无效"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("孩子不存在")
+      }
+    }
+  },
+  "/api/family/devices/{id}": {
+    patch: {
+      tags: ["家庭"],
+      summary: "改绑设备到其他孩子",
+      description: "只改变后续取数，不迁移历史学习数据。",
+      operationId: "rebindFamilyDevice",
+      parameters: [
+        idParameter("设备编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: { studentId: { type: "integer", minimum: 1 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("改绑后的设备", { type: "object", additionalProperties: true }),
+        400: errorResponse("孩子信息无效"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("设备或孩子不存在")
+      }
+    }
+  },
+  "/api/family/devices/{id}/revoke": {
+    post: {
+      tags: ["家庭"],
+      summary: "吊销设备令牌",
+      description: "吊销后设备请求立即失效。",
+      operationId: "revokeFamilyDevice",
+      parameters: [
+        idParameter("设备编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("吊销后的设备", { type: "object", additionalProperties: true }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("设备不存在")
+      }
+    }
+  },
+  "/api/devices/pair": {
+    post: {
+      tags: ["家庭"],
+      summary: "设备使用一次性配对码注册",
+      operationId: "pairDevice",
+      requestBody: requestBody({
+        type: "object",
+        required: ["code"],
+        properties: {
+          code: { type: "string" },
+          name: { type: "string", maxLength: 100 },
+          kind: { type: "string", enum: ["eink", "tablet", "phone", "other"] }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("设备令牌、设备与绑定孩子", {
+          type: "object",
+          required: ["token", "device", "student"],
+          properties: {
+            token: { type: "string" },
+            device: { type: "object", additionalProperties: true },
+            student: { type: "object", additionalProperties: true }
+          }
+        }),
+        400: errorResponse("配对码或设备类型无效"),
+        409: errorResponse("配对码已使用、已过期或设备配额已满")
+      }
+    }
+  },
+  "/api/devices/me": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取当前设备与绑定孩子",
+      operationId: "getDeviceProfile",
+      parameters: [{ name: "x-device-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("设备信息", { type: "object", additionalProperties: true }),
+        401: errorResponse("设备令牌无效或已吊销")
+      }
+    }
+  },
+  "/api/devices/heartbeat": {
+    post: {
+      tags: ["家庭"],
+      summary: "设备心跳",
+      operationId: "deviceHeartbeat",
+      parameters: [{ name: "x-device-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("设备信息与最后在线时间", { type: "object", additionalProperties: true }),
+        401: errorResponse("设备令牌无效或已吊销")
+      }
+    }
+  },
   "/api/admin/login": {
     post: {
       tags: ["后台"],
