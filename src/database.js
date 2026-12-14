@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { diagnoseMistake } from "./agent.js";
@@ -72,6 +72,37 @@ import {
 
 const nowIso = () => new Date().toISOString();
 const toolWriteLeaseStorage = new AsyncLocalStorage();
+const FAMILY_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function hashFamilySessionToken(token) {
+  return createHash("sha256").update(String(token || "")).digest("hex");
+}
+
+function mapFamilyRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    name: row.name,
+    status: row.status,
+    timezone: row.timezone,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapFamilyUserRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    familyId: Number(row.family_id),
+    loginName: row.login_name,
+    role: row.role,
+    status: row.status,
+    lastLoginAt: row.last_login_at || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
 
 function normalizeAttemptOutcome(outcome, isCorrect) {
   if (outcome === "correct") return "correct";
@@ -1051,24 +1082,261 @@ export class LearningRepository {
     return getSchemaVersion(this.db);
   }
 
-  getStudent(studentId = null) {
-    const row = studentId
-      ? this.db
-          .prepare(
-            `SELECT id, name, grade, textbook_id, textbook_selected_at
-             FROM students WHERE id = ?`
-          )
-          .get(studentId)
-      : this.db
-          .prepare(
-            `SELECT id, name, grade, textbook_id, textbook_selected_at
-             FROM students ORDER BY id LIMIT 1`
-          )
-          .get();
+  getFamily(familyId) {
+    const row = this.db
+      .prepare(
+        `SELECT id, name, status, timezone, created_at, updated_at
+         FROM families WHERE id = ?`
+      )
+      .get(Number(familyId));
+    return mapFamilyRow(row);
+  }
+
+  getDefaultFamily() {
+    const row = this.db
+      .prepare(
+        `SELECT id, name, status, timezone, created_at, updated_at
+         FROM families
+         WHERE status = 'active'
+         ORDER BY id
+         LIMIT 1`
+      )
+      .get();
+    return mapFamilyRow(row);
+  }
+
+  createFamily({ name, timezone = "Asia/Shanghai" } = {}) {
+    const normalizedName = String(name || "").trim();
+    if (!normalizedName) throw new Error("请填写家庭名称");
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `INSERT INTO families (name, status, timezone, created_at, updated_at)
+         VALUES (?, 'active', ?, ?, ?)`
+      )
+      .run(normalizedName, String(timezone || "Asia/Shanghai"), timestamp, timestamp);
+    return this.getFamily(Number(result.lastInsertRowid));
+  }
+
+  getFamilyUser(userId) {
+    const row = this.db
+      .prepare(
+        `SELECT id, family_id, login_name, role, status, last_login_at,
+                created_at, updated_at
+         FROM family_users WHERE id = ?`
+      )
+      .get(Number(userId));
+    return mapFamilyUserRow(row);
+  }
+
+  createFamilyUser({
+    familyId,
+    loginName,
+    passwordHash,
+    role = "owner",
+    status = "active"
+  } = {}) {
+    const family = this.getFamily(familyId);
+    if (!family || family.status !== "active") {
+      throw new Error("家庭不存在或已停用");
+    }
+    const normalizedLoginName = String(loginName || "").trim();
+    if (!normalizedLoginName) throw new Error("请填写家长登录名");
+    const normalizedPasswordHash = String(passwordHash || "").trim();
+    if (normalizedPasswordHash.length < 20) {
+      throw new Error("家长密码哈希格式无效");
+    }
+    const normalizedRole = String(role || "owner");
+    if (normalizedRole !== "owner") throw new Error("首期只支持家庭所有者账号");
+    const normalizedStatus = String(status || "active");
+    if (!["active", "disabled"].includes(normalizedStatus)) {
+      throw new Error("家长账号状态无效");
+    }
+
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `INSERT INTO family_users (
+          family_id, login_name, password_hash, role, status,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        family.id,
+        normalizedLoginName,
+        normalizedPasswordHash,
+        normalizedRole,
+        normalizedStatus,
+        timestamp,
+        timestamp
+      );
+    return this.getFamilyUser(Number(result.lastInsertRowid));
+  }
+
+  createFamilySession({
+    familyId,
+    userId,
+    ttlMs = FAMILY_SESSION_TTL_MS
+  } = {}) {
+    const user = this.getFamilyUser(userId);
+    if (!user || user.familyId !== Number(familyId) || user.status !== "active") {
+      throw new Error("家长账号不存在或不属于该家庭");
+    }
+    const family = this.getFamily(user.familyId);
+    if (!family || family.status !== "active") {
+      throw new Error("家庭不存在或已停用");
+    }
+    const duration = Number(ttlMs);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      throw new Error("会话有效期无效");
+    }
+
+    const token = randomBytes(32).toString("base64url");
+    const createdAt = new Date();
+    const expiresAt = new Date(createdAt.getTime() + duration);
+    this.db
+      .prepare(
+        `INSERT INTO family_sessions (
+          family_id, user_id, token_hash, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(
+        user.familyId,
+        user.id,
+        hashFamilySessionToken(token),
+        createdAt.toISOString(),
+        expiresAt.toISOString()
+      );
+
+    return {
+      token,
+      session: this.resolveFamilySession(token)
+    };
+  }
+
+  resolveFamilySession(token) {
+    const normalizedToken = String(token || "").trim();
+    if (!normalizedToken) return null;
+    const row = this.db
+      .prepare(
+        `SELECT s.id, s.family_id, s.user_id, s.expires_at, s.revoked_at,
+                s.created_at, s.last_seen_at, u.role, u.status AS user_status,
+                f.status AS family_status
+         FROM family_sessions s
+         JOIN family_users u ON u.id = s.user_id
+         JOIN families f ON f.id = s.family_id
+         WHERE s.token_hash = ?`
+      )
+      .get(hashFamilySessionToken(normalizedToken));
+    if (!row || row.revoked_at) return null;
+    if (row.user_status !== "active" || row.family_status !== "active") {
+      return null;
+    }
+    const now = nowIso();
+    if (String(row.expires_at) <= now) return null;
+    this.db
+      .prepare("UPDATE family_sessions SET last_seen_at = ? WHERE id = ?")
+      .run(now, row.id);
+    return {
+      id: Number(row.id),
+      familyId: Number(row.family_id),
+      userId: Number(row.user_id),
+      role: row.role,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      lastSeenAt: now
+    };
+  }
+
+  revokeFamilySession(token) {
+    const normalizedToken = String(token || "").trim();
+    if (!normalizedToken) return false;
+    const result = this.db
+      .prepare(
+        `UPDATE family_sessions
+         SET revoked_at = ?
+         WHERE token_hash = ? AND revoked_at IS NULL`
+      )
+      .run(nowIso(), hashFamilySessionToken(normalizedToken));
+    return Number(result.changes) > 0;
+  }
+
+  listFamilyStudents(familyId) {
+    return this.db
+      .prepare(
+        `SELECT id, family_id, name, grade, textbook_id, textbook_selected_at
+         FROM students
+         WHERE family_id = ?
+         ORDER BY id`
+      )
+      .all(Number(familyId))
+      .map((row) => ({
+        id: Number(row.id),
+        familyId: Number(row.family_id),
+        name: row.name,
+        grade: row.grade,
+        textbookId: row.textbook_id || null,
+        textbookSelectedAt: row.textbook_selected_at || null
+      }));
+  }
+
+  createFamilyStudent({ familyId, name, grade } = {}) {
+    const family = this.getFamily(familyId);
+    if (!family || family.status !== "active") {
+      throw new Error("家庭不存在或已停用");
+    }
+    const normalizedName = String(name || "").trim();
+    if (!normalizedName) throw new Error("请填写孩子姓名");
+    const normalizedGrade = Number(grade);
+    if (!Number.isInteger(normalizedGrade) || normalizedGrade < 1 || normalizedGrade > 12) {
+      throw new Error("孩子年级必须是 1～12 的整数");
+    }
+    const result = this.db
+      .prepare(
+        `INSERT INTO students (family_id, name, grade, created_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(family.id, normalizedName, normalizedGrade, nowIso());
+    return this.getStudent(Number(result.lastInsertRowid), { familyId: family.id });
+  }
+
+  getStudent(studentId = null, context = null) {
+    const familyId = context?.familyId ? Number(context.familyId) : null;
+    let row;
+    if (studentId && familyId) {
+      row = this.db
+        .prepare(
+          `SELECT id, family_id, name, grade, textbook_id, textbook_selected_at
+           FROM students WHERE id = ? AND family_id = ?`
+        )
+        .get(studentId, familyId);
+    } else if (studentId) {
+      row = this.db
+        .prepare(
+          `SELECT id, family_id, name, grade, textbook_id, textbook_selected_at
+           FROM students WHERE id = ?`
+        )
+        .get(studentId);
+    } else if (familyId) {
+      row = this.db
+        .prepare(
+          `SELECT id, family_id, name, grade, textbook_id, textbook_selected_at
+           FROM students WHERE family_id = ? ORDER BY id LIMIT 1`
+        )
+        .get(familyId);
+    } else {
+      row = this.db
+        .prepare(
+          `SELECT id, family_id, name, grade, textbook_id, textbook_selected_at
+           FROM students ORDER BY id LIMIT 1`
+        )
+        .get();
+    }
     if (!row) return null;
     const textbook = this.getTextbook(row.textbook_id);
     return {
       id: row.id,
+      familyId: row.family_id ? Number(row.family_id) : null,
       name: row.name,
       grade: row.grade,
       textbookId: row.textbook_id,

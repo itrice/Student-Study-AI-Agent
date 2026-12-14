@@ -39,6 +39,7 @@ import {
 import { selectDailyQuote } from "./eink/dashboard.js";
 import { buildHomeSummary } from "./home-summary.js";
 import { buildOpenApiDocument } from "./openapi.js";
+import { resolveRequestTenantContext } from "./security/tenant-context.js";
 import {
   createInternalOcrTextExtractorFromEnvironment,
   createQuestionScannerFromEnvironment,
@@ -958,6 +959,11 @@ async function getBuildInfo() {
 async function handleApi(request, response, url) {
   const canonicalPathname = canonicalApiPathname(url.pathname);
   if (canonicalPathname !== url.pathname) url.pathname = canonicalPathname;
+
+  request.tenantContext = resolveRequestTenantContext({
+    repository,
+    headers: request.headers
+  });
 
   if (
     (request.method === "GET" || request.method === "HEAD") &&

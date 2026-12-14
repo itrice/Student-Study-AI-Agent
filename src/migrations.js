@@ -2804,6 +2804,99 @@ const QUESTION_BASIC_TYPES_CHECKSUM_SOURCE = JSON.stringify({
   schema: QUESTION_BASIC_TYPES_SCHEMA_SQL
 });
 
+const MULTI_FAMILY_TENANT_FOUNDATION_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS families (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'disabled')),
+    timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_families_status
+  ON families(status, id);
+
+  CREATE TABLE IF NOT EXISTS family_users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    login_name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT NOT NULL CHECK (length(password_hash) >= 20),
+    role TEXT NOT NULL DEFAULT 'owner'
+      CHECK (role IN ('owner')),
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'disabled')),
+    last_login_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_family_users_family
+  ON family_users(family_id, status, id);
+
+  CREATE TABLE IF NOT EXISTS family_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_seen_at TEXT,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES family_users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_family_sessions_family
+  ON family_sessions(family_id, expires_at, revoked_at);
+
+  ALTER TABLE students ADD COLUMN family_id INTEGER
+    REFERENCES families(id);
+
+  CREATE INDEX IF NOT EXISTS idx_students_family
+  ON students(family_id, id);
+`;
+
+const MULTI_FAMILY_TENANT_FOUNDATION_REQUIRED_COLUMNS = {
+  families: [
+    "id",
+    "name",
+    "status",
+    "timezone",
+    "created_at",
+    "updated_at"
+  ],
+  family_users: [
+    "id",
+    "family_id",
+    "login_name",
+    "password_hash",
+    "role",
+    "status",
+    "last_login_at",
+    "created_at",
+    "updated_at"
+  ],
+  family_sessions: [
+    "id",
+    "family_id",
+    "user_id",
+    "token_hash",
+    "created_at",
+    "expires_at",
+    "revoked_at",
+    "last_seen_at"
+  ],
+  students: ["family_id"]
+};
+
+const MULTI_FAMILY_TENANT_FOUNDATION_CHECKSUM_SOURCE = JSON.stringify({
+  schema: MULTI_FAMILY_TENANT_FOUNDATION_SCHEMA_SQL,
+  defaultFamilyName: "我的家庭"
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -3135,6 +3228,49 @@ export const SCHEMA_MIGRATIONS = [
       db.exec(QUESTION_BASIC_TYPES_SCHEMA_SQL);
       for (const [table, columns] of Object.entries(
         QUESTION_BASIC_TYPES_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 27,
+    name: "multi_family_tenant_foundation",
+    checksumSource: MULTI_FAMILY_TENANT_FOUNDATION_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(MULTI_FAMILY_TENANT_FOUNDATION_SCHEMA_SQL);
+
+      const timestamp = new Date().toISOString();
+      let defaultFamily = db
+        .prepare("SELECT id FROM families ORDER BY id LIMIT 1")
+        .get();
+      if (!defaultFamily) {
+        const inserted = db
+          .prepare(
+            `INSERT INTO families (name, status, timezone, created_at, updated_at)
+             VALUES (?, 'active', 'Asia/Shanghai', ?, ?)`
+          )
+          .run("我的家庭", timestamp, timestamp);
+        defaultFamily = { id: Number(inserted.lastInsertRowid) };
+      }
+
+      db.prepare(
+        "UPDATE students SET family_id = ? WHERE family_id IS NULL"
+      ).run(defaultFamily.id);
+
+      const studentCount = db
+        .prepare("SELECT COUNT(*) AS count FROM students")
+        .get().count;
+      if (!studentCount) {
+        db.prepare(
+          `INSERT INTO students (family_id, name, grade, created_at)
+           VALUES (?, ?, ?, ?)`
+        ).run(defaultFamily.id, BASELINE_STUDENT.name, BASELINE_STUDENT.grade, timestamp);
+      }
+
+      for (const [table, columns] of Object.entries(
+        MULTI_FAMILY_TENANT_FOUNDATION_REQUIRED_COLUMNS
       )) {
         assertRequiredColumns(db, table, columns);
       }
