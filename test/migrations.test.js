@@ -745,3 +745,101 @@ test("检测已执行迁移被修改和未知的未来版本", () => {
   );
   futureDb.close();
 });
+
+test("v30 回填旧导入批次的家庭与孩子归属，并按孩子隔离幂等键", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON;");
+  migrateDatabase(db, { migrations: SCHEMA_MIGRATIONS.slice(0, 29) });
+
+  const timestamp = "2026-12-14T00:00:00.000Z";
+  const familyA = Number(
+    db
+      .prepare(
+        `INSERT INTO families (name, status, timezone, created_at, updated_at)
+         VALUES ('回填家庭 A', 'active', 'Asia/Shanghai', ?, ?)`
+      )
+      .run(timestamp, timestamp).lastInsertRowid
+  );
+  const familyB = Number(
+    db
+      .prepare(
+        `INSERT INTO families (name, status, timezone, created_at, updated_at)
+         VALUES ('回填家庭 B', 'active', 'Asia/Shanghai', ?, ?)`
+      )
+      .run(timestamp, timestamp).lastInsertRowid
+  );
+  const studentA = Number(
+    db
+      .prepare(
+        `INSERT INTO students (name, grade, created_at, family_id)
+         VALUES ('回填孩子 A', 5, ?, ?)`
+      )
+      .run(timestamp, familyA).lastInsertRowid
+  );
+  const studentB = Number(
+    db
+      .prepare(
+        `INSERT INTO students (name, grade, created_at, family_id)
+         VALUES ('回填孩子 B', 6, ?, ?)`
+      )
+      .run(timestamp, familyB).lastInsertRowid
+  );
+  const scanA = Number(
+    db
+      .prepare(
+        `INSERT INTO question_scan_tasks (
+          student_id, subject, status, stage, created_at, updated_at,
+          expires_at
+        ) VALUES (?, 'math', 'ready', 'complete', ?, ?, ?)`
+      )
+      .run(studentA, timestamp, timestamp, "2027-01-01T00:00:00.000Z")
+      .lastInsertRowid
+  );
+  db.prepare(
+    `INSERT INTO question_scan_import_batches (
+      scan_task_id, idempotency_key, request_json, response_json, status,
+      created_at, updated_at, completed_at
+    ) VALUES (?, 'legacy-import-key', '{"candidateIds":[1]}', '{}',
+      'in_progress', ?, ?, NULL)`
+  ).run(scanA, timestamp, timestamp);
+
+  const result = migrateDatabase(db);
+  assert.equal(result.toVersion, 30);
+  const batch = db
+    .prepare(
+      `SELECT family_id, student_id FROM question_scan_import_batches
+       WHERE idempotency_key = 'legacy-import-key'`
+    )
+    .get();
+  assert.equal(batch.family_id, familyA);
+  assert.equal(batch.student_id, studentA);
+
+  const scanB = Number(
+    db
+      .prepare(
+        `INSERT INTO question_scan_tasks (
+          student_id, subject, status, stage, created_at, updated_at,
+          expires_at
+        ) VALUES (?, 'math', 'ready', 'complete', ?, ?, ?)`
+      )
+      .run(studentB, timestamp, timestamp, "2027-01-01T00:00:00.000Z")
+      .lastInsertRowid
+  );
+  db.prepare(
+    `INSERT INTO question_scan_import_batches (
+      scan_task_id, family_id, student_id, idempotency_key, request_json,
+      response_json, status, created_at, updated_at, completed_at
+    ) VALUES (?, ?, ?, 'legacy-import-key', '{"candidateIds":[2]}', '{}',
+      'in_progress', ?, ?, NULL)`
+  ).run(scanB, familyB, studentB, timestamp, timestamp);
+  assert.equal(
+    db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM question_scan_import_batches
+         WHERE idempotency_key = 'legacy-import-key'`
+      )
+      .get().count,
+    2
+  );
+  db.close();
+});
