@@ -2454,6 +2454,25 @@ export class LearningRepository {
     };
   }
 
+  tenantStudentScopeClause(alias, student) {
+    if (student) {
+      return {
+        clause: `${alias}.student_id = ?`,
+        parameters: [student.id]
+      };
+    }
+    const context = getCurrentTenantContext();
+    if (context?.familyId) {
+      return {
+        clause: `${alias}.student_id IN (
+          SELECT id FROM students WHERE family_id = ?
+        )`,
+        parameters: [Number(context.familyId)]
+      };
+    }
+    return { clause: null, parameters: [] };
+  }
+
   getKnowledgePoints() {
     return this.db
       .prepare("SELECT id, name FROM knowledge_points ORDER BY position, id")
@@ -11112,15 +11131,16 @@ export class LearningRepository {
     studentId = null
   }) {
     const student = this.getStudent(studentId);
+    const studentScope = this.tenantStudentScopeClause("m", student);
     const mistakeClauses = [
       "m.created_at >= ?",
       "m.created_at <= ?",
       "m.subject = 'math'"
     ];
     const mistakeParameters = [from, to];
-    if (student) {
-      mistakeClauses.push("m.student_id = ?");
-      mistakeParameters.push(student.id);
+    if (studentScope.clause) {
+      mistakeClauses.push(studentScope.clause);
+      mistakeParameters.push(...studentScope.parameters);
     }
     if (knowledgePoint) {
       mistakeClauses.push("m.knowledge_point = ?");
@@ -11146,9 +11166,9 @@ export class LearningRepository {
       "m.subject = 'math'"
     ];
     const attemptParameters = [from, to];
-    if (student) {
-      attemptClauses.push("m.student_id = ?");
-      attemptParameters.push(student.id);
+    if (studentScope.clause) {
+      attemptClauses.push(studentScope.clause);
+      attemptParameters.push(...studentScope.parameters);
     }
     if (knowledgePoint) {
       attemptClauses.push("m.knowledge_point = ?");
@@ -11169,9 +11189,9 @@ export class LearningRepository {
       "m.subject = 'math'"
     ];
     const hintParameters = [from, to];
-    if (student) {
-      hintClauses.push("m.student_id = ?");
-      hintParameters.push(student.id);
+    if (studentScope.clause) {
+      hintClauses.push(studentScope.clause);
+      hintParameters.push(...studentScope.parameters);
     }
     if (knowledgePoint) {
       hintClauses.push("m.knowledge_point = ?");
@@ -11196,9 +11216,9 @@ export class LearningRepository {
       "m.subject = 'math'"
     ];
     const evidenceParameters = [from, to];
-    if (student) {
-      evidenceClauses.push("m.student_id = ?");
-      evidenceParameters.push(student.id);
+    if (studentScope.clause) {
+      evidenceClauses.push(studentScope.clause);
+      evidenceParameters.push(...studentScope.parameters);
     }
     if (knowledgePoint) {
       evidenceClauses.push("m.knowledge_point = ?");
@@ -11235,9 +11255,9 @@ export class LearningRepository {
       "m.subject = 'math'"
     ];
     const legacyParameters = [];
-    if (student) {
-      legacyClauses.push("m.student_id = ?");
-      legacyParameters.push(student.id);
+    if (studentScope.clause) {
+      legacyClauses.push(studentScope.clause);
+      legacyParameters.push(...studentScope.parameters);
     }
     const legacyEvidence = Number(
       this.db
@@ -11415,8 +11435,9 @@ export class LearningRepository {
 
   countDueReviews({ at = nowIso(), studentId = null } = {}) {
     const student = this.getStudent(studentId);
-    const clause = student ? " AND m.student_id = ?" : "";
-    const parameters = student ? [at, student.id] : [at];
+    const scope = this.tenantStudentScopeClause("m", student);
+    const clause = scope.clause ? ` AND ${scope.clause}` : "";
+    const parameters = [at, ...scope.parameters];
     return Number(
       this.db
         .prepare(
@@ -11651,11 +11672,10 @@ export class LearningRepository {
   buildFeedbackCalendar({ month, studentId = null }) {
     const bounds = shanghaiMonthBounds(month);
     const student = this.getStudent(studentId);
+    const scope = this.tenantStudentScopeClause("m", student);
     const studentClause =
-      " AND m.subject = 'math'" + (student ? " AND m.student_id = ?" : "");
-    const parameters = student
-      ? [bounds.from, bounds.to, student.id]
-      : [bounds.from, bounds.to];
+      " AND m.subject = 'math'" + (scope.clause ? ` AND ${scope.clause}` : "");
+    const parameters = [bounds.from, bounds.to, ...scope.parameters];
     const attemptRows = this.db
       .prepare(
         `SELECT date(a.created_at, '+8 hours') AS day,
@@ -11753,11 +11773,10 @@ export class LearningRepository {
   buildFeedbackDay({ date, studentId = null }) {
     const bounds = shanghaiDayBounds(date);
     const student = this.getStudent(studentId);
+    const scope = this.tenantStudentScopeClause("m", student);
     const studentClause =
-      " AND m.subject = 'math'" + (student ? " AND m.student_id = ?" : "");
-    const parameters = student
-      ? [bounds.from, bounds.to, student.id]
-      : [bounds.from, bounds.to];
+      " AND m.subject = 'math'" + (scope.clause ? ` AND ${scope.clause}` : "");
+    const parameters = [bounds.from, bounds.to, ...scope.parameters];
     const rows = this.db
       .prepare(
         `SELECT a.mistake_id,

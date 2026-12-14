@@ -385,6 +385,26 @@ export function createAuthService({ repository } = {}) {
       });
     },
 
+    createPublicQuestion(adminContext, input = {}) {
+      ensureAdminContext(adminContext);
+      return repository.createQuestionBankQuestion({
+        ...input,
+        scope: "public",
+        ownerFamilyId: null,
+        createdByType: "admin",
+        createdById: adminContext.adminId
+      });
+    },
+
+    addPublicQuestionVersion(adminContext, questionId, input = {}) {
+      ensureAdminContext(adminContext);
+      return repository.addQuestionBankVersion(questionId, {
+        ...input,
+        publishedByType: "admin",
+        publishedById: adminContext.adminId
+      });
+    },
+
     listInviteCodes(adminContext, options) {
       ensureAdminContext(adminContext);
       return repository.listInviteCodes(options);

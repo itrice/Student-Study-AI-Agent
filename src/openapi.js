@@ -589,6 +589,61 @@ const familyQuotaSchema = {
   additionalProperties: false
 };
 
+const questionBankQuestionSummarySchema = {
+  type: "object",
+  required: ["id", "scope", "status", "subject"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    scope: { type: "string", enum: ["public", "family"] },
+    ownerFamilyId: { type: ["integer", "null"] },
+    status: { type: "string", enum: ["draft", "reviewing", "published", "retired"] },
+    currentVersionId: { type: ["integer", "null"] },
+    currentVersionNo: { type: ["integer", "null"] },
+    subject: questionSubjectSchema,
+    grade: { type: ["integer", "null"] },
+    textbookAlignments: { type: "array", items: { type: "object", additionalProperties: true } },
+    contentTags: { type: "array", items: { type: "string" } },
+    createdAt: { type: "string", format: "date-time" },
+    updatedAt: { type: "string", format: "date-time" }
+  },
+  additionalProperties: false
+};
+
+const questionBankQuestionSchema = {
+  type: "object",
+  required: ["id", "scope", "status", "subject"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    scope: { type: "string", enum: ["public", "family"] },
+    ownerFamilyId: { type: ["integer", "null"] },
+    status: { type: "string", enum: ["draft", "reviewing", "published", "retired"] },
+    currentVersionId: { type: ["integer", "null"] },
+    originQuestionId: { type: ["integer", "null"] },
+    originVersionId: { type: ["integer", "null"] },
+    subject: questionSubjectSchema,
+    grade: { type: ["integer", "null"] },
+    textbookAlignments: { type: "array", items: { type: "object", additionalProperties: true } },
+    contentTags: { type: "array", items: { type: "string" } },
+    createdAt: { type: "string", format: "date-time" },
+    updatedAt: { type: "string", format: "date-time" },
+    currentVersion: anyOfNullable({
+      type: "object",
+      required: ["id", "versionNo", "content"],
+      properties: {
+        id: { type: "integer", minimum: 1 },
+        versionNo: { type: "integer", minimum: 1 },
+        content: { type: "object", additionalProperties: true },
+        contentHash: { type: "string" },
+        publishedAt: { type: "string", format: "date-time" },
+        publishedByType: { type: "string" },
+        publishedById: { type: ["integer", "null"] }
+      },
+      additionalProperties: false
+    })
+  },
+  additionalProperties: false
+};
+
 const curriculumPointSchema = {
   type: "object",
   required: ["id", "textbookId", "unitId", "name", "slug"],
@@ -3561,6 +3616,8 @@ const components = {
     Family: familySchema,
     FamilyUser: familyUserSchema,
     FamilyQuota: familyQuotaSchema,
+    QuestionBankQuestionSummary: questionBankQuestionSummarySchema,
+    QuestionBankQuestion: questionBankQuestionSchema,
     CurriculumPoint: curriculumPointSchema,
     Curriculum: curriculumSchema,
     Bootstrap: bootstrapSchema,
@@ -7042,6 +7099,91 @@ Object.assign(paths, {
         400: errorResponse("配额无效"),
         403: errorResponse("需要平台管理员权限"),
         404: errorResponse("家庭不存在")
+      }
+    }
+  },
+  "/api/admin/question-bank": {
+    post: {
+      tags: ["后台"],
+      summary: "创建公共题",
+      description: "平台管理员创建公共题并发布首个不可变版本；家庭只能读取和使用。",
+      operationId: "createPublicQuestion",
+      parameters: [
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["subject", "content"],
+        properties: {
+          subject: questionSubjectSchema,
+          grade: { type: ["integer", "null"], minimum: 1, maximum: 12 },
+          content: { type: "object", additionalProperties: true },
+          textbookAlignments: { type: "array", items: { type: "object", additionalProperties: true } },
+          contentTags: { type: "array", items: { type: "string" } }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("创建的公共题与当前版本", ref("QuestionBankQuestion")),
+        400: errorResponse("题目内容或学科无效"),
+        403: errorResponse("需要平台管理员权限")
+      }
+    }
+  },
+  "/api/admin/question-bank/{id}/versions": {
+    post: {
+      tags: ["后台"],
+      summary: "发布公共题新版本",
+      description: "已发布内容不可原地修改；新增版本，历史错题继续引用旧版本。",
+      operationId: "addPublicQuestionVersion",
+      parameters: [
+        idParameter("题目编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["content"],
+        properties: { content: { type: "object", additionalProperties: true } },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("更新后的公共题与新版本", ref("QuestionBankQuestion")),
+        400: errorResponse("题目内容无效"),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("公共题不存在")
+      }
+    }
+  },
+  "/api/question-bank": {
+    get: {
+      tags: ["题库"],
+      summary: "读取当前家庭可见题库",
+      description: "返回公共题和当前家庭题；家庭题不会出现在其他家庭结果中。",
+      operationId: "listQuestionBank",
+      parameters: [
+        { name: "subject", in: "query", required: false, schema: questionSubjectSchema },
+        { name: "scope", in: "query", required: false, schema: { type: "string", enum: ["public", "family"] } },
+        { name: "grade", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 12 } }
+      ],
+      responses: {
+        200: jsonResponse("可见题库列表", {
+          type: "array",
+          items: ref("QuestionBankQuestionSummary")
+        }),
+        400: errorResponse("筛选参数无效")
+      }
+    }
+  },
+  "/api/question-bank/{id}": {
+    get: {
+      tags: ["题库"],
+      summary: "读取题目详情与当前版本",
+      description: "公共题所有家庭可读；家庭题仅所属家庭可读。",
+      operationId: "getQuestionBankQuestion",
+      parameters: [idParameter("题目编号")],
+      responses: {
+        200: jsonResponse("题目详情", ref("QuestionBankQuestion")),
+        404: errorResponse("题目不存在或无权访问")
       }
     }
   }

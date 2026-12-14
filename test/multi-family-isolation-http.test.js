@@ -24,6 +24,23 @@ function contextFor(familyId, userId) {
   });
 }
 
+function insertAttempt(repository, mistakeId, { at, correct = false }) {
+  repository.db
+    .prepare(
+      `INSERT INTO attempts (
+        mistake_id, answer, is_correct, feedback, created_at, outcome
+      ) VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      mistakeId,
+      correct ? "正确答案" : "错误答案",
+      correct ? 1 : 0,
+      "隔离测试",
+      at,
+      correct ? "correct" : "incorrect"
+    );
+}
+
 test("家庭 B 不能通过 ID 读取、删除或统计家庭 A 的孩子、错题、附件、报告和墨水屏队列", async () => {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "math-coach-family-isolation-")
@@ -107,6 +124,18 @@ test("家庭 B 不能通过 ID 读取、删除或统计家庭 A 的孩子、错�
       knowledgePoint: "圆"
     })
   );
+  insertAttempt(fixture, mistakeA.id, {
+    at: "2026-06-15T00:10:00.000Z",
+    correct: false
+  });
+  insertAttempt(fixture, mistakeA.id, {
+    at: "2026-06-15T00:20:00.000Z",
+    correct: true
+  });
+  insertAttempt(fixture, mistakeB.id, {
+    at: "2026-06-15T00:30:00.000Z",
+    correct: false
+  });
   assert.equal(
     fixture.db
       .prepare("SELECT family_id FROM attachments WHERE id = ?")
@@ -207,6 +236,68 @@ test("家庭 B 不能通过 ID 读取、删除或统计家庭 A 的孩子、错�
     const eink = await jsonBody(einkB);
     assert.equal(eink.items.length, 1);
     assert.equal(eink.items[0].id, mistakeB.id);
+
+    const dailyA = await jsonBody(
+      await fetch(`${baseUrl}/api/feedback/daily?date=2026-06-15`, {
+        headers: headersA
+      })
+    );
+    assert.equal(dailyA.totals.attempts, 2);
+    const dailyB = await jsonBody(
+      await fetch(`${baseUrl}/api/feedback/daily?date=2026-06-15`, {
+        headers: headersB
+      })
+    );
+    assert.equal(dailyB.totals.attempts, 1);
+
+    const weeklyA = await jsonBody(
+      await fetch(`${baseUrl}/api/feedback/weekly?end=2026-06-15`, {
+        headers: headersA
+      })
+    );
+    assert.equal(weeklyA.totals.attempts, 2);
+    const weeklyB = await jsonBody(
+      await fetch(`${baseUrl}/api/feedback/weekly?end=2026-06-15`, {
+        headers: headersB
+      })
+    );
+    assert.equal(weeklyB.totals.attempts, 1);
+
+    const calendarA = await jsonBody(
+      await fetch(`${baseUrl}/api/feedback/calendar?month=2026-06`, {
+        headers: headersA
+      })
+    );
+    const dayA = calendarA.days.find((day) => day.date === "2026-06-15");
+    assert.equal(dayA.completedCount, 1);
+    assert.equal(dayA.attemptCount, 2);
+    assert.equal(dayA.correctCount, 1);
+    const calendarB = await jsonBody(
+      await fetch(`${baseUrl}/api/feedback/calendar?month=2026-06`, {
+        headers: headersB
+      })
+    );
+    const dayB = calendarB.days.find((day) => day.date === "2026-06-15");
+    assert.equal(dayB.completedCount, 1);
+    assert.equal(dayB.attemptCount, 1);
+    assert.equal(dayB.correctCount, 0);
+
+    const detailA = await jsonBody(
+      await fetch(`${baseUrl}/api/feedback/day?date=2026-06-15`, {
+        headers: headersA
+      })
+    );
+    assert.equal(detailA.summary.attemptCount, 2);
+    assert.equal(detailA.items.length, 1);
+    assert.equal(detailA.items[0].mistakeId, mistakeA.id);
+    const detailB = await jsonBody(
+      await fetch(`${baseUrl}/api/feedback/day?date=2026-06-15`, {
+        headers: headersB
+      })
+    );
+    assert.equal(detailB.summary.attemptCount, 1);
+    assert.equal(detailB.items.length, 1);
+    assert.equal(detailB.items[0].mistakeId, mistakeB.id);
 
     const crossChild = await fetch(
       `${baseUrl}/api/family/students/${studentA.id}`,

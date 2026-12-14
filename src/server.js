@@ -1246,6 +1246,77 @@ async function handleTenantApi(request, response, url) {
     );
   }
 
+  if (request.method === "POST" && url.pathname === "/api/admin/question-bank") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    if (!body.content || typeof body.content !== "object") {
+      throw new HttpError(400, "题目内容必须是对象");
+    }
+    const subject = parseQuestionSubject(body.subject);
+    return sendJson(
+      response,
+      201,
+      authService.createPublicQuestion(adminContext, {
+        subject,
+        grade: body.grade === undefined ? null : body.grade,
+        content: body.content,
+        textbookAlignments: body.textbookAlignments,
+        contentTags: body.contentTags
+      })
+    );
+  }
+
+  const adminQuestionVersionMatch = url.pathname.match(
+    /^\/api\/admin\/question-bank\/(\d+)\/versions$/
+  );
+  if (adminQuestionVersionMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    if (!body.content || typeof body.content !== "object") {
+      throw new HttpError(400, "题目内容必须是对象");
+    }
+    return sendJson(
+      response,
+      201,
+      authService.addPublicQuestionVersion(
+        adminContext,
+        parseId(adminQuestionVersionMatch[1]),
+        { content: body.content }
+      )
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/question-bank") {
+    const subjectValue = url.searchParams.get("subject");
+    return sendJson(
+      response,
+      200,
+      repository.listQuestionBankQuestions({
+        scope: url.searchParams.get("scope") || null,
+        subject: subjectValue ? parseQuestionSubject(subjectValue) : null,
+        grade: url.searchParams.get("grade")
+      })
+    );
+  }
+
+  const questionBankMatch = url.pathname.match(
+    /^\/api\/question-bank\/(\d+)$/
+  );
+  if (questionBankMatch && request.method === "GET") {
+    const question = repository.getQuestionBankQuestion(
+      parseId(questionBankMatch[1]),
+      { includeContent: true }
+    );
+    if (!question) throw new HttpError(404, "没有找到这道题目");
+    return sendJson(response, 200, question);
+  }
+
   if (request.method === "GET" && url.pathname === "/api/tools") {
     return sendJson(response, 200, {
       tools: learningTools.listTools("ui")

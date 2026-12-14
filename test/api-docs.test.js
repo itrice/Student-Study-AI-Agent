@@ -20,6 +20,8 @@ const DOCUMENTED_PATHS = [
   "/api/admin/invite-codes",
   "/api/admin/invite-codes/{id}/revoke",
   "/api/admin/families/{id}/quota",
+  "/api/admin/question-bank",
+  "/api/admin/question-bank/{id}/versions",
   "/api/tools",
   "/api/ai/status",
   "/api/ai/test",
@@ -86,6 +88,8 @@ const DOCUMENTED_PATHS = [
   "/api/review/{id}/hints",
   "/api/review/{id}/follow-up",
   "/api/questions",
+  "/api/question-bank",
+  "/api/question-bank/{id}",
   "/api/questions/{id}",
   "/api/questions/{id}/tags",
   "/api/question-tags",
@@ -197,7 +201,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 119);
+      assert.equal(operations.length, 123);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -484,7 +488,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    119
+    123
   );
 });
 
