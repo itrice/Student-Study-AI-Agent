@@ -1,4 +1,5 @@
 export const TENANT_SESSION_HEADER = "x-family-session";
+export const PLATFORM_SESSION_HEADER = "x-platform-session";
 
 export class TenantAccessError extends Error {
   constructor(message, { status = 403, code = "TENANT_ACCESS_DENIED" } = {}) {
@@ -100,5 +101,29 @@ export function resolveRequestTenantContext({
   return createTenantContext({
     familyId: defaultFamily.id,
     source: "legacy_default"
+  });
+}
+
+export function resolvePlatformAdminContext({ repository, headers = {} } = {}) {
+  const token = String(headers[PLATFORM_SESSION_HEADER] || "").trim();
+  if (!token) {
+    throw new TenantAccessError("缺少平台管理员会话", {
+      status: 401,
+      code: "PLATFORM_SESSION_REQUIRED"
+    });
+  }
+  const session = repository.resolvePlatformSession(token);
+  if (!session) {
+    throw new TenantAccessError("平台管理员会话无效或已过期", {
+      status: 401,
+      code: "PLATFORM_SESSION_INVALID"
+    });
+  }
+  return Object.freeze({
+    adminId: session.adminId,
+    role: session.role,
+    sessionId: session.id,
+    familyId: null,
+    source: "platform_admin"
   });
 }

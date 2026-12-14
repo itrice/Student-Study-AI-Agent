@@ -2897,6 +2897,351 @@ const MULTI_FAMILY_TENANT_FOUNDATION_CHECKSUM_SOURCE = JSON.stringify({
   defaultFamilyName: "我的家庭"
 });
 
+const FAMILY_AUTH_MANAGEMENT_SCHEMA_SQL = `
+  ALTER TABLE students ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
+    CHECK (status IN ('active', 'archived'));
+
+  ALTER TABLE attachments ADD COLUMN family_id INTEGER
+    REFERENCES families(id);
+
+  ALTER TABLE mistakes ADD COLUMN question_id INTEGER;
+
+  ALTER TABLE mistakes ADD COLUMN question_version_id INTEGER;
+
+  CREATE TABLE IF NOT EXISTS family_quotas (
+    family_id INTEGER PRIMARY KEY,
+    max_children INTEGER NOT NULL DEFAULT 2 CHECK (max_children > 0),
+    max_devices INTEGER NOT NULL DEFAULT 10 CHECK (max_devices > 0),
+    updated_by_type TEXT NOT NULL DEFAULT 'system',
+    updated_by_id INTEGER,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS family_invite_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash TEXT NOT NULL UNIQUE,
+    created_by_admin INTEGER NOT NULL,
+    max_uses INTEGER NOT NULL DEFAULT 1 CHECK (max_uses > 0),
+    used_count INTEGER NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+    expires_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'revoked', 'exhausted')),
+    used_by_family_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(created_by_admin) REFERENCES platform_admins(id),
+    FOREIGN KEY(used_by_family_id) REFERENCES families(id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_family_invite_codes_status
+  ON family_invite_codes(status, expires_at, id);
+
+  CREATE TABLE IF NOT EXISTS platform_admins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    login_name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT NOT NULL CHECK (length(password_hash) >= 20),
+    role TEXT NOT NULL DEFAULT 'admin'
+      CHECK (role IN ('admin', 'reviewer', 'ops')),
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'disabled')),
+    last_login_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS platform_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_seen_at TEXT,
+    FOREIGN KEY(admin_id) REFERENCES platform_admins(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_platform_sessions_admin
+  ON platform_sessions(admin_id, expires_at, revoked_at);
+
+  CREATE TABLE IF NOT EXISTS audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    actor_type TEXT NOT NULL
+      CHECK (actor_type IN ('parent', 'system')),
+    actor_id INTEGER,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id INTEGER,
+    before_json TEXT NOT NULL DEFAULT '{}',
+    after_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_audit_events_family
+  ON audit_events(family_id, created_at, id);
+
+  CREATE TABLE IF NOT EXISTS platform_audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_id INTEGER,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id INTEGER,
+    before_json TEXT NOT NULL DEFAULT '{}',
+    after_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(admin_id) REFERENCES platform_admins(id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_platform_audit_events_created
+  ON platform_audit_events(created_at, id);
+
+  CREATE TRIGGER IF NOT EXISTS audit_events_immutable_update
+  BEFORE UPDATE ON audit_events
+  BEGIN
+    SELECT RAISE(ABORT, '家庭审计日志不可修改');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS audit_events_immutable_delete
+  BEFORE DELETE ON audit_events
+  BEGIN
+    SELECT RAISE(ABORT, '家庭审计日志不可删除');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS platform_audit_events_immutable_update
+  BEFORE UPDATE ON platform_audit_events
+  BEGIN
+    SELECT RAISE(ABORT, '平台审计日志不可修改');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS platform_audit_events_immutable_delete
+  BEFORE DELETE ON platform_audit_events
+  BEGIN
+    SELECT RAISE(ABORT, '平台审计日志不可删除');
+  END;
+
+  CREATE TABLE IF NOT EXISTS questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL CHECK (scope IN ('public', 'family')),
+    owner_family_id INTEGER REFERENCES families(id),
+    status TEXT NOT NULL DEFAULT 'published'
+      CHECK (status IN ('draft', 'reviewing', 'published', 'retired')),
+    current_version_id INTEGER,
+    origin_question_id INTEGER REFERENCES questions(id),
+    origin_version_id INTEGER,
+    subject TEXT NOT NULL CHECK (subject IN ('math', 'chinese', 'english')),
+    grade INTEGER,
+    textbook_alignments_json TEXT NOT NULL DEFAULT '[]',
+    content_tags_json TEXT NOT NULL DEFAULT '[]',
+    created_by_type TEXT NOT NULL DEFAULT 'system',
+    created_by_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+      (scope = 'public' AND owner_family_id IS NULL)
+      OR (scope = 'family' AND owner_family_id IS NOT NULL)
+    )
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_questions_scope_family
+  ON questions(scope, owner_family_id, status, id);
+
+  CREATE INDEX IF NOT EXISTS idx_questions_subject_grade
+  ON questions(subject, grade, status, id);
+
+  CREATE TABLE IF NOT EXISTS question_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE RESTRICT,
+    version_no INTEGER NOT NULL CHECK (version_no > 0),
+    content_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    published_by_type TEXT NOT NULL DEFAULT 'system',
+    published_by_id INTEGER,
+    created_at TEXT NOT NULL,
+    UNIQUE(question_id, version_no)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_question_versions_question
+  ON question_versions(question_id, version_no DESC);
+
+  CREATE TABLE IF NOT EXISTS question_assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE RESTRICT,
+    version_id INTEGER REFERENCES question_versions(id) ON DELETE RESTRICT,
+    scope TEXT NOT NULL CHECK (scope IN ('public', 'family')),
+    owner_family_id INTEGER REFERENCES families(id),
+    storage_key TEXT NOT NULL,
+    visibility TEXT NOT NULL DEFAULT 'private'
+      CHECK (visibility IN ('private', 'public')),
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_question_assets_question
+  ON question_assets(question_id, version_id, id);
+
+  CREATE TABLE IF NOT EXISTS student_question_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE RESTRICT,
+    question_version_id INTEGER NOT NULL
+      REFERENCES question_versions(id) ON DELETE RESTRICT,
+    category_tags_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'new'
+      CHECK (status IN ('new', 'practicing', 'mastered', 'relearning')),
+    mastery INTEGER,
+    added_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(student_id, question_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_student_question_items_student
+  ON student_question_items(family_id, student_id, status, id);
+
+  CREATE INDEX IF NOT EXISTS idx_attachments_family
+  ON attachments(family_id, id);
+
+  CREATE INDEX IF NOT EXISTS idx_mistakes_question
+  ON mistakes(question_id, question_version_id);
+
+  CREATE TRIGGER IF NOT EXISTS question_versions_immutable_update
+  BEFORE UPDATE ON question_versions
+  BEGIN
+    SELECT RAISE(ABORT, '题目版本不可修改');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS question_versions_immutable_delete
+  BEFORE DELETE ON question_versions
+  BEGIN
+    SELECT RAISE(ABORT, '题目版本不可删除');
+  END;
+`;
+
+const FAMILY_AUTH_MANAGEMENT_REQUIRED_COLUMNS = {
+  students: ["status"],
+  attachments: ["family_id"],
+  mistakes: ["question_id", "question_version_id"],
+  family_quotas: [
+    "family_id",
+    "max_children",
+    "max_devices",
+    "updated_by_type",
+    "updated_by_id",
+    "updated_at"
+  ],
+  family_invite_codes: [
+    "id",
+    "code_hash",
+    "created_by_admin",
+    "max_uses",
+    "used_count",
+    "expires_at",
+    "status",
+    "used_by_family_id",
+    "created_at",
+    "updated_at"
+  ],
+  platform_admins: [
+    "id",
+    "login_name",
+    "password_hash",
+    "role",
+    "status",
+    "last_login_at",
+    "created_at",
+    "updated_at"
+  ],
+  platform_sessions: [
+    "id",
+    "admin_id",
+    "token_hash",
+    "created_at",
+    "expires_at",
+    "revoked_at",
+    "last_seen_at"
+  ],
+  audit_events: [
+    "id",
+    "family_id",
+    "actor_type",
+    "actor_id",
+    "action",
+    "target_type",
+    "target_id",
+    "before_json",
+    "after_json",
+    "created_at"
+  ],
+  platform_audit_events: [
+    "id",
+    "admin_id",
+    "action",
+    "target_type",
+    "target_id",
+    "before_json",
+    "after_json",
+    "created_at"
+  ],
+  questions: [
+    "id",
+    "scope",
+    "owner_family_id",
+    "status",
+    "current_version_id",
+    "origin_question_id",
+    "origin_version_id",
+    "subject",
+    "grade",
+    "textbook_alignments_json",
+    "content_tags_json",
+    "created_by_type",
+    "created_by_id",
+    "created_at",
+    "updated_at"
+  ],
+  question_versions: [
+    "id",
+    "question_id",
+    "version_no",
+    "content_json",
+    "content_hash",
+    "published_at",
+    "published_by_type",
+    "published_by_id",
+    "created_at"
+  ],
+  question_assets: [
+    "id",
+    "question_id",
+    "version_id",
+    "scope",
+    "owner_family_id",
+    "storage_key",
+    "visibility",
+    "created_at"
+  ],
+  student_question_items: [
+    "id",
+    "family_id",
+    "student_id",
+    "question_id",
+    "question_version_id",
+    "category_tags_json",
+    "status",
+    "mastery",
+    "added_at",
+    "updated_at"
+  ]
+};
+
+const FAMILY_AUTH_MANAGEMENT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: FAMILY_AUTH_MANAGEMENT_SCHEMA_SQL,
+  defaultChildQuota: 2,
+  questionLayering: "public-family-versioned"
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -3275,8 +3620,174 @@ export const SCHEMA_MIGRATIONS = [
         assertRequiredColumns(db, table, columns);
       }
     }
+  },
+  {
+    version: 28,
+    name: "family_auth_management",
+    checksumSource: FAMILY_AUTH_MANAGEMENT_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(FAMILY_AUTH_MANAGEMENT_SCHEMA_SQL);
+
+      const timestamp = new Date().toISOString();
+      const defaultFamily = db
+        .prepare("SELECT id FROM families ORDER BY id LIMIT 1")
+        .get();
+
+      const mistakeRows = db
+        .prepare(
+          `SELECT m.*, s.family_id AS student_family_id,
+                  s.grade AS student_grade
+           FROM mistakes m
+           JOIN students s ON s.id = m.student_id
+           WHERE m.question_id IS NULL`
+        )
+        .all();
+      const categoryStatement = db.prepare(
+        "SELECT category FROM question_categories WHERE question_id = ? ORDER BY id"
+      );
+      const insertQuestion = db.prepare(
+        `INSERT INTO questions (
+          scope, owner_family_id, status, current_version_id,
+          origin_question_id, origin_version_id, subject, grade,
+          textbook_alignments_json, content_tags_json,
+          created_by_type, created_by_id, created_at, updated_at
+        ) VALUES ('family', ?, 'published', NULL, NULL, NULL, ?, ?, ?, ?, 'migration', NULL, ?, ?)`
+      );
+      const insertVersion = db.prepare(
+        `INSERT INTO question_versions (
+          question_id, version_no, content_json, content_hash, published_at,
+          published_by_type, published_by_id, created_at
+        ) VALUES (?, 1, ?, ?, ?, 'migration', NULL, ?)`
+      );
+      const insertStudentItem = db.prepare(
+        `INSERT INTO student_question_items (
+          family_id, student_id, question_id, question_version_id,
+          category_tags_json, status, mastery, added_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+      );
+
+      for (const row of mistakeRows) {
+        const familyId = row.student_family_id || defaultFamily?.id;
+        if (!familyId) continue;
+        const content = {
+          question: row.question,
+          studentAnswer: row.student_answer,
+          correctAnswer: row.correct_answer,
+          analysis: row.analysis,
+          knowledgePoint: row.knowledge_point,
+          errorType: row.error_type,
+          hint: row.hint,
+          methodSteps: parseJsonArray(row.method_steps),
+          commonErrors: parseJsonArray(row.common_errors),
+          diagnosis: row.diagnosis,
+          questionType: row.question_type,
+          calculationLayout: row.calculation_layout,
+          subject: row.subject,
+          textbookId: row.textbook_id,
+          curriculumPointId: row.curriculum_point_id,
+          legacyMistakeId: Number(row.id)
+        };
+        const contentJson = JSON.stringify(content);
+        const contentHash = createHash("sha256")
+          .update(contentJson)
+          .digest("hex");
+        const question = insertQuestion.run(
+          Number(familyId),
+          row.subject,
+          row.student_grade,
+          JSON.stringify(
+            row.textbook_id ? [{ textbookId: Number(row.textbook_id) }] : []
+          ),
+          JSON.stringify(
+            categoryStatement
+              .all(row.id)
+              .map((item) => item.category)
+          ),
+          row.created_at || timestamp,
+          row.updated_at || timestamp
+        );
+        const questionId = Number(question.lastInsertRowid);
+        const version = insertVersion.run(
+          questionId,
+          contentJson,
+          contentHash,
+          row.created_at || timestamp,
+          row.created_at || timestamp
+        );
+        const versionId = Number(version.lastInsertRowid);
+        db.prepare(
+          "UPDATE questions SET current_version_id = ? WHERE id = ?"
+        ).run(versionId, questionId);
+        db.prepare(
+          "UPDATE mistakes SET question_id = ?, question_version_id = ? WHERE id = ?"
+        ).run(questionId, versionId, row.id);
+        insertStudentItem.run(
+          Number(familyId),
+          Number(row.student_id),
+          questionId,
+          versionId,
+          JSON.stringify(
+            categoryStatement
+              .all(row.id)
+              .map((item) => item.category)
+          ),
+          row.status || "new",
+          row.created_at || timestamp,
+          row.updated_at || timestamp
+        );
+      }
+
+      db.prepare(
+        `UPDATE attachments
+         SET family_id = COALESCE(
+           (
+             SELECT s.family_id
+             FROM mistakes m
+             JOIN students s ON s.id = m.student_id
+             WHERE m.id = attachments.mistake_id
+           ),
+           ?
+         )
+         WHERE family_id IS NULL`
+      ).run(defaultFamily?.id ?? null);
+
+      db.prepare(
+        `INSERT OR IGNORE INTO family_quotas (
+          family_id, max_children, max_devices, updated_by_type,
+          updated_by_id, updated_at
+        )
+        SELECT
+          f.id,
+          MAX(2, (
+            SELECT COUNT(*) FROM students s
+            WHERE s.family_id = f.id AND s.status = 'active'
+          )),
+          10,
+          'system',
+          NULL,
+          ?
+        FROM families f`
+      ).run(timestamp);
+
+      for (const [table, columns] of Object.entries(
+        FAMILY_AUTH_MANAGEMENT_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
   }
 ];
+
+function parseJsonArray(text) {
+  if (!text) return [];
+  try {
+    const value = JSON.parse(text);
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
 
 function migrationChecksum(migration) {
   return createHash("sha256")

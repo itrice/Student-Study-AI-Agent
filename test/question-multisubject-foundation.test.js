@@ -126,7 +126,7 @@ test("v22 升级为 v23 时保留依赖数据且 subject 无默认值", () => {
 
     const repository = new LearningRepository(databasePath);
     try {
-      assert.equal(repository.getSchemaVersion(), 27);
+      assert.equal(repository.getSchemaVersion(), 28);
       const question = repository.getQuestion(mistakeId);
       assert.equal(question.subject, "math");
       assert.deepEqual(question.tags, ["旧标签"]);

@@ -286,12 +286,8 @@ test("统一题库 HTTP 查询与旧错题接口返回同一份题目", async ()
         2
       );
       assert.equal(
-        db
-          .prepare(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'questions'"
-          )
-          .get(),
-        undefined
+        db.prepare("SELECT COUNT(*) AS count FROM questions").get().count,
+        3
       );
     } finally {
       db.close();
