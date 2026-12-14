@@ -54,7 +54,7 @@
 | 家庭与孩子管理 | 已实现，测试通过 | 孩子创建/编辑/归档；默认配额 2；管理员调额；家庭审计追加写 |
 | 平台后台 | 已实现，测试通过 | 管理员独立登录/登出；邀请码列表与吊销；家庭内容默认不展示 |
 | 题库分层与 HTTP | 已实现，测试通过 | 题目主记录、不可变版本、公共/家庭 scope、孩子学习条目；公共题后台创建与版本发布；家庭可见题库列表和详情 |
-| 家庭隔离 | 已实现，测试通过 | 孩子、错题、附件、报告、墨水屏队列、作答、提示、追问、编辑会话和教材映射均按当前家庭隔离；未绑定附件删除仅作用于当前家庭 |
+| 家庭隔离 | 已实现，测试通过 | 孩子、错题、附件、报告、墨水屏队列、作答、提示、追问、编辑会话和教材映射均按当前家庭隔离；未绑定附件删除与学习数据删除仅作用于当前家庭 |
 
 验证：`node --test test/api-docs.test.js test/multi-family-question-bank-http.test.js test/multi-family-isolation-http.test.js test/feedback-calendar.test.js test/mastery-feedback.test.js test/database.test.js`，22/22 通过；全量 `node --test`，386/386 通过。
 

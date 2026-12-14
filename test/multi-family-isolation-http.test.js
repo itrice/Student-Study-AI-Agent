@@ -109,13 +109,11 @@ test("家庭 B 不能通过 ID 读取、删除或统计家庭 A 的孩子、错�
         originalName: "A-draft.jpg"
       })
   );
+  const attachmentStorageKey = fixture.db
+    .prepare("SELECT storage_key FROM attachments WHERE id = ?")
+    .get(attachmentA.id).storage_key;
   fs.writeFileSync(
-    path.join(
-      attachmentsDirectory,
-      fixture.db
-        .prepare("SELECT storage_key FROM attachments WHERE id = ?")
-        .get(attachmentA.id).storage_key
-    ),
+    path.join(attachmentsDirectory, attachmentStorageKey),
     Buffer.from([0xff, 0xd8, 0xff, 0xd9])
   );
   const draftStorageKey = fixture.db
@@ -415,6 +413,40 @@ test("家庭 B 不能通过 ID 读取、删除或统计家庭 A 的孩子、错�
     assert.deepEqual(
       childList.map((item) => item.id),
       [studentB.id]
+    );
+
+    const deleteB = await fetch(`${baseUrl}/api/learning-data`, {
+      method: "DELETE",
+      headers: {
+        "x-confirm-delete": "DELETE_ALL_LEARNING_DATA",
+        ...headersB
+      }
+    });
+    assert.equal(deleteB.status, 200);
+    const deletion = await jsonBody(deleteB);
+    assert.equal(deletion.familyId, familyB.id);
+    assert.equal(deletion.deleted.mistakes, 1);
+    assert.equal(deletion.deleted.student_question_items, 1);
+    assert.equal(deletion.deleted.attachments, 0);
+
+    const listAAfterDelete = await jsonBody(
+      await fetch(`${baseUrl}/api/mistakes?subject=math`, {
+        headers: headersA
+      })
+    );
+    assert.equal(listAAfterDelete.length, 1);
+    assert.equal(listAAfterDelete[0].id, mistakeA.id);
+    const listBAfterDelete = await jsonBody(
+      await fetch(`${baseUrl}/api/mistakes?subject=math`, {
+        headers: headersB
+      })
+    );
+    assert.equal(listBAfterDelete.length, 0);
+    assert.equal(
+      fs.existsSync(
+        path.join(attachmentsDirectory, attachmentStorageKey)
+      ),
+      true
     );
   } finally {
     await stopServer(server.child);

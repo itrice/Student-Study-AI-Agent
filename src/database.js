@@ -10764,7 +10764,102 @@ export class LearningRepository {
     };
   }
 
-  deleteAllLearningData() {
+  deleteFamilyLearningData(familyId) {
+    const normalizedFamilyId = Number(familyId);
+    if (!Number.isInteger(normalizedFamilyId) || normalizedFamilyId <= 0) {
+      throw new LearningValidationError(
+        "FAMILY_ID_REQUIRED",
+        "缺少有效的家庭编号"
+      );
+    }
+    const runRows = this.db
+      .prepare(
+        `SELECT DISTINCT agent_run_id
+         FROM (
+           SELECT d.agent_run_id
+           FROM diagnoses d
+           JOIN mistakes m ON m.id = d.mistake_id
+           JOIN students s ON s.id = m.student_id
+           WHERE s.family_id = ? AND d.agent_run_id IS NOT NULL
+           UNION ALL
+           SELECT a.agent_run_id
+           FROM attempts a
+           JOIN mistakes m ON m.id = a.mistake_id
+           JOIN students s ON s.id = m.student_id
+           WHERE s.family_id = ? AND a.agent_run_id IS NOT NULL
+           UNION ALL
+           SELECT h.agent_run_id
+           FROM hint_events h
+           JOIN mistakes m ON m.id = h.mistake_id
+           JOIN students s ON s.id = m.student_id
+           WHERE s.family_id = ? AND h.agent_run_id IS NOT NULL
+         )`
+      )
+      .all(normalizedFamilyId, normalizedFamilyId, normalizedFamilyId)
+      .map((row) => Number(row.agent_run_id));
+    const storageKeys = this.db
+      .prepare(
+        `SELECT a.storage_key
+         FROM attachments a
+         WHERE a.family_id = ?
+         UNION ALL
+         SELECT c.storage_key
+         FROM attachment_crops c
+         JOIN attachments a ON a.id = c.attachment_id
+         WHERE a.family_id = ?`
+      )
+      .all(normalizedFamilyId, normalizedFamilyId)
+      .map((row) => row.storage_key);
+    const familyStudentClause =
+      "student_id IN (SELECT id FROM students WHERE family_id = ?)";
+    const cleanup = [
+      ["student_question_items", "family_id = ?", [normalizedFamilyId]],
+      ["question_scan_tasks", familyStudentClause, [normalizedFamilyId]],
+      ["question_groups", familyStudentClause, [normalizedFamilyId]],
+      ["mistake_drafts", familyStudentClause, [normalizedFamilyId]],
+      ["mistakes", familyStudentClause, [normalizedFamilyId]],
+      ["attachments", "family_id = ?", [normalizedFamilyId]]
+    ];
+    const runPlaceholders = runRows.map(() => "?").join(",");
+    if (runRows.length) {
+      cleanup.push(
+        ["tool_calls", `run_id IN (${runPlaceholders})`, runRows],
+        ["llm_calls", `run_id IN (${runPlaceholders})`, runRows],
+        ["agent_runs", `id IN (${runPlaceholders})`, runRows]
+      );
+    }
+    const deleted = {
+      tool_calls: 0,
+      llm_calls: 0,
+      agent_runs: 0
+    };
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const [table, where, parameters] of cleanup) {
+        deleted[table] = Number(
+          this.db
+            .prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${where}`)
+            .get(...parameters).count || 0
+        );
+        this.db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...parameters);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    this.removeAttachmentFiles(storageKeys);
+    return {
+      familyId: normalizedFamilyId,
+      deleted,
+      total: Object.values(deleted).reduce((sum, value) => sum + value, 0)
+    };
+  }
+
+  deleteAllLearningData({ familyId = getCurrentTenantContext()?.familyId ?? null } = {}) {
+    if (familyId !== null && familyId !== undefined) {
+      return this.deleteFamilyLearningData(familyId);
+    }
     const tables = [
       "question_scan_import_items",
       "question_scan_import_batches",

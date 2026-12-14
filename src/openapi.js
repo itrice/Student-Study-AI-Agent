@@ -5393,9 +5393,9 @@ Object.assign(paths, {
   "/api/learning-data": {
     delete: {
       tags: ["运维"],
-      summary: "删除全部学习数据（危险）",
+      summary: "删除当前家庭全部学习数据（危险）",
       description:
-        "删除全部错题、作答、提示、掌握证据、附件和审计数据。必须显式携带确认头；不可撤销，请先备份。",
+        "删除当前家庭的全部错题、作答、提示、掌握证据和附件；不会删除其他家庭的数据。必须显式携带确认头；不可撤销，请先备份。",
       operationId: "deleteAllLearningData",
       "x-dangerous": true,
       parameters: [
