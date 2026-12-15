@@ -7437,12 +7437,14 @@ Object.assign(paths, {
     get: {
       tags: ["题库"],
       summary: "读取当前家庭可见题库",
-      description: "返回公共题和当前家庭题；家庭题不会出现在其他家庭结果中。",
+      description: "返回公共题和当前家庭题；家庭题不会出现在其他家庭结果中。传 studentId 时按该孩子年级和当前教材对齐过滤，传 textbookId 时按指定教材对齐过滤。",
       operationId: "listQuestionBank",
       parameters: [
         { name: "subject", in: "query", required: false, schema: questionSubjectSchema },
         { name: "scope", in: "query", required: false, schema: { type: "string", enum: ["public", "family"] } },
-        { name: "grade", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 12 } }
+        { name: "grade", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 12 } },
+        { name: "studentId", in: "query", required: false, schema: { type: "integer", minimum: 1 }, description: "按当前孩子年级与教材过滤" },
+        { name: "textbookId", in: "query", required: false, schema: { type: "integer", minimum: 1 }, description: "按指定教材对齐过滤" }
       ],
       responses: {
         200: jsonResponse("可见题库列表", {

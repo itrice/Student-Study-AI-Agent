@@ -1618,6 +1618,8 @@ export class LearningRepository {
     scope = null,
     subject = null,
     grade = null,
+    studentId = null,
+    textbookId = null,
     includeRetired = false
   } = {}) {
     const context = getCurrentTenantContext();
@@ -1643,6 +1645,28 @@ export class LearningRepository {
     if (grade !== null && grade !== undefined && grade !== "") {
       clauses.push("q.grade = ?");
       parameters.push(Number(grade));
+    }
+    const scopedStudent =
+      studentId === null || studentId === undefined
+        ? null
+        : this.getStudent(studentId);
+    const effectiveTextbookId =
+      textbookId ?? scopedStudent?.textbookId ?? null;
+    if (effectiveTextbookId) {
+      clauses.push(
+        `(
+          COALESCE(json_array_length(q.textbook_alignments_json), 0) = 0
+          OR EXISTS (
+            SELECT 1 FROM json_each(q.textbook_alignments_json) AS alignment
+            WHERE json_extract(alignment.value, '$.textbookId') = ?
+          )
+        )`
+      );
+      parameters.push(Number(effectiveTextbookId));
+    }
+    if (scopedStudent && grade === null && grade !== undefined) {
+      clauses.push("(q.grade IS NULL OR q.grade = ?)");
+      parameters.push(Number(scopedStudent.grade));
     }
     const rows = this.db
       .prepare(

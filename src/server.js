@@ -1582,13 +1582,19 @@ async function handleTenantApi(request, response, url) {
 
   if (request.method === "GET" && url.pathname === "/api/question-bank") {
     const subjectValue = url.searchParams.get("subject");
+    const studentIdValue = url.searchParams.get("studentId");
+    const textbookIdValue = url.searchParams.get("textbookId");
+    const studentId = studentIdValue ? parseId(studentIdValue) : null;
+    if (studentId) requireFamilyStudent(studentId);
     return sendJson(
       response,
       200,
       repository.listQuestionBankQuestions({
         scope: url.searchParams.get("scope") || null,
         subject: subjectValue ? parseQuestionSubject(subjectValue) : null,
-        grade: url.searchParams.get("grade")
+        grade: url.searchParams.get("grade"),
+        studentId,
+        textbookId: textbookIdValue ? parseId(textbookIdValue) : null
       })
     );
   }

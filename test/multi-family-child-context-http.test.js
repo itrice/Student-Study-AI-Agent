@@ -293,6 +293,22 @@ test("孩子×学科教材、跨年级确认、切换只影响目标孩子并保
       knowledgePoint: "圆"
     });
 
+    const bankA1 = await requestJson(
+      baseUrl,
+      `/api/question-bank?scope=family&studentId=${childA1.id}`,
+      { token }
+    );
+    const bankA2 = await requestJson(
+      baseUrl,
+      `/api/question-bank?scope=family&studentId=${childA2.id}`,
+      { token }
+    );
+    assert.equal(bankA1.response.status, 200);
+    assert.equal(bankA2.response.status, 200);
+    assert.equal(bankA1.data.length, 1);
+    assert.equal(bankA2.data.length, 1);
+    assert.notEqual(bankA1.data[0].id, bankA2.data[0].id);
+
     const db = new DatabaseSync(databasePath);
     db.prepare("UPDATE mistakes SET created_at = ? WHERE id = ?").run(
       "2026-12-10T02:00:00.000Z",
