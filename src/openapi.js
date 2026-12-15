@@ -5333,9 +5333,15 @@ Object.assign(paths, {
       tags: ["运维"],
       summary: "读取运营指标",
       description:
-        "返回模型调用、工具调用、Agent 运行、诊断降级率和成本估算。from/to 使用 ISO 8601；默认最近 7 天。",
+        "仅平台管理员可访问。返回全库模型调用、工具调用、Agent 运行、诊断降级率和成本估算。from/to 使用 ISO 8601；默认最近 7 天。",
       operationId: "getOperationsMetrics",
       parameters: [
+        {
+          name: "x-platform-session",
+          in: "header",
+          required: true,
+          schema: { type: "string" }
+        },
         {
           name: "from",
           in: "query",
@@ -5365,7 +5371,9 @@ Object.assign(paths, {
       ],
       responses: {
         200: jsonResponse("运营指标", ref("OperationsMetrics")),
-        400: errorResponse("时间范围格式无效")
+        400: errorResponse("时间范围格式无效"),
+        401: errorResponse("缺少平台管理员会话"),
+        403: errorResponse("需要平台管理员权限")
       }
     }
   },

@@ -3245,12 +3245,26 @@ export class LearningRepository {
          LEFT JOIN mistakes m ON m.id = a.mistake_id
          LEFT JOIN students s ON s.id = m.student_id
          WHERE a.id = ? AND (? IS NULL OR a.family_id = ?)
-           AND (? IS NULL OR s.id = ?)`
+           AND (
+             ? IS NULL
+             OR (m.id IS NOT NULL AND s.id = ?)
+             OR (
+               a.mistake_id IS NULL
+               AND EXISTS (
+                 SELECT 1
+                 FROM question_scan_images qsi
+                 JOIN question_scan_tasks qst ON qst.id = qsi.scan_task_id
+                 WHERE qsi.attachment_id = a.id
+                   AND qst.student_id = ?
+               )
+             )
+           )`
       )
       .get(
         id,
         familyId,
         familyId,
+        deviceScope.studentId,
         deviceScope.studentId,
         deviceScope.studentId
       );

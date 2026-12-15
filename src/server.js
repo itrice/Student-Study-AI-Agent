@@ -1172,6 +1172,7 @@ async function handleTenantApi(request, response, url) {
 
   if (
     !url.pathname.startsWith("/api/admin/") &&
+    url.pathname !== "/api/operations/metrics" &&
     !request.tenantContext
   ) {
     throw new HttpError(401, "请先登录家长账号", {
@@ -2624,6 +2625,15 @@ async function handleTenantApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/operations/metrics") {
+    if (request.tenantContext) {
+      throw new HttpError(403, "运行指标仅平台管理员可访问", {
+        code: "PLATFORM_ADMIN_REQUIRED"
+      });
+    }
+    resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
     const to = url.searchParams.get("to")
       ? new Date(url.searchParams.get("to"))
       : new Date();
