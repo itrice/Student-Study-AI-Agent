@@ -1969,7 +1969,7 @@ async function handleApi(request, response, url) {
       200,
       buildHomeSummary({
         todayKey,
-        quote: selectDailyQuote(todayKey),
+        quote: selectDailyQuote(todayKey).text,
         tasks: {
           chinese: vocabTask("chinese"),
           english: vocabTask("english"),

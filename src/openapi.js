@@ -4708,7 +4708,7 @@ Object.assign(paths, {
       tags: ["墨水屏"],
       summary: "读取电子墨水屏学习看板",
       description:
-        "返回看板设备帧：固定 800×480、48000 字节，包含 Asia/Shanghai 当前日期、当前月学习日历、全部到期题数量和按日期稳定选择的本地励志语。支持强 ETag 与 If-None-Match 304。",
+        "返回看板设备帧：固定 800×480、48000 字节，包含 Asia/Shanghai 当前日期、当前月学习日历、语文/数学/英语三科真实待复习数量，以及按日期稳定选择且带可核验出处的本地每日名言。支持强 ETag 与 If-None-Match 304。",
       operationId: "getEinkDashboard",
       parameters: [
         {
