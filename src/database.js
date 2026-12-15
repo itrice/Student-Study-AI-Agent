@@ -243,6 +243,18 @@ export function getCurrentTenantContext() {
   return tenantContextStorage.getStore() || null;
 }
 
+function resolveDeviceStudentScope(context = getCurrentTenantContext()) {
+  if (context?.source !== "device_token") {
+    return { restricted: false, studentId: null };
+  }
+  const studentId = Number(context.studentId);
+  return {
+    restricted: true,
+    studentId:
+      Number.isInteger(studentId) && studentId > 0 ? studentId : null
+  };
+}
+
 function assertToolWriteAllowed() {
   const lease = toolWriteLeaseStorage.getStore();
   if (lease?.aborted) {
@@ -3047,13 +3059,25 @@ export class LearningRepository {
   }
 
   getAttachment(id, { includeStorageKey = false } = {}) {
-    const familyId = getCurrentTenantContext()?.familyId ?? null;
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `${ATTACHMENT_SELECT}
-         WHERE a.id = ? AND (? IS NULL OR a.family_id = ?)`
+         LEFT JOIN mistakes m ON m.id = a.mistake_id
+         LEFT JOIN students s ON s.id = m.student_id
+         WHERE a.id = ? AND (? IS NULL OR a.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(id, familyId, familyId);
+      .get(
+        id,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!row) return null;
     if (!includeStorageKey) return mapAttachment(row);
     return {
@@ -6161,16 +6185,26 @@ export class LearningRepository {
   }
 
   getMistake(id, { includeSolution = false } = {}) {
-    const familyId = getCurrentTenantContext()?.familyId ?? null;
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT m.*, COALESCE(k.name, m.knowledge_point) AS knowledge_point
          FROM mistakes m
          JOIN students s ON s.id = m.student_id
          LEFT JOIN knowledge_points k ON k.name = m.knowledge_point
-         WHERE m.id = ? AND (? IS NULL OR s.family_id = ?)`
+         WHERE m.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(id, familyId, familyId);
+      .get(
+        id,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     const mistake = mapMistake(row, { includeSolution });
     if (mistake) {
       mistake.parts = this.getMistakeParts(id, { includeSolution });
@@ -7371,15 +7405,24 @@ export class LearningRepository {
     const context = getCurrentTenantContext();
     const familyId = context?.familyId ?? null;
     if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT qst.id, qst.student_id, s.family_id, qst.status,
                 qst.stage, qst.progress_json
          FROM question_scan_tasks qst
          JOIN students s ON s.id = qst.student_id
-         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)`
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(Number(scanId), familyId, familyId);
+      .get(
+        Number(scanId),
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!row) return null;
     const progress = parseJsonObject(row.progress_json);
     const analysisCandidateIds = [
@@ -7530,6 +7573,8 @@ export class LearningRepository {
     const context = getCurrentTenantContext();
     const familyId = context?.familyId ?? null;
     if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT qst.id
@@ -7539,10 +7584,17 @@ export class LearningRepository {
          WHERE qsi.attachment_id = ?
            AND qst.status IN ('queued', 'processing')
            AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)
          ORDER BY qst.id DESC
          LIMIT 1`
       )
-      .get(Number(attachmentId), familyId, familyId);
+      .get(
+        Number(attachmentId),
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     return row ? this.getQuestionScan(row.id) : null;
   }
 
@@ -8147,14 +8199,23 @@ export class LearningRepository {
     const context = getCurrentTenantContext();
     const familyId = context?.familyId ?? null;
     if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT qst.*
          FROM question_scan_tasks qst
          JOIN students s ON s.id = qst.student_id
-         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)`
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(scanId, familyId, familyId);
+      .get(
+        scanId,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!row) return null;
     const expired = Date.parse(row.expires_at) <= Date.now();
     const effectiveStatus =
@@ -9670,14 +9731,23 @@ export class LearningRepository {
     const context = getCurrentTenantContext();
     const familyId = context?.familyId ?? null;
     if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const task = this.db
       .prepare(
         `SELECT qst.id
          FROM question_scan_tasks qst
          JOIN students s ON s.id = qst.student_id
-         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)`
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(scanId, familyId, familyId);
+      .get(
+        scanId,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!task) return null;
     const primary = this.db
       .prepare(
