@@ -271,6 +271,14 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
     assert.equal(familyAsDevice.status, 403);
     assert.equal(familyAsDevice.body.code, "DEVICE_SCOPE_DENIED");
 
+    const deviceMetrics = await request(
+      server.baseUrl,
+      "/api/operations/metrics",
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceMetrics.status, 403);
+    assert.equal(deviceMetrics.body.code, "PLATFORM_ADMIN_REQUIRED");
+
     const deviceWrite = await request(server.baseUrl, "/api/mistakes", {
       method: "POST",
       headers: deviceHeaders(deviceToken),
@@ -314,6 +322,12 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
       { headers: deviceHeaders(deviceToken) }
     );
     assert.equal(deviceSiblingAttachment.status, 404);
+    const deviceSiblingScanAttachment = await request(
+      server.baseUrl,
+      `/api/attachments/${scanAttachmentA2.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceSiblingScanAttachment.status, 404);
     const deviceOwnEinkPage = await request(
       server.baseUrl,
       `/api/eink/page?id=${mistakeA1.id}&mode=question`,
@@ -356,6 +370,12 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
       { headers: parentHeaders }
     );
     assert.equal(parentSiblingScan.status, 200);
+    const parentSiblingScanAttachment = await request(
+      server.baseUrl,
+      `/api/attachments/${scanAttachmentA2.id}`,
+      { headers: parentHeaders }
+    );
+    assert.equal(parentSiblingScanAttachment.status, 200);
 
     const devicesA = await request(server.baseUrl, "/api/family/devices", {
       headers: parentHeaders
@@ -433,6 +453,12 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
       { headers: deviceHeaders(deviceToken) }
     );
     assert.equal(deviceReboundFormerAttachment.status, 404);
+    const deviceReboundScanAttachment = await request(
+      server.baseUrl,
+      `/api/attachments/${scanAttachmentA2.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceReboundScanAttachment.status, 200);
 
     const queueA2 = await request(server.baseUrl, "/api/eink/queue", {
       headers: deviceHeaders(deviceToken)
