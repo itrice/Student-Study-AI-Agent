@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   projectRoot,
@@ -42,9 +43,9 @@ async function createEnglishItem(server, term) {
 test("MP3/OGG 双格式清单和 OGG Opus 文件参数", () => {
   assert.equal(manifest.version, 1);
   assert.deepEqual(manifest.formats, ["mp3", "ogg"]);
-  for (const [bucket, hash] of [
-    ["zh", zhHash],
-    ["en", enHash]
+  for (const [bucket, hash, sampleRate] of [
+    ["zh", zhHash, 24000],
+    ["en", enHash, 16000]
   ]) {
     const mp3 = path.join(projectRoot, "public", "vocab-audio", bucket, `${hash}.mp3`);
     const ogg = path.join(projectRoot, "public", "vocab-audio", bucket, `${hash}.ogg`);
@@ -55,12 +56,39 @@ test("MP3/OGG 双格式清单和 OGG Opus 文件参数", () => {
     const opusHead = data.subarray(headerOffset, headerOffset + 19);
     assert.equal(opusHead.subarray(0, 8).toString(), "OpusHead");
     assert.equal(opusHead[9], 1, "必须是单声道");
-    assert.equal(opusHead.readUInt32LE(12), 24000);
+    assert.equal(opusHead.readUInt32LE(12), sampleRate);
+  }
+});
+
+test("book 314 英语 OGG 全部为单声道 16 kHz", () => {
+  const entries = Object.entries(manifest.en);
+  assert.equal(entries.length, 197);
+  for (const [term, hash] of entries) {
+    const ogg = path.join(
+      projectRoot,
+      "public",
+      "vocab-audio",
+      "en",
+      `${hash}.ogg`
+    );
+    assert.ok(fs.existsSync(ogg), `${term} 缺少 OGG`);
+    const data = fs.readFileSync(ogg);
+    assert.equal(data.subarray(0, 4).toString(), "OggS");
+    const headerOffset = 27 + data[26];
+    const opusHead = data.subarray(headerOffset, headerOffset + 19);
+    assert.equal(opusHead.subarray(0, 8).toString(), "OpusHead");
+    assert.equal(opusHead[9], 1, `${term} 不是单声道`);
+    assert.equal(opusHead.readUInt32LE(12), 16000, `${term} 采样率错误`);
   }
 });
 
 test("听写音频接口返回 OGG，支持 Range、缓存和明确错误", async () => {
-  const server = await startServer({ directory: undefined });
+  const server = await startServer({
+    directory: undefined,
+    env: {
+      VOCAB_AUDIO_DIR: path.join(projectRoot, "public", "vocab-audio")
+    }
+  });
   try {
     const zhCreated = await api(server, "/api/vocab/items", {
       method: "POST",
@@ -147,7 +175,12 @@ test("听写音频接口返回 OGG，支持 Range、缓存和明确错误", asyn
 });
 
 test("静态 MP3/OGG 路径均支持 MIME、Content-Length 和 Range", async () => {
-  const server = await startServer({ directory: undefined });
+  const server = await startServer({
+    directory: undefined,
+    env: {
+      VOCAB_AUDIO_DIR: path.join(projectRoot, "public", "vocab-audio")
+    }
+  });
   try {
     for (const format of ["mp3", "ogg"]) {
       const expectedType =
@@ -170,5 +203,52 @@ test("静态 MP3/OGG 路径均支持 MIME、Content-Length 和 Range", async () 
   } finally {
     await stopServer(server.child);
     fs.rmSync(server.directory, { recursive: true, force: true });
+  }
+});
+
+test("VOCAB_AUDIO_DIR 从配置的外部共享目录读取音频", async () => {
+  const externalDirectory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "vocab-audio-external-")
+  );
+  const sourceDirectory = path.join(projectRoot, "public", "vocab-audio");
+  fs.mkdirSync(path.join(externalDirectory, "zh"), { recursive: true });
+  fs.copyFileSync(
+    path.join(sourceDirectory, "manifest.json"),
+    path.join(externalDirectory, "manifest.json")
+  );
+  fs.copyFileSync(
+    path.join(sourceDirectory, "zh", `${zhHash}.ogg`),
+    path.join(externalDirectory, "zh", `${zhHash}.ogg`)
+  );
+  const server = await startServer({
+    directory: undefined,
+    env: {
+      VOCAB_AUDIO_DIR: externalDirectory
+    }
+  });
+  try {
+    const manifestResponse = await fetch(
+      `${server.baseUrl}/vocab-audio/manifest.json`
+    );
+    assert.equal(manifestResponse.status, 200);
+    assert.equal(manifestResponse.headers.get("cache-control"), "no-cache");
+
+    const audioResponse = await fetch(
+      `${server.baseUrl}/vocab-audio/zh/${zhHash}.ogg`
+    );
+    assert.equal(audioResponse.status, 200);
+    assert.equal(
+      audioResponse.headers.get("content-type"),
+      "audio/ogg; codecs=opus"
+    );
+
+    const absentResponse = await fetch(
+      `${server.baseUrl}/vocab-audio/en/${enHash}.ogg`
+    );
+    assert.equal(absentResponse.status, 404);
+  } finally {
+    await stopServer(server.child);
+    fs.rmSync(server.directory, { recursive: true, force: true });
+    fs.rmSync(externalDirectory, { recursive: true, force: true });
   }
 });

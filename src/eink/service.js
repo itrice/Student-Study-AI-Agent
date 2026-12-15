@@ -8,6 +8,7 @@ import {
 } from "../feedback-calendar.js";
 import {
   EINK_DASHBOARD_LAYOUT_VERSION,
+  EINK_QUOTE_CATALOG_HASH,
   EINK_QUOTE_VERSION,
   renderEinkDashboard,
   selectDailyQuote
@@ -30,6 +31,14 @@ const FIT_CACHE_ENTRIES = 256;
 
 function cacheDigest(value) {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function normalizeDueCount(value) {
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < 0) {
+    throw new TypeError("待复习数量无效");
+  }
+  return count;
 }
 
 export function dashboardEtag(model, frame) {
@@ -212,13 +221,32 @@ export class EinkPageService {
     } catch {
       // Count and calendar reads below degrade independently.
     }
-    let dueCount = 0;
+    let dueCounts = { chinese: 0, math: 0, english: 0 };
     let dueAvailable = true;
     try {
-      dueCount = this.repository.countDueReviews({
+      if (!this.vocabStore || !student) {
+        throw new Error("看板待复习数据源不可用");
+      }
+      const studentId = student.id;
+      const math = this.repository.countDueReviews({
         at: current.toISOString(),
-        studentId: student?.id || null
+        studentId
       });
+      const chinese = this.vocabStore.reviewToday({
+        studentId,
+        todayKey: dateKey,
+        subject: "chinese"
+      }).dueCount;
+      const english = this.vocabStore.reviewToday({
+        studentId,
+        todayKey: dateKey,
+        subject: "english"
+      }).dueCount;
+      dueCounts = {
+        chinese: normalizeDueCount(chinese),
+        math: normalizeDueCount(math),
+        english: normalizeDueCount(english)
+      };
     } catch {
       dueAvailable = false;
     }
@@ -243,13 +271,14 @@ export class EinkPageService {
     const model = {
       dateKey,
       monthKey,
-      dueCount,
+      dueCounts,
       dueAvailable,
       calendarAvailable,
       calendarDays,
       quote,
       layoutVersion: EINK_DASHBOARD_LAYOUT_VERSION,
-      quoteVersion: EINK_QUOTE_VERSION
+      quoteVersion: EINK_QUOTE_VERSION,
+      quoteCatalogHash: EINK_QUOTE_CATALOG_HASH
     };
     const key = cacheDigest(JSON.stringify(model));
     const cached = this.cache.get(key);
