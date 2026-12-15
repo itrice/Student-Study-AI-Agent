@@ -91,6 +91,7 @@ export function resolveRequestTenantContext({
     return createTenantContext({
       familyId: session.familyId,
       userId: session.userId,
+      studentId: session.currentStudentId ?? null,
       role: session.role,
       sessionId: session.id,
       source: "parent_session"
