@@ -6,17 +6,58 @@ import {
   EINK_WIDTH,
   rasterizeSvg
 } from "./render.js";
+import { wrapText } from "./text-layout.js";
 
-export const EINK_DASHBOARD_LAYOUT_VERSION = "eink-dashboard-v2";
-export const EINK_QUOTE_VERSION = "eink-quotes-v1";
+export const EINK_DASHBOARD_LAYOUT_VERSION = "eink-dashboard-v3";
+export const EINK_QUOTE_VERSION = "eink-quotes-v2";
 
 export const EINK_QUOTES = Object.freeze([
-  "每天迈出的一小步，都会成为以后看得见的进步。",
-  "把不会的题弄明白，就是今天最实在的收获。",
-  "先完成眼前这一题，再继续下一题。",
-  "认真订正一道题，也是在为下一次独立完成做准备。",
-  "今天多弄懂一点，明天就会多一分从容。"
+  Object.freeze({
+    text: "学而时习之，不亦说乎？",
+    source: "——《论语·学而》"
+  }),
+  Object.freeze({
+    text: "温故而知新，可以为师矣。",
+    source: "——《论语·为政》"
+  }),
+  Object.freeze({
+    text: "学而不思则罔，思而不学则殆。",
+    source: "——《论语·为政》"
+  }),
+  Object.freeze({
+    text: "知之为知之，不知为不知，是知也。",
+    source: "——《论语·为政》"
+  }),
+  Object.freeze({
+    text: "敏而好学，不耻下问。",
+    source: "——《论语·公冶长》"
+  }),
+  Object.freeze({
+    text: "三人行，必有我师焉。",
+    source: "——《论语·述而》"
+  }),
+  Object.freeze({
+    text: "知之者不如好之者，好之者不如乐之者。",
+    source: "——《论语·雍也》"
+  }),
+  Object.freeze({
+    text: "千里之行，始于足下。",
+    source: "——《老子·第六十四章》"
+  }),
+  Object.freeze({
+    text: "锲而不舍，金石可镂。",
+    source: "——《荀子·劝学》"
+  }),
+  Object.freeze({
+    text: "博学之，审问之，慎思之，明辨之，笃行之。",
+    source: "——《礼记·中庸》"
+  })
 ]);
+
+export const EINK_QUOTE_CATALOG_HASH = createHash("sha256")
+  .update(JSON.stringify(EINK_QUOTES))
+  .digest("hex")
+  .slice(0, 12);
 
 const WEEKDAYS = Object.freeze([
   "周日",
@@ -46,10 +87,12 @@ function textElement({
   text,
   size,
   weight = 400,
-  anchor = "start"
+  anchor = "start",
+  className = ""
 }) {
+  const classAttribute = className ? ` class="${className}"` : "";
   return (
-    `<text x="${x}" y="${y}" font-size="${size}" ` +
+    `<text${classAttribute} x="${x}" y="${y}" font-size="${size}" ` +
     `font-weight="${weight}" text-anchor="${anchor}">` +
     `${escapeXml(text)}</text>`
   );
@@ -199,90 +242,112 @@ function calendarElements(monthKey, calendarDays, todayKey) {
   return elements;
 }
 
-function dueElements(dueCount, dueAvailable) {
+const REVIEW_SUBJECTS = Object.freeze([
+  Object.freeze({ key: "chinese", label: "语文" }),
+  Object.freeze({ key: "math", label: "数学" }),
+  Object.freeze({ key: "english", label: "英语" })
+]);
+
+function dueElements(dueCounts, dueAvailable) {
   const elements = [
     `<rect x="544" y="76" width="232" height="278" ` +
       `fill="white" stroke="black" stroke-width="2"/>`,
     textElement({
       x: 660,
       y: 108,
-      text: "今天要复习",
-      size: 20,
+      text: "今日复习",
+      size: 22,
       weight: 700,
       anchor: "middle"
-    })
+    }),
+    `<rect x="560" y="124" width="200" height="1" fill="black"/>`
   ];
   if (!dueAvailable) {
     elements.push(
       textElement({
         x: 660,
-        y: 208,
+        y: 224,
         text: "数据暂不可用",
-        size: 26,
+        size: 24,
         weight: 700,
-        anchor: "middle"
-      }),
-      textElement({
-        x: 660,
-        y: 250,
-        text: "请稍后刷新看板",
-        size: 20,
         anchor: "middle"
       })
     );
     return elements;
   }
-  elements.push(
-    textElement({
-      x: 660,
-      y: 220,
-      text: formatDueCount(dueCount),
-      size: 72,
-      weight: 700,
-      anchor: "middle"
-    })
-  );
-  if (dueCount === 0) {
+
+  REVIEW_SUBJECTS.forEach(({ key, label }, index) => {
+    const rowTop = 126 + index * 70;
+    if (index > 0) {
+      elements.push(
+        `<rect x="560" y="${rowTop}" width="200" height="1" fill="black"/>`
+      );
+    }
     elements.push(
       textElement({
-        x: 660,
-        y: 264,
-        text: "今天没有到期题目",
-        size: 20,
-        anchor: "middle"
-      })
-    );
-  } else {
-    elements.push(
-      textElement({
-        x: 660,
-        y: 258,
-        text: "道题待复习",
+        x: 564,
+        y: rowTop + 43,
+        text: label,
         size: 22,
-        anchor: "middle"
+        weight: 700,
+        className: "due-label"
       }),
       textElement({
-        x: 660,
-        y: 300,
-        text: "按复习队列顺序完成",
-        size: 20,
-        anchor: "middle"
+        x: 760,
+        y: rowTop + 45,
+        text: formatDueCount(dueCounts?.[key]),
+        size: 44,
+        weight: 700,
+        anchor: "end",
+        className: `due-count due-count-${key}`
       })
     );
-  }
+  });
   return elements;
 }
 
 function quoteElements(quote) {
-  return [
-    `<rect x="24" y="364" width="752" height="2" fill="black"/>`,
-    textElement({
-      x: 24,
-      y: 408,
-      text: quote,
-      size: 22
-    })
+  const normalized =
+    typeof quote === "string"
+      ? { text: quote, source: "" }
+      : { text: String(quote?.text || ""), source: String(quote?.source || "") };
+  const width = 752;
+  let size = 22;
+  let lines = wrapText(normalized.text, width, size);
+  if (lines.length > 2) {
+    size = 20;
+    lines = wrapText(normalized.text, width, size);
+  }
+  if (lines.length > 2) {
+    throw new RangeError("看板名言超过两行");
+  }
+  const lineStep = 28;
+  const firstBaseline = lines.length > 1 ? 400 : 404;
+  const elements = [
+    `<rect x="24" y="362" width="752" height="2" fill="black"/>`,
+    ...lines.map((line, index) =>
+      textElement({
+        x: 24,
+        y: firstBaseline + index * lineStep,
+        text: line,
+        size,
+        className: "quote-line"
+      })
+    )
   ];
+  if (normalized.source) {
+    elements.push(
+      textElement({
+        x: 776,
+        y: lines.length > 1 ? 460 : 449,
+        text: normalized.source,
+        size: 20,
+        anchor: "end",
+        className: "quote-source"
+      })
+    );
+  }
+  return elements;
 }
 
 export function dashboardSvg(model) {
@@ -308,7 +373,7 @@ export function dashboardSvg(model) {
       model.calendarDays,
       model.dateKey
     ),
-    ...dueElements(model.dueCount, model.dueAvailable),
+    ...dueElements(model.dueCounts, model.dueAvailable),
     ...quoteElements(model.quote)
   ]);
 }
