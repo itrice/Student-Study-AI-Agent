@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   LearningRepository,
   runWithTenantContext
@@ -137,6 +137,76 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
       analysis: "3 + 3 = 6。"
     })
   );
+  const attachmentA1Key = `${randomUUID()}.jpg`;
+  const attachmentA2Key = `${randomUUID()}.jpg`;
+  const scanAttachmentA2Key = `${randomUUID()}.png`;
+  const attachmentA1 = runWithTenantContext(contextA1, () =>
+    repository.insertAttachment({
+      mistakeId: mistakeA1.id,
+      storageKey: attachmentA1Key,
+      kind: "question",
+      mimeType: "image/jpeg",
+      byteSize: 4,
+      width: 2,
+      height: 2,
+      sha256: "a".repeat(64),
+      originalName: "A1.jpg"
+    })
+  );
+  const attachmentA2 = runWithTenantContext(contextA2, () =>
+    repository.insertAttachment({
+      mistakeId: mistakeA2.id,
+      storageKey: attachmentA2Key,
+      kind: "question",
+      mimeType: "image/jpeg",
+      byteSize: 4,
+      width: 2,
+      height: 2,
+      sha256: "b".repeat(64),
+      originalName: "A2.jpg"
+    })
+  );
+  const scanAttachmentA2 = runWithTenantContext(contextA2, () =>
+    repository.insertAttachment({
+      storageKey: scanAttachmentA2Key,
+      kind: "question",
+      mimeType: "image/png",
+      byteSize: 4,
+      width: 2,
+      height: 2,
+      sha256: "c".repeat(64),
+      originalName: "scan-a2.png"
+    })
+  );
+  const scanA2 = runWithTenantContext(contextA2, () =>
+    repository.createQuestionScanTask({
+      subject: "math",
+      attachmentIds: [scanAttachmentA2.id],
+      status: "ready",
+      candidates: [
+        {
+          text: "A2 扫描候选题：4 + 4 等于多少？",
+          questionType: "short_answer",
+          suggestedAnswer: "8",
+          completenessStatus: "complete",
+          region: { x: 0, y: 0, width: 1, height: 1 }
+        }
+      ]
+    })
+  );
+  const scanCandidateA2 = scanA2.candidates[0];
+  fs.writeFileSync(
+    path.join(attachmentsDirectory, attachmentA1Key),
+    Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+  );
+  fs.writeFileSync(
+    path.join(attachmentsDirectory, attachmentA2Key),
+    Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+  );
+  fs.writeFileSync(
+    path.join(attachmentsDirectory, scanAttachmentA2Key),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47])
+  );
   const expiredCode = "EXPIRED1";
   repository.createDevicePairingCode({
     familyId: familyA.id,
@@ -214,6 +284,79 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
     assert.equal(deviceWrite.status, 403);
     assert.equal(deviceWrite.body.code, "DEVICE_READ_ONLY");
 
+    const deviceOwnMistake = await request(
+      server.baseUrl,
+      `/api/mistakes/${mistakeA1.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceOwnMistake.status, 200);
+    const deviceSiblingMistake = await request(
+      server.baseUrl,
+      `/api/mistakes/${mistakeA2.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceSiblingMistake.status, 404);
+    const deviceSiblingQuestion = await request(
+      server.baseUrl,
+      `/api/questions/${mistakeA2.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceSiblingQuestion.status, 404);
+    const deviceOwnAttachment = await request(
+      server.baseUrl,
+      `/api/attachments/${attachmentA1.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceOwnAttachment.status, 200);
+    const deviceSiblingAttachment = await request(
+      server.baseUrl,
+      `/api/attachments/${attachmentA2.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceSiblingAttachment.status, 404);
+    const deviceOwnEinkPage = await request(
+      server.baseUrl,
+      `/api/eink/page?id=${mistakeA1.id}&mode=question`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceOwnEinkPage.status, 200);
+    const deviceSiblingEinkPage = await request(
+      server.baseUrl,
+      `/api/eink/page?id=${mistakeA2.id}&mode=question`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceSiblingEinkPage.status, 404);
+    const deviceSiblingScan = await request(
+      server.baseUrl,
+      `/api/questions/scans/${scanA2.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceSiblingScan.status, 404);
+    const deviceSiblingScanImage = await request(
+      server.baseUrl,
+      `/api/questions/scans/${scanA2.id}/candidates/${scanCandidateA2.id}/image`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceSiblingScanImage.status, 404);
+    const parentSiblingMistake = await request(
+      server.baseUrl,
+      `/api/mistakes/${mistakeA2.id}`,
+      { headers: parentHeaders }
+    );
+    assert.equal(parentSiblingMistake.status, 200);
+    const parentSiblingAttachment = await request(
+      server.baseUrl,
+      `/api/attachments/${attachmentA2.id}`,
+      { headers: parentHeaders }
+    );
+    assert.equal(parentSiblingAttachment.status, 200);
+    const parentSiblingScan = await request(
+      server.baseUrl,
+      `/api/questions/scans/${scanA2.id}`,
+      { headers: parentHeaders }
+    );
+    assert.equal(parentSiblingScan.status, 200);
+
     const devicesA = await request(server.baseUrl, "/api/family/devices", {
       headers: parentHeaders
     });
@@ -265,6 +408,31 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
     });
     assert.equal(meAfterRebind.status, 200);
     assert.equal(meAfterRebind.body.boundStudentId, childA2.id);
+
+    const deviceReboundMistake = await request(
+      server.baseUrl,
+      `/api/mistakes/${mistakeA2.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceReboundMistake.status, 200);
+    const deviceReboundFormerMistake = await request(
+      server.baseUrl,
+      `/api/mistakes/${mistakeA1.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceReboundFormerMistake.status, 404);
+    const deviceReboundAttachment = await request(
+      server.baseUrl,
+      `/api/attachments/${attachmentA2.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceReboundAttachment.status, 200);
+    const deviceReboundFormerAttachment = await request(
+      server.baseUrl,
+      `/api/attachments/${attachmentA1.id}`,
+      { headers: deviceHeaders(deviceToken) }
+    );
+    assert.equal(deviceReboundFormerAttachment.status, 404);
 
     const queueA2 = await request(server.baseUrl, "/api/eink/queue", {
       headers: deviceHeaders(deviceToken)
