@@ -217,6 +217,9 @@ jobs:
               --ignore-not-found -o name
           )"
           if [[ -n "${existing_deployment}" ]]; then
+            kubectl -n "${NAMESPACE}" wait \
+              --for=condition=Available "deployment/${DEPLOYMENT}" \
+              --timeout=120s
             kubectl -n "${NAMESPACE}" exec "deployment/${DEPLOYMENT}" -- \
               node scripts/backup-learning-data.mjs
           else
