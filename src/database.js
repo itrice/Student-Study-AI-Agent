@@ -86,6 +86,20 @@ function hashInviteCode(code) {
   return createHash("sha256").update(String(code || "").trim()).digest("hex");
 }
 
+function normalizeDevicePairingCode(code) {
+  return String(code || "").trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function hashDevicePairingCode(code) {
+  return createHash("sha256")
+    .update(normalizeDevicePairingCode(code))
+    .digest("hex");
+}
+
+function hashDeviceToken(token) {
+  return createHash("sha256").update(String(token || "")).digest("hex");
+}
+
 function mapFamilyRow(row) {
   if (!row) return null;
   return {
@@ -135,6 +149,42 @@ function mapInviteCodeRow(row) {
     status: row.status,
     usedByFamilyId:
       row.used_by_family_id === null ? null : Number(row.used_by_family_id),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapDeviceRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    familyId: Number(row.family_id),
+    publicId: row.public_id,
+    name: row.name,
+    kind: row.kind,
+    boundStudentId: Number(row.bound_student_id),
+    status: row.status,
+    pairedAt: row.paired_at,
+    lastSeenAt: row.last_seen_at || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    revokedAt: row.revoked_at || null
+  };
+}
+
+function mapDevicePairingCodeRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    familyId: Number(row.family_id),
+    studentId: Number(row.student_id),
+    codeHash: row.code_hash,
+    status: row.status,
+    expiresAt: row.expires_at,
+    usedAt: row.used_at || null,
+    usedDeviceId:
+      row.used_device_id === null ? null : Number(row.used_device_id),
+    createdByUserId: Number(row.created_by_user_id),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -191,6 +241,18 @@ export function runWithTenantContext(context, callback) {
 
 export function getCurrentTenantContext() {
   return tenantContextStorage.getStore() || null;
+}
+
+function resolveDeviceStudentScope(context = getCurrentTenantContext()) {
+  if (context?.source !== "device_token") {
+    return { restricted: false, studentId: null };
+  }
+  const studentId = Number(context.studentId);
+  return {
+    restricted: true,
+    studentId:
+      Number.isInteger(studentId) && studentId > 0 ? studentId : null
+  };
 }
 
 function assertToolWriteAllowed() {
@@ -1909,6 +1971,293 @@ export class LearningRepository {
     return Number(result.changes) > 0;
   }
 
+  createDevicePairingCode({
+    familyId,
+    studentId,
+    codeHash,
+    expiresAt,
+    createdByUserId
+  } = {}) {
+    const student = this.getStudent(studentId, { familyId });
+    if (!student || student.status !== "active") {
+      throw new LearningValidationError(
+        "DEVICE_STUDENT_NOT_FOUND",
+        "绑定孩子不存在或已归档"
+      );
+    }
+    if (!String(codeHash || "").trim()) {
+      throw new LearningValidationError(
+        "PAIRING_CODE_INVALID",
+        "配对码无效"
+      );
+    }
+    if (!String(expiresAt || "").trim()) {
+      throw new LearningValidationError(
+        "PAIRING_CODE_EXPIRY_REQUIRED",
+        "配对码必须有有效期"
+      );
+    }
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `INSERT INTO device_pairing_codes (
+          family_id, student_id, code_hash, status, expires_at,
+          created_by_user_id, created_at, updated_at
+        ) VALUES (?, ?, ?, 'active', ?, ?, ?, ?)`
+      )
+      .run(
+        Number(familyId),
+        Number(studentId),
+        String(codeHash),
+        String(expiresAt),
+        Number(createdByUserId),
+        timestamp,
+        timestamp
+      );
+    return this.getDevicePairingCodeByHash(codeHash);
+  }
+
+  getDevicePairingCodeByHash(codeHash) {
+    return mapDevicePairingCodeRow(
+      this.db
+        .prepare(
+          `SELECT * FROM device_pairing_codes WHERE code_hash = ?`
+        )
+        .get(String(codeHash || ""))
+    );
+  }
+
+  countActiveDevices(familyId) {
+    return Number(
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM devices
+           WHERE family_id = ? AND status = 'active' AND revoked_at IS NULL`
+        )
+        .get(Number(familyId)).count
+    );
+  }
+
+  redeemDevicePairingCode({
+    codeHash,
+    publicId,
+    name,
+    kind,
+    tokenHash
+  } = {}) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const code = this.getDevicePairingCodeByHash(codeHash);
+      if (!code) {
+        throw new LearningValidationError(
+          "PAIRING_CODE_NOT_FOUND",
+          "配对码不存在"
+        );
+      }
+      if (code.status !== "active" || code.usedAt) {
+        const error = new LearningValidationError(
+          "PAIRING_CODE_USED",
+          "配对码已使用"
+        );
+        error.status = 409;
+        throw error;
+      }
+      if (String(code.expiresAt) <= nowIso()) {
+        const error = new LearningValidationError(
+          "PAIRING_CODE_EXPIRED",
+          "配对码已过期"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const student = this.getStudent(code.studentId, {
+        familyId: code.familyId
+      });
+      if (!student || student.status !== "active") {
+        throw new LearningValidationError(
+          "DEVICE_STUDENT_NOT_FOUND",
+          "绑定孩子不存在或已归档"
+        );
+      }
+      const quotaRow = this.db
+        .prepare(
+          "SELECT max_devices FROM family_quotas WHERE family_id = ?"
+        )
+        .get(code.familyId);
+      const maxDevices = Number(quotaRow?.max_devices || DEFAULT_DEVICE_QUOTA);
+      if (this.countActiveDevices(code.familyId) >= maxDevices) {
+        const error = new LearningValidationError(
+          "DEVICE_QUOTA_REACHED",
+          "家庭设备数量已达到上限"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const timestamp = nowIso();
+      const inserted = this.db
+        .prepare(
+          `INSERT INTO devices (
+            family_id, public_id, name, kind, bound_student_id, status,
+            token_hash, paired_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
+        )
+        .run(
+          code.familyId,
+          String(publicId),
+          String(name || "").slice(0, 100),
+          kind,
+          code.studentId,
+          String(tokenHash),
+          timestamp,
+          timestamp,
+          timestamp
+        );
+      const deviceId = Number(inserted.lastInsertRowid);
+      this.db
+        .prepare(
+          `UPDATE device_pairing_codes
+           SET status = 'used', used_at = ?, used_device_id = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(timestamp, deviceId, timestamp, code.id);
+      this.db.exec("COMMIT");
+      return {
+        code,
+        device: this.getDevice(deviceId, code.familyId),
+        student
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getDevice(deviceId, familyId = null) {
+    const row = this.db
+      .prepare(
+        `SELECT d.*, s.name AS student_name, s.grade AS student_grade
+         FROM devices d
+         JOIN students s ON s.id = d.bound_student_id
+         WHERE d.id = ? AND (? IS NULL OR d.family_id = ?)`
+      )
+      .get(Number(deviceId), familyId, familyId);
+    if (!row) return null;
+    return {
+      ...mapDeviceRow(row),
+      studentName: row.student_name,
+      studentGrade: Number(row.student_grade)
+    };
+  }
+
+  listFamilyDevices(familyId) {
+    return this.db
+      .prepare(
+        `SELECT d.*, s.name AS student_name, s.grade AS student_grade
+         FROM devices d
+         JOIN students s ON s.id = d.bound_student_id
+         WHERE d.family_id = ?
+         ORDER BY d.status, d.id`
+      )
+      .all(Number(familyId))
+      .map((row) => ({
+        ...mapDeviceRow(row),
+        studentName: row.student_name,
+        studentGrade: Number(row.student_grade)
+      }));
+  }
+
+  updateDeviceBinding({
+    deviceId,
+    familyId,
+    studentId
+  } = {}) {
+    const device = this.getDevice(deviceId, familyId);
+    if (!device) {
+      throw new LearningValidationError(
+        "DEVICE_NOT_FOUND",
+        "设备不存在"
+      );
+    }
+    const student = this.getStudent(studentId, { familyId });
+    if (!student || student.status !== "active") {
+      throw new LearningValidationError(
+        "DEVICE_STUDENT_NOT_FOUND",
+        "绑定孩子不存在或已归档"
+      );
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE devices
+         SET bound_student_id = ?, updated_at = ?
+         WHERE id = ? AND family_id = ?`
+      )
+      .run(Number(studentId), timestamp, Number(deviceId), Number(familyId));
+    return {
+      before: device,
+      after: this.getDevice(deviceId, familyId),
+      student
+    };
+  }
+
+  revokeDevice({ deviceId, familyId } = {}) {
+    const device = this.getDevice(deviceId, familyId);
+    if (!device) {
+      throw new LearningValidationError(
+        "DEVICE_NOT_FOUND",
+        "设备不存在"
+      );
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE devices
+         SET status = 'revoked', revoked_at = ?, updated_at = ?
+         WHERE id = ? AND family_id = ?`
+      )
+      .run(timestamp, timestamp, Number(deviceId), Number(familyId));
+    return { before: device, after: this.getDevice(deviceId, familyId) };
+  }
+
+  resolveDeviceToken(token) {
+    const normalized = String(token || "").trim();
+    if (!normalized) return null;
+    const row = this.db
+      .prepare(
+        `SELECT d.*, s.family_id AS student_family_id,
+                s.status AS student_status, s.name AS student_name,
+                s.grade AS student_grade, f.status AS family_status
+         FROM devices d
+         JOIN students s ON s.id = d.bound_student_id
+         JOIN families f ON f.id = d.family_id
+         WHERE d.token_hash = ?`
+      )
+      .get(hashDeviceToken(normalized));
+    if (!row) return null;
+    if (
+      row.status !== "active" ||
+      row.revoked_at ||
+      row.family_status !== "active" ||
+      row.student_status !== "active" ||
+      Number(row.student_family_id) !== Number(row.family_id)
+    ) {
+      return null;
+    }
+    return {
+      ...mapDeviceRow(row),
+      studentName: row.student_name,
+      studentGrade: Number(row.student_grade)
+    };
+  }
+
+  touchDevice(deviceId) {
+    const timestamp = nowIso();
+    this.db
+      .prepare("UPDATE devices SET last_seen_at = ?, updated_at = ? WHERE id = ?")
+      .run(timestamp, timestamp, Number(deviceId));
+    return this.getDevice(deviceId);
+  }
+
   listFamilyStudents(familyId) {
     return this.listFamilyStudentsWithOptions(familyId);
   }
@@ -2556,23 +2905,38 @@ export class LearningRepository {
     const familyId = effectiveContext?.familyId
       ? Number(effectiveContext.familyId)
       : null;
+    const contextStudentId = Number.isInteger(
+      Number(effectiveContext?.studentId)
+    )
+      ? Number(effectiveContext.studentId)
+      : null;
+    const deviceStudentId =
+      effectiveContext?.source === "device_token" ? contextStudentId : null;
+    if (
+      deviceStudentId &&
+      studentId !== null &&
+      Number(studentId) !== deviceStudentId
+    ) {
+      return null;
+    }
+    const scopedStudentId = studentId ?? contextStudentId;
     let row;
-    if (studentId && familyId) {
+    if (scopedStudentId && familyId) {
       row = this.db
         .prepare(
           `SELECT id, family_id, name, grade, status, textbook_id,
                   textbook_selected_at
            FROM students WHERE id = ? AND family_id = ?`
         )
-        .get(studentId, familyId);
-    } else if (studentId) {
+        .get(scopedStudentId, familyId);
+    } else if (scopedStudentId) {
       row = this.db
         .prepare(
           `SELECT id, family_id, name, grade, status, textbook_id,
                   textbook_selected_at
            FROM students WHERE id = ?`
         )
-        .get(studentId);
+        .get(scopedStudentId);
     } else if (familyId) {
       row = this.db
         .prepare(
@@ -2695,13 +3059,39 @@ export class LearningRepository {
   }
 
   getAttachment(id, { includeStorageKey = false } = {}) {
-    const familyId = getCurrentTenantContext()?.familyId ?? null;
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `${ATTACHMENT_SELECT}
-         WHERE a.id = ? AND (? IS NULL OR a.family_id = ?)`
+         LEFT JOIN mistakes m ON m.id = a.mistake_id
+         LEFT JOIN students s ON s.id = m.student_id
+         WHERE a.id = ? AND (? IS NULL OR a.family_id = ?)
+           AND (
+             ? IS NULL
+             OR (m.id IS NOT NULL AND s.id = ?)
+             OR (
+               a.mistake_id IS NULL
+               AND EXISTS (
+                 SELECT 1
+                 FROM question_scan_images qsi
+                 JOIN question_scan_tasks qst ON qst.id = qsi.scan_task_id
+                 WHERE qsi.attachment_id = a.id
+                   AND qst.student_id = ?
+               )
+             )
+           )`
       )
-      .get(id, familyId, familyId);
+      .get(
+        id,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!row) return null;
     if (!includeStorageKey) return mapAttachment(row);
     return {
@@ -5809,16 +6199,26 @@ export class LearningRepository {
   }
 
   getMistake(id, { includeSolution = false } = {}) {
-    const familyId = getCurrentTenantContext()?.familyId ?? null;
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT m.*, COALESCE(k.name, m.knowledge_point) AS knowledge_point
          FROM mistakes m
          JOIN students s ON s.id = m.student_id
          LEFT JOIN knowledge_points k ON k.name = m.knowledge_point
-         WHERE m.id = ? AND (? IS NULL OR s.family_id = ?)`
+         WHERE m.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(id, familyId, familyId);
+      .get(
+        id,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     const mistake = mapMistake(row, { includeSolution });
     if (mistake) {
       mistake.parts = this.getMistakeParts(id, { includeSolution });
@@ -7019,15 +7419,24 @@ export class LearningRepository {
     const context = getCurrentTenantContext();
     const familyId = context?.familyId ?? null;
     if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT qst.id, qst.student_id, s.family_id, qst.status,
                 qst.stage, qst.progress_json
          FROM question_scan_tasks qst
          JOIN students s ON s.id = qst.student_id
-         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)`
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(Number(scanId), familyId, familyId);
+      .get(
+        Number(scanId),
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!row) return null;
     const progress = parseJsonObject(row.progress_json);
     const analysisCandidateIds = [
@@ -7178,6 +7587,8 @@ export class LearningRepository {
     const context = getCurrentTenantContext();
     const familyId = context?.familyId ?? null;
     if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT qst.id
@@ -7187,10 +7598,17 @@ export class LearningRepository {
          WHERE qsi.attachment_id = ?
            AND qst.status IN ('queued', 'processing')
            AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)
          ORDER BY qst.id DESC
          LIMIT 1`
       )
-      .get(Number(attachmentId), familyId, familyId);
+      .get(
+        Number(attachmentId),
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     return row ? this.getQuestionScan(row.id) : null;
   }
 
@@ -7795,14 +8213,23 @@ export class LearningRepository {
     const context = getCurrentTenantContext();
     const familyId = context?.familyId ?? null;
     if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT qst.*
          FROM question_scan_tasks qst
          JOIN students s ON s.id = qst.student_id
-         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)`
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(scanId, familyId, familyId);
+      .get(
+        scanId,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!row) return null;
     const expired = Date.parse(row.expires_at) <= Date.now();
     const effectiveStatus =
@@ -9318,14 +9745,23 @@ export class LearningRepository {
     const context = getCurrentTenantContext();
     const familyId = context?.familyId ?? null;
     if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const task = this.db
       .prepare(
         `SELECT qst.id
          FROM question_scan_tasks qst
          JOIN students s ON s.id = qst.student_id
-         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)`
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(scanId, familyId, familyId);
+      .get(
+        scanId,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!task) return null;
     const primary = this.db
       .prepare(

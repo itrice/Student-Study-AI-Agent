@@ -3306,6 +3306,62 @@ const M11_IMPORT_IDEMPOTENCY_SCOPE_CHECKSUM_SOURCE = JSON.stringify({
   importIdempotencyScope: "student"
 });
 
+const M11_DEVICE_BINDING_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    public_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'eink'
+      CHECK (kind IN ('eink', 'tablet', 'phone', 'other')),
+    bound_student_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'revoked')),
+    token_hash TEXT NOT NULL UNIQUE,
+    paired_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    revoked_at TEXT,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(bound_student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_devices_family
+  ON devices(family_id, status, id);
+
+  CREATE INDEX IF NOT EXISTS idx_devices_student
+  ON devices(bound_student_id, status, id);
+
+  CREATE TABLE IF NOT EXISTS device_pairing_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    code_hash TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'used', 'revoked')),
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    used_device_id INTEGER,
+    created_by_user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(used_device_id) REFERENCES devices(id) ON DELETE SET NULL,
+    FOREIGN KEY(created_by_user_id) REFERENCES family_users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_device_pairing_codes_family
+  ON device_pairing_codes(family_id, expires_at, status, id);
+`;
+
+const M11_DEVICE_BINDING_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M11_DEVICE_BINDING_SCHEMA_SQL,
+  deviceToken: "sha256",
+  pairingCode: "one_time"
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -3860,6 +3916,29 @@ export const SCHEMA_MIGRATIONS = [
       assertRequiredColumns(db, "question_scan_import_batches", [
         "family_id",
         "student_id"
+      ]);
+    }
+  },
+  {
+    version: 31,
+    name: "m11_device_binding",
+    checksumSource: M11_DEVICE_BINDING_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M11_DEVICE_BINDING_SCHEMA_SQL);
+      assertRequiredColumns(db, "devices", [
+        "family_id",
+        "public_id",
+        "bound_student_id",
+        "status",
+        "token_hash",
+        "revoked_at"
+      ]);
+      assertRequiredColumns(db, "device_pairing_codes", [
+        "family_id",
+        "student_id",
+        "code_hash",
+        "expires_at",
+        "used_at"
       ]);
     }
   }
