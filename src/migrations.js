@@ -3362,6 +3362,19 @@ const M11_DEVICE_BINDING_CHECKSUM_SOURCE = JSON.stringify({
   pairingCode: "one_time"
 });
 
+const M11_CHILD_CONTEXT_SCHEMA_SQL = `
+  ALTER TABLE family_sessions ADD COLUMN current_student_id INTEGER
+    REFERENCES students(id);
+
+  CREATE INDEX IF NOT EXISTS idx_family_sessions_current_student
+  ON family_sessions(current_student_id);
+`;
+
+const M11_CHILD_CONTEXT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M11_CHILD_CONTEXT_SCHEMA_SQL,
+  currentStudent: "per_session"
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -3940,6 +3953,15 @@ export const SCHEMA_MIGRATIONS = [
         "expires_at",
         "used_at"
       ]);
+    }
+  },
+  {
+    version: 32,
+    name: "m11_child_context",
+    checksumSource: M11_CHILD_CONTEXT_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M11_CHILD_CONTEXT_SCHEMA_SQL);
+      assertRequiredColumns(db, "family_sessions", ["current_student_id"]);
     }
   }
 ];

@@ -1630,6 +1630,8 @@ export class LearningRepository {
     scope = null,
     subject = null,
     grade = null,
+    studentId = null,
+    textbookId = null,
     includeRetired = false
   } = {}) {
     const context = getCurrentTenantContext();
@@ -1655,6 +1657,28 @@ export class LearningRepository {
     if (grade !== null && grade !== undefined && grade !== "") {
       clauses.push("q.grade = ?");
       parameters.push(Number(grade));
+    }
+    const scopedStudent =
+      studentId === null || studentId === undefined
+        ? null
+        : this.getStudent(studentId);
+    const effectiveTextbookId =
+      textbookId ?? scopedStudent?.textbookId ?? null;
+    if (effectiveTextbookId) {
+      clauses.push(
+        `(
+          COALESCE(json_array_length(q.textbook_alignments_json), 0) = 0
+          OR EXISTS (
+            SELECT 1 FROM json_each(q.textbook_alignments_json) AS alignment
+            WHERE json_extract(alignment.value, '$.textbookId') = ?
+          )
+        )`
+      );
+      parameters.push(Number(effectiveTextbookId));
+    }
+    if (scopedStudent && grade === null && grade !== undefined) {
+      clauses.push("(q.grade IS NULL OR q.grade = ?)");
+      parameters.push(Number(scopedStudent.grade));
     }
     const rows = this.db
       .prepare(
@@ -1886,6 +1910,7 @@ export class LearningRepository {
   createFamilySession({
     familyId,
     userId,
+    currentStudentId = null,
     ttlMs = FAMILY_SESSION_TTL_MS
   } = {}) {
     const user = this.getFamilyUser(userId);
@@ -1901,21 +1926,43 @@ export class LearningRepository {
       throw new Error("会话有效期无效");
     }
 
+    let initialStudentId = null;
+    if (currentStudentId !== null && currentStudentId !== undefined) {
+      const student = this.getStudent(currentStudentId, {
+        familyId: user.familyId
+      });
+      if (!student || student.status !== "active") {
+        throw new Error("当前孩子不存在、已归档或不属于该家庭");
+      }
+      initialStudentId = student.id;
+    } else {
+      const firstActive = this.db
+        .prepare(
+          `SELECT id FROM students
+           WHERE family_id = ? AND status = 'active'
+           ORDER BY id LIMIT 1`
+        )
+        .get(user.familyId);
+      initialStudentId = firstActive ? Number(firstActive.id) : null;
+    }
+
     const token = randomBytes(32).toString("base64url");
     const createdAt = new Date();
     const expiresAt = new Date(createdAt.getTime() + duration);
     this.db
       .prepare(
         `INSERT INTO family_sessions (
-          family_id, user_id, token_hash, created_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?)`
+          family_id, user_id, token_hash, created_at, expires_at,
+          current_student_id
+        ) VALUES (?, ?, ?, ?, ?, ?)`
       )
       .run(
         user.familyId,
         user.id,
         hashFamilySessionToken(token),
         createdAt.toISOString(),
-        expiresAt.toISOString()
+        expiresAt.toISOString(),
+        initialStudentId
       );
 
     return {
@@ -1930,7 +1977,9 @@ export class LearningRepository {
     const row = this.db
       .prepare(
         `SELECT s.id, s.family_id, s.user_id, s.expires_at, s.revoked_at,
-                s.created_at, s.last_seen_at, u.role, u.status AS user_status,
+                s.created_at, s.last_seen_at,
+                s.current_student_id,
+                u.role, u.status AS user_status,
                 f.status AS family_status
          FROM family_sessions s
          JOIN family_users u ON u.id = s.user_id
@@ -1944,6 +1993,42 @@ export class LearningRepository {
     }
     const now = nowIso();
     if (String(row.expires_at) <= now) return null;
+
+    let currentStudentId = null;
+    if (row.current_student_id) {
+      const current = this.db
+        .prepare(
+          `SELECT id FROM students
+           WHERE id = ? AND family_id = ? AND status = 'active'`
+        )
+        .get(row.current_student_id, row.family_id);
+      if (current) {
+        currentStudentId = Number(current.id);
+      } else {
+        this.db
+          .prepare(
+            "UPDATE family_sessions SET current_student_id = NULL WHERE id = ?"
+          )
+          .run(row.id);
+      }
+    }
+    if (!currentStudentId) {
+      const firstActive = this.db
+        .prepare(
+          `SELECT id FROM students
+           WHERE family_id = ? AND status = 'active'
+           ORDER BY id LIMIT 1`
+        )
+        .get(row.family_id);
+      if (firstActive) {
+        currentStudentId = Number(firstActive.id);
+        this.db
+          .prepare(
+            "UPDATE family_sessions SET current_student_id = ? WHERE id = ?"
+          )
+          .run(currentStudentId, row.id);
+      }
+    }
     this.db
       .prepare("UPDATE family_sessions SET last_seen_at = ? WHERE id = ?")
       .run(now, row.id);
@@ -1952,6 +2037,7 @@ export class LearningRepository {
       familyId: Number(row.family_id),
       userId: Number(row.user_id),
       role: row.role,
+      currentStudentId,
       createdAt: row.created_at,
       expiresAt: row.expires_at,
       lastSeenAt: now
@@ -1969,6 +2055,38 @@ export class LearningRepository {
       )
       .run(nowIso(), hashFamilySessionToken(normalizedToken));
     return Number(result.changes) > 0;
+  }
+
+  setFamilySessionCurrentStudent({
+    familyId,
+    sessionId,
+    studentId
+  } = {}) {
+    const session = this.db
+      .prepare(
+        `SELECT id, family_id, current_student_id, revoked_at, expires_at
+         FROM family_sessions WHERE id = ? AND family_id = ?`
+      )
+      .get(Number(sessionId), Number(familyId));
+    if (!session || session.revoked_at) {
+      throw new Error("家长会话无效或已失效");
+    }
+    if (String(session.expires_at) <= nowIso()) {
+      throw new Error("家长会话已过期");
+    }
+    const student = this.getStudent(studentId, { familyId });
+    if (!student || student.status !== "active") {
+      throw new Error("当前孩子不存在、已归档或不属于该家庭");
+    }
+    const before = session.current_student_id
+      ? this.getStudent(session.current_student_id, { familyId })
+      : null;
+    this.db
+      .prepare(
+        "UPDATE family_sessions SET current_student_id = ? WHERE id = ?"
+      )
+      .run(student.id, session.id);
+    return { before, after: student };
   }
 
   createDevicePairingCode({
@@ -2420,6 +2538,64 @@ export class LearningRepository {
       studentId,
       status: "archived"
     });
+  }
+
+  assignStudentInitialMathTextbook({
+    familyId,
+    studentId,
+    textbookId,
+    confirmCrossGrade = false,
+    gradeChangeReason = ""
+  } = {}) {
+    const before = this.getStudent(studentId, { familyId });
+    if (!before || before.status !== "active") {
+      throw new Error("没有找到这个孩子");
+    }
+    if (before.textbookId) {
+      throw new Error("孩子已有数学教材，请使用教材切换预演与执行流程");
+    }
+    const textbook = this.getTextbook(textbookId);
+    if (!textbook || textbook.subject !== "math") {
+      throw new Error("所选数学教材不存在或学科不匹配");
+    }
+    if (!textbook.selectable) {
+      throw new Error("所选数学教材已下架");
+    }
+    const crossGrade =
+      Number(textbook.grade) !== Number(before.grade);
+    if (crossGrade && !confirmCrossGrade) {
+      throw new Error("所选教材与孩子当前年级不一致，需要二次确认");
+    }
+    const reason = String(gradeChangeReason || "").trim();
+    if (crossGrade && (reason.length < 2 || reason.length > 200)) {
+      throw new Error("跨年级选择教材需要填写 2～200 字的原因");
+    }
+    const existingMistakes = this.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM mistakes WHERE student_id = ? AND subject = 'math'"
+      )
+      .get(before.id).count;
+    if (Number(existingMistakes) > 0) {
+      throw new Error("孩子已有数学错题，请使用教材切换预演与执行流程");
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE students
+         SET textbook_id = ?, textbook_selected_at = ?
+         WHERE id = ? AND family_id = ?`
+      )
+      .run(textbook.id, timestamp, before.id, Number(familyId));
+    return {
+      before,
+      after: this.getStudent(before.id, { familyId }),
+      gradeChange: {
+        fromGrade: before.grade,
+        targetGrade: textbook.grade,
+        crossGrade,
+        reason: crossGrade ? reason : ""
+      }
+    };
   }
 
   getFamilyUserCredentialsByLogin(loginName) {
@@ -4669,6 +4845,8 @@ export class LearningRepository {
     const previewToken = createHash("sha256")
       .update(stableJson(previewCore))
       .digest("hex");
+    const crossGrade =
+      Number(targetTextbook.grade) !== Number(student.grade);
     return {
       previewToken,
       alreadyCurrent: fromTextbook.id === targetTextbook.id,
@@ -4680,6 +4858,15 @@ export class LearningRepository {
       },
       fromTextbook,
       targetTextbook,
+      gradeChange: {
+        fromGrade: student.grade,
+        targetGrade: targetTextbook.grade,
+        fromSemester: fromTextbook.semester,
+        targetSemester: targetTextbook.semester,
+        crossGrade,
+        requiresConfirmation: crossGrade,
+        reasonRequired: crossGrade
+      },
       mappingTable,
       targetPoints,
       newTargetPoints,
@@ -4713,6 +4900,8 @@ export class LearningRepository {
     previewToken,
     mappingChoices = {},
     confirmUnmapped = false,
+    confirmCrossGrade = false,
+    gradeChangeReason = "",
     idempotencyKey,
     actor = "",
     confirmer = ""
@@ -4779,6 +4968,23 @@ export class LearningRepository {
         "预演结果已过期，请重新预演后再确认",
         409
       );
+    }
+    if (preview.gradeChange.crossGrade) {
+      if (!confirmCrossGrade) {
+        throw curriculumValidationError(
+          "CROSS_GRADE_CONFIRMATION_REQUIRED",
+          "目标教材与孩子当前年级不一致，需要二次确认后才能切换",
+          409
+        );
+      }
+      const reason = String(gradeChangeReason || "").trim();
+      if (reason.length < 2 || reason.length > 200) {
+        throw curriculumValidationError(
+          "GRADE_CHANGE_REASON_REQUIRED",
+          "跨年级切换需要填写 2～200 字的原因",
+          400
+        );
+      }
     }
 
     const targetById = new Map(
@@ -4927,6 +5133,15 @@ export class LearningRepository {
           masteryEvidence: preview.summary.masteryEvidence,
           activeReviews: preview.summary.activeReviews
         }
+      },
+      gradeChange: {
+        fromGrade: preview.gradeChange.fromGrade,
+        targetGrade: preview.gradeChange.targetGrade,
+        crossGrade: preview.gradeChange.crossGrade,
+        confirmed: preview.gradeChange.crossGrade ? true : false,
+        reason: preview.gradeChange.crossGrade
+          ? String(gradeChangeReason || "").trim()
+          : ""
       },
       items: resolvedItems,
       rollbackPlan

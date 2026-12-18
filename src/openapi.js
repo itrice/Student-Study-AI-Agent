@@ -6914,6 +6914,117 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/family/current-student": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取当前孩子",
+      description: "返回当前家长会话选中的孩子和家庭内可选孩子列表；没有当前孩子时返回可用的第一个孩子。",
+      operationId: "getCurrentFamilyStudent",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("当前孩子与孩子列表", {
+          type: "object",
+          required: ["currentStudent", "currentStudentId", "students"],
+          properties: {
+            currentStudent: ref("Student"),
+            currentStudentId: { type: "integer", minimum: 1 },
+            students: { type: "array", items: ref("Student") }
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭还没有可用的孩子档案")
+      }
+    },
+    put: {
+      tags: ["家庭"],
+      summary: "切换当前孩子",
+      description: "只切换当前家长会话的学习上下文，不迁移任何学习数据；其他会话和兄弟姐妹不受影响。",
+      operationId: "switchCurrentFamilyStudent",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: { studentId: { type: "integer", minimum: 1 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("切换结果", {
+          type: "object",
+          required: ["previousStudentId", "currentStudentId", "currentStudent"],
+          properties: {
+            previousStudentId: { type: ["integer", "null"] },
+            currentStudentId: { type: "integer", minimum: 1 },
+            currentStudent: ref("Student")
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("需要家长会话"),
+        403: errorResponse("孩子不属于当前家庭或已归档")
+      }
+    }
+  },
+  "/api/family/students/{id}/subject-books": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取孩子×学科教材设置",
+      description: "按孩子返回数学教材、语文教材/词书和英语教材/词书；不读取家庭级当前教材。",
+      operationId: "getFamilyStudentSubjectBooks",
+      parameters: [
+        idParameter("孩子编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("孩子与分学科教材设置", {
+          type: "object",
+          required: ["student", "subjects"],
+          properties: {
+            student: ref("Student"),
+            subjects: { type: "object", additionalProperties: true }
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭中没有这个孩子")
+      }
+    },
+    put: {
+      tags: ["家庭"],
+      summary: "设置孩子×学科教材/词书",
+      description: "语文和英语直接写入该孩子的字词教材设置；数学仅在孩子还没有数学教材时允许直接首次设置，已有教材必须走教材切换预演与执行。跨年级设置必须二次确认并填写原因。",
+      operationId: "updateFamilyStudentSubjectBooks",
+      parameters: [
+        idParameter("孩子编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["subject", "textbookId"],
+        properties: {
+          subject: { type: "string", enum: ["math", "chinese", "english"] },
+          textbookId: { type: ["integer", "null"], minimum: 1 },
+          confirmCrossGrade: { type: "boolean" },
+          gradeChangeReason: { type: "string", maxLength: 200 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的分学科教材设置", {
+          type: "object",
+          required: ["student", "subjects"],
+          properties: {
+            student: ref("Student"),
+            subjects: { type: "object", additionalProperties: true },
+            gradeChange: { type: ["object", "null"], additionalProperties: true }
+          },
+          additionalProperties: false
+        }),
+        400: errorResponse("教材无效、已有数学教材需走切换流程或缺少跨年级确认"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭中没有这个孩子")
+      }
+    }
+  },
   "/api/family/students/{id}": {
     patch: {
       tags: ["家庭"],
@@ -7334,12 +7445,14 @@ Object.assign(paths, {
     get: {
       tags: ["题库"],
       summary: "读取当前家庭可见题库",
-      description: "返回公共题和当前家庭题；家庭题不会出现在其他家庭结果中。",
+      description: "返回公共题和当前家庭题；家庭题不会出现在其他家庭结果中。传 studentId 时按该孩子年级和当前教材对齐过滤，传 textbookId 时按指定教材对齐过滤。",
       operationId: "listQuestionBank",
       parameters: [
         { name: "subject", in: "query", required: false, schema: questionSubjectSchema },
         { name: "scope", in: "query", required: false, schema: { type: "string", enum: ["public", "family"] } },
-        { name: "grade", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 12 } }
+        { name: "grade", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 12 } },
+        { name: "studentId", in: "query", required: false, schema: { type: "integer", minimum: 1 }, description: "按当前孩子年级与教材过滤" },
+        { name: "textbookId", in: "query", required: false, schema: { type: "integer", minimum: 1 }, description: "按指定教材对齐过滤" }
       ],
       responses: {
         200: jsonResponse("可见题库列表", {

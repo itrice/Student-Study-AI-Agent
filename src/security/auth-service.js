@@ -218,10 +218,89 @@ export function createAuthService({ repository } = {}) {
       return {
         family,
         quota: repository.getFamilyQuota(family.id),
+        currentStudentId: context.studentId ?? null,
+        currentStudent: repository.getStudent(),
         students: repository.listFamilyStudentsWithOptions(family.id, {
           includeArchived: true
         })
       };
+    },
+
+    getCurrentStudent(context) {
+      ensureParentContext(context);
+      const student = repository.getStudent();
+      if (!student) {
+        throw new AuthError("家庭还没有可用的孩子档案", {
+          status: 404,
+          code: "STUDENT_NOT_FOUND"
+        });
+      }
+      return student;
+    },
+
+    switchCurrentStudent(context, studentId) {
+      ensureParentContext(context);
+      if (!context.sessionId) {
+        throw new AuthError("家长会话无效", {
+          status: 401,
+          code: "FAMILY_SESSION_INVALID"
+        });
+      }
+      try {
+        const result = repository.setFamilySessionCurrentStudent({
+          familyId: context.familyId,
+          sessionId: context.sessionId,
+          studentId
+        });
+        insertFamilyAudit(
+          context,
+          "student.current_selected",
+          "student",
+          result.after.id,
+          { currentStudentId: result.before?.id ?? null },
+          { currentStudentId: result.after.id }
+        );
+        return result;
+      } catch (error) {
+        throw new AuthError(error.message, {
+          status: 403,
+          code: "STUDENT_SELECTION_DENIED"
+        });
+      }
+    },
+
+    assignChildMathTextbook(
+      context,
+      studentId,
+      { textbookId, confirmCrossGrade, gradeChangeReason } = {}
+    ) {
+      ensureParentContext(context);
+      try {
+        const result = repository.assignStudentInitialMathTextbook({
+          familyId: context.familyId,
+          studentId,
+          textbookId,
+          confirmCrossGrade,
+          gradeChangeReason
+        });
+        insertFamilyAudit(
+          context,
+          "student.math_textbook_assigned",
+          "student",
+          result.after.id,
+          { textbookId: result.before.textbookId ?? null },
+          {
+            textbookId: result.after.textbookId,
+            gradeChange: result.gradeChange
+          }
+        );
+        return result;
+      } catch (error) {
+        throw new AuthError(error.message, {
+          status: 400,
+          code: "MATH_TEXTBOOK_INVALID"
+        });
+      }
     },
 
     updateFamily(context, { name } = {}) {
@@ -257,6 +336,13 @@ export function createAuthService({ repository } = {}) {
           {},
           child
         );
+        if (!context.studentId && context.sessionId) {
+          repository.setFamilySessionCurrentStudent({
+            familyId: context.familyId,
+            sessionId: context.sessionId,
+            studentId: child.id
+          });
+        }
         return child;
       } catch (error) {
         if (/配额/.test(String(error.message))) {
