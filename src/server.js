@@ -5,7 +5,10 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
-import { createRepository } from "./database.js";
+import {
+  createRepository,
+  runWithTenantContext
+} from "./database.js";
 import { createLearningTools } from "./tools/index.js";
 import {
   createDiagnosisAgent,
@@ -39,6 +42,11 @@ import {
 import { selectDailyQuote } from "./eink/dashboard.js";
 import { buildHomeSummary } from "./home-summary.js";
 import { buildOpenApiDocument } from "./openapi.js";
+import {
+  resolvePlatformAdminContext,
+  resolveRequestTenantContext
+} from "./security/tenant-context.js";
+import { createAuthService } from "./security/auth-service.js";
 import {
   createInternalOcrTextExtractorFromEnvironment,
   createQuestionScannerFromEnvironment,
@@ -85,6 +93,17 @@ const attachmentsDirectory = process.env.ATTACHMENTS_DIR
 const repository = createRepository(databasePath, {
   attachmentDirectory: attachmentsDirectory
 });
+const authService = createAuthService({ repository });
+if (
+  process.env.PLATFORM_ADMIN_LOGIN &&
+  process.env.PLATFORM_ADMIN_PASSWORD
+) {
+  await authService.ensurePlatformAdmin({
+    loginName: process.env.PLATFORM_ADMIN_LOGIN,
+    password: process.env.PLATFORM_ADMIN_PASSWORD,
+    role: "admin"
+  });
+}
 const vocabStore = createVocabStore(repository.db);
 const vocabAudioCatalog = new VocabAudioCatalog({
   rootDir: vocabAudioDirectory
@@ -329,6 +348,12 @@ function parseId(value) {
     throw new HttpError(400, "题目编号无效");
   }
   return id;
+}
+
+function requireQuestionScanAccess(scanId) {
+  const scan = repository.getQuestionScan(scanId);
+  if (!scan) throw new HttpError(404, "没有找到这次扫描任务");
+  return scan;
 }
 
 function parseQuestionTagLimit(value) {
@@ -963,6 +988,19 @@ async function handleApi(request, response, url) {
   const canonicalPathname = canonicalApiPathname(url.pathname);
   if (canonicalPathname !== url.pathname) url.pathname = canonicalPathname;
 
+  request.tenantContext = resolveRequestTenantContext({
+    repository,
+    headers: request.headers,
+    allowDefaultFamily: false
+  });
+
+  return runWithTenantContext(request.tenantContext, () =>
+    handleTenantApi(request, response, url)
+  );
+}
+
+async function handleTenantApi(request, response, url) {
+
   if (
     (request.method === "GET" || request.method === "HEAD") &&
     API_DOC_REDIRECTS.has(url.pathname)
@@ -1007,6 +1045,323 @@ async function handleApi(request, response, url) {
         feedbackCalendar: true
       }
     });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/setup") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      await authService.setupDefaultOwner({
+        loginName: body.loginName,
+        password: body.password
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/register") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      await authService.registerFamily({
+        inviteCode: body.inviteCode,
+        familyName: body.familyName,
+        loginName: body.loginName,
+        password: body.password,
+        childName: body.childName,
+        childGrade: body.childGrade
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/login") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      await authService.loginFamily({
+        loginName: body.loginName,
+        password: body.password
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/logout") {
+    const token = request.headers["x-family-session"];
+    return sendJson(response, 200, {
+      revoked: authService.logoutFamily(token)
+    });
+  }
+
+  if (
+    !url.pathname.startsWith("/api/admin/") &&
+    !request.tenantContext
+  ) {
+    throw new HttpError(401, "请先登录家长账号", {
+      code: "TENANT_CONTEXT_REQUIRED"
+    });
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family") {
+    return sendJson(
+      response,
+      200,
+      authService.getFamilyOverview(request.tenantContext)
+    );
+  }
+
+  if (request.method === "PATCH" && url.pathname === "/api/family") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      authService.updateFamily(request.tenantContext, {
+        name: body.name
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family/students") {
+    return sendJson(
+      response,
+      200,
+      authService.getFamilyOverview(request.tenantContext).students
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/family/students") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      authService.createChild(request.tenantContext, {
+        name: body.name,
+        grade: body.grade
+      })
+    );
+  }
+
+  const familyStudentMatch = url.pathname.match(
+    /^\/api\/family\/students\/(\d+)$/
+  );
+  if (familyStudentMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      authService.updateChild(request.tenantContext, parseId(familyStudentMatch[1]), {
+        name: body.name,
+        grade: body.grade,
+        status: body.status
+      })
+    );
+  }
+
+  const familyStudentArchiveMatch = url.pathname.match(
+    /^\/api\/family\/students\/(\d+)\/archive$/
+  );
+  if (familyStudentArchiveMatch && request.method === "POST") {
+    return sendJson(
+      response,
+      200,
+      authService.archiveChild(
+        request.tenantContext,
+        parseId(familyStudentArchiveMatch[1])
+      )
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family/audit") {
+    return sendJson(
+      response,
+      200,
+      authService.listFamilyAudit(request.tenantContext, {
+        limit: Number(url.searchParams.get("limit") || 50)
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/admin/login") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      await authService.loginPlatformAdmin({
+        loginName: body.loginName,
+        password: body.password
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/admin/logout") {
+    const token = request.headers["x-platform-session"];
+    return sendJson(response, 200, {
+      revoked: authService.logoutPlatformAdmin(token)
+    });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/admin/invite-codes") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      authService.createInviteCode(adminContext, {
+        maxUses: body.maxUses ?? 1,
+        expiresAt: body.expiresAt,
+        ttlDays: body.ttlDays ?? 7
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/admin/invite-codes") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.listInviteCodes(adminContext, {
+        limit: Number(url.searchParams.get("limit") || 50)
+      })
+    );
+  }
+
+  const adminInviteRevokeMatch = url.pathname.match(
+    /^\/api\/admin\/invite-codes\/(\d+)\/revoke$/
+  );
+  if (adminInviteRevokeMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(response, 200, {
+      revoked: authService.revokeInviteCode(
+        adminContext,
+        parseId(adminInviteRevokeMatch[1])
+      )
+    });
+  }
+
+  const adminFamilyQuotaMatch = url.pathname.match(
+    /^\/api\/admin\/families\/(\d+)\/quota$/
+  );
+  if (adminFamilyQuotaMatch && request.method === "PATCH") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      authService.updateFamilyQuota(adminContext, parseId(adminFamilyQuotaMatch[1]), {
+        maxChildren: body.maxChildren
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/admin/question-bank") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    if (!body.content || typeof body.content !== "object") {
+      throw new HttpError(400, "题目内容必须是对象");
+    }
+    const subject = parseQuestionSubject(body.subject);
+    return sendJson(
+      response,
+      201,
+      authService.createPublicQuestion(adminContext, {
+        subject,
+        grade: body.grade === undefined ? null : body.grade,
+        content: body.content,
+        textbookAlignments: body.textbookAlignments,
+        contentTags: body.contentTags,
+        source: body.source,
+        copyright: body.copyright,
+        license: body.license
+      })
+    );
+  }
+
+  const adminQuestionVersionMatch = url.pathname.match(
+    /^\/api\/admin\/question-bank\/(\d+)\/versions$/
+  );
+  if (adminQuestionVersionMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    if (!body.content || typeof body.content !== "object") {
+      throw new HttpError(400, "题目内容必须是对象");
+    }
+    return sendJson(
+      response,
+      201,
+      authService.addPublicQuestionVersion(
+        adminContext,
+        parseId(adminQuestionVersionMatch[1]),
+        {
+          content: body.content,
+          status: body.status,
+          source: body.source,
+          copyright: body.copyright,
+          license: body.license
+        }
+      )
+    );
+  }
+
+  const adminQuestionPublishMatch = url.pathname.match(
+    /^\/api\/admin\/question-bank\/(\d+)\/publish$/
+  );
+  if (adminQuestionPublishMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.publishPublicQuestion(
+        adminContext,
+        parseId(adminQuestionPublishMatch[1])
+      )
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/question-bank") {
+    const subjectValue = url.searchParams.get("subject");
+    return sendJson(
+      response,
+      200,
+      repository.listQuestionBankQuestions({
+        scope: url.searchParams.get("scope") || null,
+        subject: subjectValue ? parseQuestionSubject(subjectValue) : null,
+        grade: url.searchParams.get("grade")
+      })
+    );
+  }
+
+  const questionBankMatch = url.pathname.match(
+    /^\/api\/question-bank\/(\d+)$/
+  );
+  if (questionBankMatch && request.method === "GET") {
+    const question = repository.getQuestionBankQuestion(
+      parseId(questionBankMatch[1]),
+      { includeContent: true }
+    );
+    if (!question) throw new HttpError(404, "没有找到这道题目");
+    return sendJson(response, 200, question);
   }
 
   if (request.method === "GET" && url.pathname === "/api/tools") {
@@ -1217,6 +1572,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)\/image$/
   );
   if (scanImageMatch && request.method === "GET") {
+    requireQuestionScanAccess(parseId(scanImageMatch[1]));
     const context = repository.getQuestionScanImageContext(
       parseId(scanImageMatch[1]),
       parseId(scanImageMatch[2])
@@ -1264,6 +1620,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/selection$/
   );
   if (scanSelectionMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanSelectionMatch[1]));
     const body = await readJson(request);
     return sendJson(
       response,
@@ -1282,6 +1639,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/import$/
   );
   if (scanImportMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanImportMatch[1]));
     const body = await readJson(request);
     const idempotencyKey = firstHeaderValue(
       request.headers["idempotency-key"]
@@ -1340,6 +1698,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/analyze$/
   );
   if (scanAnalyzeMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanAnalyzeMatch[1]));
     const body = await readJson(request);
     if (!Array.isArray(body.candidateIds) || !body.candidateIds.length) {
       throw new HttpError(400, "请先勾选要分析的题目");
@@ -1366,6 +1725,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates$/
   );
   if (scanManualCandidateMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanManualCandidateMatch[1]));
     const body = await readJson(request);
     const text = optionalText(body.text, 5000);
     if (!text) throw new HttpError(400, "手工补录必须填写题干");
@@ -1398,6 +1758,7 @@ async function handleApi(request, response, url) {
   );
   if (scanCandidateActionMatch && request.method === "POST") {
     const scanId = parseId(scanCandidateActionMatch[1]);
+    requireQuestionScanAccess(scanId);
     const candidateId = parseId(scanCandidateActionMatch[2]);
     const action = scanCandidateActionMatch[3];
     const body = await readJson(request);
@@ -1469,8 +1830,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)$/
   );
   if (scanCandidateMatch && request.method === "PATCH") {
-    const scan = repository.getQuestionScan(parseId(scanCandidateMatch[1]));
-    if (!scan) throw new HttpError(404, "没有找到这次扫描任务");
+    requireQuestionScanAccess(parseId(scanCandidateMatch[1]));
     const body = await readJson(request);
     if (Object.hasOwn(body, "reviewStatus")) {
       throw new HttpError(
@@ -1618,6 +1978,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/cancel$/
   );
   if (scanCancelMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanCancelMatch[1]));
     return sendJson(
       response,
       200,
@@ -3447,10 +3808,15 @@ async function handleApi(request, response, url) {
     /^\/api\/mistakes\/(\d+)\/attempts$/
   );
   if (attemptMatch && request.method === "POST") {
+    const mistakeId = parseId(attemptMatch[1]);
+    const mistake = repository.getMistake(mistakeId, {
+      includeSolution: false
+    });
+    if (!mistake) throw new HttpError(404, "没有找到这道错题");
     const body = await readJson(request);
     const answers = parseAttemptAnswers(body.answers);
     const result = await tutoringAgent.submitAttempt({
-      mistakeId: parseId(attemptMatch[1]),
+      mistakeId,
       answer: optionalText(body.answer),
       answers,
       independent:
@@ -3461,7 +3827,7 @@ async function handleApi(request, response, url) {
     if (reviewSessionId) {
       markReviewSessionAnswered(
         reviewSessionId,
-        parseId(attemptMatch[1])
+        mistakeId
       );
     }
     return sendJson(response, 200, result);

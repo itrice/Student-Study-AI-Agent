@@ -6,6 +6,23 @@ import { projectRoot, startServer, stopServer } from "./helpers/http-fixture.js"
 
 const DOCUMENTED_PATHS = [
   "/api/health",
+  "/api/auth/setup",
+  "/api/auth/register",
+  "/api/auth/login",
+  "/api/auth/logout",
+  "/api/family",
+  "/api/family/students",
+  "/api/family/students/{id}",
+  "/api/family/students/{id}/archive",
+  "/api/family/audit",
+  "/api/admin/login",
+  "/api/admin/logout",
+  "/api/admin/invite-codes",
+  "/api/admin/invite-codes/{id}/revoke",
+  "/api/admin/families/{id}/quota",
+  "/api/admin/question-bank",
+  "/api/admin/question-bank/{id}/versions",
+  "/api/admin/question-bank/{id}/publish",
   "/api/tools",
   "/api/ai/status",
   "/api/ai/test",
@@ -72,6 +89,8 @@ const DOCUMENTED_PATHS = [
   "/api/review/{id}/hints",
   "/api/review/{id}/follow-up",
   "/api/questions",
+  "/api/question-bank",
+  "/api/question-bank/{id}",
   "/api/questions/{id}",
   "/api/questions/{id}/tags",
   "/api/question-tags",
@@ -183,7 +202,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 102);
+      assert.equal(operations.length, 124);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -459,7 +478,9 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
       "反馈",
       "墨水屏",
       "运维",
-      "字词"
+      "字词",
+      "家庭",
+      "后台"
     ]
   );
   assert.equal(
@@ -468,7 +489,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    102
+    124
   );
 });
 
