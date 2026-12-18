@@ -1,5 +1,6 @@
 export const TENANT_SESSION_HEADER = "x-family-session";
 export const PLATFORM_SESSION_HEADER = "x-platform-session";
+export const DEVICE_SESSION_HEADER = "x-device-session";
 
 export class TenantAccessError extends Error {
   constructor(message, { status = 403, code = "TENANT_ACCESS_DENIED" } = {}) {
@@ -13,9 +14,12 @@ export class TenantAccessError extends Error {
 export function createTenantContext({
   familyId,
   userId = null,
+  deviceId = null,
+  studentId = null,
   role = null,
   sessionId = null,
-  source = "parent_session"
+  source = "parent_session",
+  capabilities = []
 } = {}) {
   const normalizedFamilyId = Number(familyId);
   if (!Number.isInteger(normalizedFamilyId) || normalizedFamilyId <= 0) {
@@ -27,9 +31,12 @@ export function createTenantContext({
   return Object.freeze({
     familyId: normalizedFamilyId,
     userId: userId === null ? null : Number(userId),
+    deviceId: deviceId === null ? null : Number(deviceId),
+    studentId: studentId === null ? null : Number(studentId),
     role: role || null,
     sessionId: sessionId === null ? null : Number(sessionId),
-    source
+    source,
+    capabilities: Object.freeze([...(capabilities || [])])
   });
 }
 
@@ -84,9 +91,30 @@ export function resolveRequestTenantContext({
     return createTenantContext({
       familyId: session.familyId,
       userId: session.userId,
+      studentId: session.currentStudentId ?? null,
       role: session.role,
       sessionId: session.id,
       source: "parent_session"
+    });
+  }
+
+  const deviceToken = String(headers[DEVICE_SESSION_HEADER] || "").trim();
+  if (deviceToken) {
+    const device = repository.resolveDeviceToken(deviceToken);
+    if (!device) {
+      throw new TenantAccessError("设备令牌无效、已过期或已吊销", {
+        status: 401,
+        code: "DEVICE_SESSION_INVALID"
+      });
+    }
+    return createTenantContext({
+      familyId: device.familyId,
+      deviceId: device.id,
+      studentId: device.boundStudentId,
+      role: "device",
+      sessionId: null,
+      source: "device_token",
+      capabilities: ["learning:read", "eink:read"]
     });
   }
 

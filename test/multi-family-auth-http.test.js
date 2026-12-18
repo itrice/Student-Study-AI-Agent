@@ -103,6 +103,19 @@ test("邀请注册、家长登录、孩子配额、管理员调额、审计和�
     assert.ok(audit.some((item) => item.action === "student.created"));
     assert.ok(audit.some((item) => item.action === "family.created"));
 
+    const familyMetrics = await fetch(`${baseUrl}/api/operations/metrics`, {
+      headers: { "x-family-session": registered.token }
+    });
+    assert.equal(familyMetrics.status, 403);
+    assert.equal(
+      (await jsonBody(familyMetrics)).code,
+      "PLATFORM_ADMIN_REQUIRED"
+    );
+    const adminMetrics = await fetch(`${baseUrl}/api/operations/metrics`, {
+      headers: { "x-platform-session": admin.token }
+    });
+    assert.equal(adminMetrics.status, 200);
+
     const logoutResponse = await postJson(
       `${baseUrl}/api/auth/logout`,
       {},

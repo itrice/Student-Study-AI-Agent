@@ -12,9 +12,18 @@ const DOCUMENTED_PATHS = [
   "/api/auth/logout",
   "/api/family",
   "/api/family/students",
+  "/api/family/current-student",
+  "/api/family/students/{id}/subject-books",
   "/api/family/students/{id}",
   "/api/family/students/{id}/archive",
   "/api/family/audit",
+  "/api/family/devices",
+  "/api/family/devices/pairing-codes",
+  "/api/family/devices/{id}",
+  "/api/family/devices/{id}/revoke",
+  "/api/devices/pair",
+  "/api/devices/me",
+  "/api/devices/heartbeat",
   "/api/admin/login",
   "/api/admin/logout",
   "/api/admin/invite-codes",
@@ -202,7 +211,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 124);
+      assert.equal(operations.length, 135);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -489,7 +498,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    124
+    135
   );
 });
 

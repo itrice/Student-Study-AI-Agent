@@ -47,6 +47,7 @@ import {
   resolveRequestTenantContext
 } from "./security/tenant-context.js";
 import { createAuthService } from "./security/auth-service.js";
+import { createDeviceService } from "./security/device-service.js";
 import {
   createInternalOcrTextExtractorFromEnvironment,
   createQuestionScannerFromEnvironment,
@@ -73,6 +74,9 @@ import {
   parseDateKey as parseVocabDateKey,
   toDateKey
 } from "./vocab/schedule.js";
+import { createLearningService } from "./learning/service.js";
+import { createLearningHttpHandlers } from "./learning/http.js";
+import { createLearningPageService } from "./learning/pages.js";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(currentDir, "..");
@@ -94,6 +98,7 @@ const repository = createRepository(databasePath, {
   attachmentDirectory: attachmentsDirectory
 });
 const authService = createAuthService({ repository });
+const deviceService = createDeviceService({ repository });
 if (
   process.env.PLATFORM_ADMIN_LOGIN &&
   process.env.PLATFORM_ADMIN_PASSWORD
@@ -117,6 +122,15 @@ const einkPageService = new EinkPageService({
   repository,
   attachmentStore,
   vocabStore
+});
+const learningService = createLearningService({ repository });
+const learningPageService = createLearningPageService({ repository });
+const learningHttpHandlers = createLearningHttpHandlers({
+  service: learningService,
+  pageService: learningPageService,
+  vocabAudioCatalog,
+  serveAudioAsset,
+  agentServiceToken: process.env.LEARNING_AGENT_SERVICE_TOKEN || ""
 });
 const internalOcrTextExtractor =
   createInternalOcrTextExtractorFromEnvironment(process.env);
@@ -456,6 +470,55 @@ function currentVocabStudentId() {
   const student = repository.getStudent();
   if (!student) throw new HttpError(400, "缺少默认学生，无法使用字词模块");
   return student.id;
+}
+
+function requireFamilyStudent(studentId) {
+  const student = repository.getStudent(parseId(studentId));
+  if (!student) {
+    throw new HttpError(404, "家庭中没有这个孩子", {
+      code: "STUDENT_NOT_FOUND"
+    });
+  }
+  return student;
+}
+
+function buildSubjectBooks(student) {
+  const mathTextbooks = repository
+    .getTextbooks({ selectable: true })
+    .filter((textbook) => textbook.subject === "math");
+  const chinese = vocabStore.listTextbooks({
+    studentId: student.id,
+    subject: "chinese"
+  });
+  const english = vocabStore.listTextbooks({
+    studentId: student.id,
+    subject: "english"
+  });
+  return {
+    student,
+    subjects: {
+      math: {
+        subject: "math",
+        currentTextbookId: student.textbookId ?? null,
+        currentTextbook: student.textbook,
+        textbooks: mathTextbooks
+      },
+      chinese: {
+        subject: "chinese",
+        currentTextbookId: chinese.currentTextbookId,
+        isDefault: chinese.isDefault,
+        textbooks: chinese.textbooks.filter(
+          (textbook) => textbook.kind === "textbook"
+        )
+      },
+      english: {
+        subject: "english",
+        currentTextbookId: english.currentTextbookId,
+        isDefault: english.isDefault,
+        textbooks: english.textbooks
+      }
+    }
+  };
 }
 
 function parseVocabSubject(value) {
@@ -1028,6 +1091,10 @@ async function handleTenantApi(request, response, url) {
     );
   }
 
+  if (await learningHttpHandlers.handleBrowser(request, response, url)) {
+    return;
+  }
+
   if (request.method === "GET" && url.pathname === "/api/health") {
     const build = await getBuildInfo();
     return sendJson(response, 200, {
@@ -1094,13 +1161,119 @@ async function handleTenantApi(request, response, url) {
     });
   }
 
+  if (request.method === "POST" && url.pathname === "/api/devices/pair") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      deviceService.pairDevice({
+        code: body.code,
+        name: body.name,
+        kind: body.kind
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/devices/me") {
+    return sendJson(
+      response,
+      200,
+      deviceService.getDeviceProfile(request.tenantContext)
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/devices/heartbeat") {
+    return sendJson(
+      response,
+      200,
+      deviceService.heartbeat(request.tenantContext)
+    );
+  }
+
   if (
     !url.pathname.startsWith("/api/admin/") &&
+    url.pathname !== "/api/operations/metrics" &&
     !request.tenantContext
   ) {
     throw new HttpError(401, "请先登录家长账号", {
       code: "TENANT_CONTEXT_REQUIRED"
     });
+  }
+
+  if (
+    request.tenantContext?.source === "device_token" &&
+    (url.pathname === "/api/family" ||
+      url.pathname.startsWith("/api/family/"))
+  ) {
+    throw new HttpError(403, "设备令牌不能访问家庭管理接口", {
+      code: "DEVICE_SCOPE_DENIED"
+    });
+  }
+
+  if (
+    request.tenantContext?.source === "device_token" &&
+    request.method !== "GET" &&
+    url.pathname !== "/api/devices/heartbeat"
+  ) {
+    throw new HttpError(403, "设备令牌只允许读取学习数据", {
+      code: "DEVICE_READ_ONLY"
+    });
+  }
+
+  if (
+    request.method === "POST" &&
+    url.pathname === "/api/family/devices/pairing-codes"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      deviceService.issuePairingCode(request.tenantContext, {
+        studentId: parseId(body.studentId),
+        ttlMs:
+          body.ttlMinutes === undefined
+            ? undefined
+            : Number(body.ttlMinutes) * 60 * 1000
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family/devices") {
+    return sendJson(
+      response,
+      200,
+      deviceService.listDevices(request.tenantContext)
+    );
+  }
+
+  const familyDeviceMatch = url.pathname.match(
+    /^\/api\/family\/devices\/(\d+)$/
+  );
+  if (familyDeviceMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      deviceService.rebindDevice(
+        request.tenantContext,
+        parseId(familyDeviceMatch[1]),
+        { studentId: parseId(body.studentId) }
+      )
+    );
+  }
+
+  const familyDeviceRevokeMatch = url.pathname.match(
+    /^\/api\/family\/devices\/(\d+)\/revoke$/
+  );
+  if (familyDeviceRevokeMatch && request.method === "POST") {
+    return sendJson(
+      response,
+      200,
+      deviceService.revokeDevice(
+        request.tenantContext,
+        parseId(familyDeviceRevokeMatch[1])
+      )
+    );
   }
 
   if (request.method === "GET" && url.pathname === "/api/family") {
@@ -1120,6 +1293,32 @@ async function handleTenantApi(request, response, url) {
         name: body.name
       })
     );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family/current-student") {
+    const currentStudent = authService.getCurrentStudent(
+      request.tenantContext
+    );
+    return sendJson(response, 200, {
+      currentStudent,
+      currentStudentId: currentStudent.id,
+      students: repository.listFamilyStudentsWithOptions(
+        request.tenantContext.familyId
+      )
+    });
+  }
+
+  if (request.method === "PUT" && url.pathname === "/api/family/current-student") {
+    const body = await readJson(request);
+    const result = authService.switchCurrentStudent(
+      request.tenantContext,
+      parseId(body.studentId)
+    );
+    return sendJson(response, 200, {
+      previousStudentId: result.before?.id ?? null,
+      currentStudentId: result.after.id,
+      currentStudent: result.after
+    });
   }
 
   if (request.method === "GET" && url.pathname === "/api/family/students") {
@@ -1170,6 +1369,69 @@ async function handleTenantApi(request, response, url) {
         parseId(familyStudentArchiveMatch[1])
       )
     );
+  }
+
+  const familyStudentBooksMatch = url.pathname.match(
+    /^\/api\/family\/students\/(\d+)\/subject-books$/
+  );
+  if (familyStudentBooksMatch && request.method === "GET") {
+    const student = requireFamilyStudent(familyStudentBooksMatch[1]);
+    return sendJson(response, 200, buildSubjectBooks(student));
+  }
+  if (familyStudentBooksMatch && request.method === "PUT") {
+    const body = await readJson(request);
+    const student = requireFamilyStudent(familyStudentBooksMatch[1]);
+    const subject = String(body.subject || "").trim();
+    if (subject === "math") {
+      const result = authService.assignChildMathTextbook(
+        request.tenantContext,
+        student.id,
+        {
+          textbookId: (() => {
+            try {
+              return parseId(body.textbookId);
+            } catch {
+              throw new HttpError(400, "请选择数学教材", {
+                code: "MATH_TEXTBOOK_REQUIRED"
+              });
+            }
+          })(),
+          confirmCrossGrade: body.confirmCrossGrade === true,
+          gradeChangeReason: optionalText(body.gradeChangeReason, 200)
+        }
+      );
+      return sendJson(response, 200, {
+        ...buildSubjectBooks(result.after),
+        gradeChange: result.gradeChange
+      });
+    }
+    if (subject !== "chinese" && subject !== "english") {
+      throw new HttpError(400, "subject 只能是 math、chinese 或 english");
+    }
+    const field = subject === "chinese" ? "chineseTextbookId" : "englishTextbookId";
+    if (!Object.hasOwn(body, "textbookId")) {
+      throw new HttpError(400, "请提供 textbookId");
+    }
+    const textbookId =
+      body.textbookId === null
+        ? null
+        : parseVocabItemId(body.textbookId, "教材编号");
+    const before = vocabStore.getSettings(student.id).textbooks[subject];
+    const settings = vocabStore.updateSettings(student.id, {
+      [field]: textbookId
+    });
+    repository.insertAuditEvent({
+      familyId: request.tenantContext.familyId,
+      actorType: "parent",
+      actorId: request.tenantContext.userId,
+      action: "student.vocab_textbook_selected",
+      targetType: "student",
+      targetId: student.id,
+      before: { subject, textbookId: before },
+      after: { subject, textbookId }
+    });
+    void settings;
+    return sendJson(response, 200, buildSubjectBooks(student));
   }
 
   if (request.method === "GET" && url.pathname === "/api/family/audit") {
@@ -1341,13 +1603,19 @@ async function handleTenantApi(request, response, url) {
 
   if (request.method === "GET" && url.pathname === "/api/question-bank") {
     const subjectValue = url.searchParams.get("subject");
+    const studentIdValue = url.searchParams.get("studentId");
+    const textbookIdValue = url.searchParams.get("textbookId");
+    const studentId = studentIdValue ? parseId(studentIdValue) : null;
+    if (studentId) requireFamilyStudent(studentId);
     return sendJson(
       response,
       200,
       repository.listQuestionBankQuestions({
         scope: url.searchParams.get("scope") || null,
         subject: subjectValue ? parseQuestionSubject(subjectValue) : null,
-        grade: url.searchParams.get("grade")
+        grade: url.searchParams.get("grade"),
+        studentId,
+        textbookId: textbookIdValue ? parseId(textbookIdValue) : null
       })
     );
   }
@@ -2016,15 +2284,21 @@ async function handleTenantApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/curriculum") {
-    return sendJson(response, 200, repository.getCurriculumBaseData());
+    const studentIdParam = url.searchParams.get("studentId");
+    const studentId = studentIdParam ? parseId(studentIdParam) : null;
+    if (studentId) requireFamilyStudent(studentId);
+    return sendJson(response, 200, repository.getCurriculumBaseData(studentId));
   }
 
   if (
     request.method === "GET" &&
     url.pathname === "/api/curriculum/unmapped"
   ) {
-    const student = repository.getStudent();
-    const items = repository.getUnmappedCurriculumMistakes();
+    const studentIdParam = url.searchParams.get("studentId");
+    const studentId = studentIdParam ? parseId(studentIdParam) : null;
+    if (studentId) requireFamilyStudent(studentId);
+    const student = repository.getStudent(studentId);
+    const items = repository.getUnmappedCurriculumMistakes(studentId);
     return sendJson(response, 200, {
       items,
       targetPoints: student?.textbook
@@ -2038,11 +2312,13 @@ async function handleTenantApi(request, response, url) {
     url.pathname === "/api/curriculum/switch/preview"
   ) {
     const body = await readJson(request);
+    const studentId = body.studentId === undefined ? null : parseId(body.studentId);
+    if (studentId) requireFamilyStudent(studentId);
     const targetTextbookId = parseId(body.targetTextbookId);
     return sendJson(
       response,
       200,
-      repository.buildCurriculumSwitchPreview({ targetTextbookId })
+      repository.buildCurriculumSwitchPreview({ studentId, targetTextbookId })
     );
   }
 
@@ -2051,6 +2327,8 @@ async function handleTenantApi(request, response, url) {
     url.pathname === "/api/curriculum/switch/execute"
   ) {
     const body = await readJson(request);
+    const studentId = body.studentId === undefined ? null : parseId(body.studentId);
+    if (studentId) requireFamilyStudent(studentId);
     const idempotencyKey = request.headers["idempotency-key"];
     if (!idempotencyKey) {
       throw new HttpError(400, "切换教材请求缺少幂等键");
@@ -2059,27 +2337,48 @@ async function handleTenantApi(request, response, url) {
       body.mappingChoices && typeof body.mappingChoices === "object"
         ? body.mappingChoices
         : {};
-    return sendJson(
-      response,
-      200,
-      repository.executeCurriculumSwitch({
-        targetTextbookId: parseId(body.targetTextbookId),
-        previewToken: requireText(body.previewToken, "预演凭证", 128),
-        mappingChoices,
-        confirmUnmapped: body.confirmUnmapped === true,
-        idempotencyKey,
-        actor: optionalText(body.actor, 100),
-        confirmer: optionalText(body.confirmer, 100)
-      })
-    );
+    const result = repository.executeCurriculumSwitch({
+      studentId,
+      targetTextbookId: parseId(body.targetTextbookId),
+      previewToken: requireText(body.previewToken, "预演凭证", 128),
+      mappingChoices,
+      confirmUnmapped: body.confirmUnmapped === true,
+      confirmCrossGrade: body.confirmCrossGrade === true,
+      gradeChangeReason: optionalText(body.gradeChangeReason, 200),
+      idempotencyKey,
+      actor: optionalText(body.actor, 100),
+      confirmer: optionalText(body.confirmer, 100)
+    });
+    if (!result.idempotentReplay && !result.alreadyCurrent) {
+      const targetStudentId = result.studentId ?? studentId;
+      repository.insertAuditEvent({
+        familyId: request.tenantContext.familyId,
+        actorType: "parent",
+        actorId: request.tenantContext.userId,
+        action: "student.curriculum_switched",
+        targetType: "student",
+        targetId: targetStudentId,
+        before: { textbookId: result.fromTextbook?.id ?? null },
+        after: {
+          textbookId: result.toTextbook?.id ?? null,
+          gradeChange: result.result?.gradeChange ?? null,
+          switchLogId: result.id
+        }
+      });
+    }
+    return sendJson(response, 200, result);
   }
 
   if (request.method === "GET" && url.pathname === "/api/curriculum/switches") {
     const mistakeId = url.searchParams.get("mistakeId");
+    const studentIdParam = url.searchParams.get("studentId");
+    const studentId = studentIdParam ? parseId(studentIdParam) : null;
+    if (studentId) requireFamilyStudent(studentId);
     return sendJson(
       response,
       200,
       repository.getCurriculumSwitchLogs({
+        studentId,
         mistakeId: mistakeId ? parseId(mistakeId) : null,
         limit: Number(url.searchParams.get("limit") || 20)
       })
@@ -2091,6 +2390,8 @@ async function handleTenantApi(request, response, url) {
   );
   if (curriculumResolveMatch && request.method === "POST") {
     const body = await readJson(request);
+    const studentId = body.studentId === undefined ? null : parseId(body.studentId);
+    if (studentId) requireFamilyStudent(studentId);
     const idempotencyKey = request.headers["idempotency-key"];
     if (!idempotencyKey) {
       throw new HttpError(400, "未映射处理请求缺少幂等键");
@@ -2099,6 +2400,7 @@ async function handleTenantApi(request, response, url) {
       response,
       200,
       repository.assignMistakeCurriculum({
+        studentId,
         mistakeId: parseId(curriculumResolveMatch[1]),
         targetCurriculumPointId: parseId(body.targetCurriculumPointId),
         idempotencyKey,
@@ -2343,6 +2645,15 @@ async function handleTenantApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/operations/metrics") {
+    if (request.tenantContext) {
+      throw new HttpError(403, "运行指标仅平台管理员可访问", {
+        code: "PLATFORM_ADMIN_REQUIRED"
+      });
+    }
+    resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
     const to = url.searchParams.get("to")
       ? new Date(url.searchParams.get("to"))
       : new Date();
@@ -4064,6 +4375,10 @@ const server = http.createServer(async (request, response) => {
   const url = new URL(request.url || "/", `http://${request.headers.host}`);
   try {
     if (
+      url.pathname.startsWith("/internal/v1/learning/")
+    ) {
+      await learningHttpHandlers.handleInternal(request, response, url);
+    } else if (
       url.pathname.startsWith("/api/") ||
       API_DOC_REDIRECTS.has(url.pathname)
     ) {

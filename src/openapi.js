@@ -5333,9 +5333,15 @@ Object.assign(paths, {
       tags: ["运维"],
       summary: "读取运营指标",
       description:
-        "返回模型调用、工具调用、Agent 运行、诊断降级率和成本估算。from/to 使用 ISO 8601；默认最近 7 天。",
+        "仅平台管理员可访问。返回全库模型调用、工具调用、Agent 运行、诊断降级率和成本估算。from/to 使用 ISO 8601；默认最近 7 天。",
       operationId: "getOperationsMetrics",
       parameters: [
+        {
+          name: "x-platform-session",
+          in: "header",
+          required: true,
+          schema: { type: "string" }
+        },
         {
           name: "from",
           in: "query",
@@ -5365,7 +5371,9 @@ Object.assign(paths, {
       ],
       responses: {
         200: jsonResponse("运营指标", ref("OperationsMetrics")),
-        400: errorResponse("时间范围格式无效")
+        400: errorResponse("时间范围格式无效"),
+        401: errorResponse("缺少平台管理员会话"),
+        403: errorResponse("需要平台管理员权限")
       }
     }
   },
@@ -6906,6 +6914,117 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/family/current-student": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取当前孩子",
+      description: "返回当前家长会话选中的孩子和家庭内可选孩子列表；没有当前孩子时返回可用的第一个孩子。",
+      operationId: "getCurrentFamilyStudent",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("当前孩子与孩子列表", {
+          type: "object",
+          required: ["currentStudent", "currentStudentId", "students"],
+          properties: {
+            currentStudent: ref("Student"),
+            currentStudentId: { type: "integer", minimum: 1 },
+            students: { type: "array", items: ref("Student") }
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭还没有可用的孩子档案")
+      }
+    },
+    put: {
+      tags: ["家庭"],
+      summary: "切换当前孩子",
+      description: "只切换当前家长会话的学习上下文，不迁移任何学习数据；其他会话和兄弟姐妹不受影响。",
+      operationId: "switchCurrentFamilyStudent",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: { studentId: { type: "integer", minimum: 1 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("切换结果", {
+          type: "object",
+          required: ["previousStudentId", "currentStudentId", "currentStudent"],
+          properties: {
+            previousStudentId: { type: ["integer", "null"] },
+            currentStudentId: { type: "integer", minimum: 1 },
+            currentStudent: ref("Student")
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("需要家长会话"),
+        403: errorResponse("孩子不属于当前家庭或已归档")
+      }
+    }
+  },
+  "/api/family/students/{id}/subject-books": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取孩子×学科教材设置",
+      description: "按孩子返回数学教材、语文教材/词书和英语教材/词书；不读取家庭级当前教材。",
+      operationId: "getFamilyStudentSubjectBooks",
+      parameters: [
+        idParameter("孩子编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("孩子与分学科教材设置", {
+          type: "object",
+          required: ["student", "subjects"],
+          properties: {
+            student: ref("Student"),
+            subjects: { type: "object", additionalProperties: true }
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭中没有这个孩子")
+      }
+    },
+    put: {
+      tags: ["家庭"],
+      summary: "设置孩子×学科教材/词书",
+      description: "语文和英语直接写入该孩子的字词教材设置；数学仅在孩子还没有数学教材时允许直接首次设置，已有教材必须走教材切换预演与执行。跨年级设置必须二次确认并填写原因。",
+      operationId: "updateFamilyStudentSubjectBooks",
+      parameters: [
+        idParameter("孩子编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["subject", "textbookId"],
+        properties: {
+          subject: { type: "string", enum: ["math", "chinese", "english"] },
+          textbookId: { type: ["integer", "null"], minimum: 1 },
+          confirmCrossGrade: { type: "boolean" },
+          gradeChangeReason: { type: "string", maxLength: 200 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的分学科教材设置", {
+          type: "object",
+          required: ["student", "subjects"],
+          properties: {
+            student: ref("Student"),
+            subjects: { type: "object", additionalProperties: true },
+            gradeChange: { type: ["object", "null"], additionalProperties: true }
+          },
+          additionalProperties: false
+        }),
+        400: errorResponse("教材无效、已有数学教材需走切换流程或缺少跨年级确认"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭中没有这个孩子")
+      }
+    }
+  },
   "/api/family/students/{id}": {
     patch: {
       tags: ["家庭"],
@@ -6963,6 +7082,147 @@ Object.assign(paths, {
           items: { type: "object", additionalProperties: true }
         }),
         401: errorResponse("需要家长会话")
+      }
+    }
+  },
+  "/api/family/devices": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取家庭设备列表",
+      operationId: "listFamilyDevices",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("设备列表", {
+          type: "array",
+          items: { type: "object", additionalProperties: true }
+        }),
+        401: errorResponse("需要家长会话")
+      }
+    }
+  },
+  "/api/family/devices/pairing-codes": {
+    post: {
+      tags: ["家庭"],
+      summary: "生成一次性设备配对码",
+      operationId: "createDevicePairingCode",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: {
+          studentId: { type: "integer", minimum: 1 },
+          ttlMinutes: { type: "integer", minimum: 1, maximum: 60 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("配对码与有效期", {
+          type: "object",
+          required: ["code", "expiresAt", "studentId"],
+          properties: {
+            code: { type: "string" },
+            expiresAt: { type: "string", format: "date-time" },
+            studentId: { type: "integer" }
+          }
+        }),
+        400: errorResponse("配对码参数无效"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("孩子不存在")
+      }
+    }
+  },
+  "/api/family/devices/{id}": {
+    patch: {
+      tags: ["家庭"],
+      summary: "改绑设备到其他孩子",
+      description: "只改变后续取数，不迁移历史学习数据。",
+      operationId: "rebindFamilyDevice",
+      parameters: [
+        idParameter("设备编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: { studentId: { type: "integer", minimum: 1 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("改绑后的设备", { type: "object", additionalProperties: true }),
+        400: errorResponse("孩子信息无效"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("设备或孩子不存在")
+      }
+    }
+  },
+  "/api/family/devices/{id}/revoke": {
+    post: {
+      tags: ["家庭"],
+      summary: "吊销设备令牌",
+      description: "吊销后设备请求立即失效。",
+      operationId: "revokeFamilyDevice",
+      parameters: [
+        idParameter("设备编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("吊销后的设备", { type: "object", additionalProperties: true }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("设备不存在")
+      }
+    }
+  },
+  "/api/devices/pair": {
+    post: {
+      tags: ["家庭"],
+      summary: "设备使用一次性配对码注册",
+      operationId: "pairDevice",
+      requestBody: requestBody({
+        type: "object",
+        required: ["code"],
+        properties: {
+          code: { type: "string" },
+          name: { type: "string", maxLength: 100 },
+          kind: { type: "string", enum: ["eink", "tablet", "phone", "other"] }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("设备令牌、设备与绑定孩子", {
+          type: "object",
+          required: ["token", "device", "student"],
+          properties: {
+            token: { type: "string" },
+            device: { type: "object", additionalProperties: true },
+            student: { type: "object", additionalProperties: true }
+          }
+        }),
+        400: errorResponse("配对码或设备类型无效"),
+        409: errorResponse("配对码已使用、已过期或设备配额已满")
+      }
+    }
+  },
+  "/api/devices/me": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取当前设备与绑定孩子",
+      operationId: "getDeviceProfile",
+      parameters: [{ name: "x-device-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("设备信息", { type: "object", additionalProperties: true }),
+        401: errorResponse("设备令牌无效或已吊销")
+      }
+    }
+  },
+  "/api/devices/heartbeat": {
+    post: {
+      tags: ["家庭"],
+      summary: "设备心跳",
+      operationId: "deviceHeartbeat",
+      parameters: [{ name: "x-device-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("设备信息与最后在线时间", { type: "object", additionalProperties: true }),
+        401: errorResponse("设备令牌无效或已吊销")
       }
     }
   },
@@ -7185,12 +7445,14 @@ Object.assign(paths, {
     get: {
       tags: ["题库"],
       summary: "读取当前家庭可见题库",
-      description: "返回公共题和当前家庭题；家庭题不会出现在其他家庭结果中。",
+      description: "返回公共题和当前家庭题；家庭题不会出现在其他家庭结果中。传 studentId 时按该孩子年级和当前教材对齐过滤，传 textbookId 时按指定教材对齐过滤。",
       operationId: "listQuestionBank",
       parameters: [
         { name: "subject", in: "query", required: false, schema: questionSubjectSchema },
         { name: "scope", in: "query", required: false, schema: { type: "string", enum: ["public", "family"] } },
-        { name: "grade", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 12 } }
+        { name: "grade", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 12 } },
+        { name: "studentId", in: "query", required: false, schema: { type: "integer", minimum: 1 }, description: "按当前孩子年级与教材过滤" },
+        { name: "textbookId", in: "query", required: false, schema: { type: "integer", minimum: 1 }, description: "按指定教材对齐过滤" }
       ],
       responses: {
         200: jsonResponse("可见题库列表", {
