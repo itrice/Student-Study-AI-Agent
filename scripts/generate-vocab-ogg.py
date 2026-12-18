@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT_ROOT = ROOT / "public" / "vocab-audio"
+OUTPUT_ROOT = Path(
+    os.environ.get("VOCAB_AUDIO_DIR", ROOT / "data" / "vocab-audio")
+).expanduser().resolve()
 MANIFEST_PATH = OUTPUT_ROOT / "manifest.json"
 FORMATS = ["mp3", "ogg"]
 
@@ -82,9 +85,19 @@ def main() -> int:
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--bucket", choices=["zh", "en"])
     parser.add_argument("--sample-rate", type=int, default=16000)
+    parser.add_argument("--ffmpeg")
+    parser.add_argument(
+        "--only-slash",
+        action="store_true",
+        help="only convert manifest entries whose term contains '/'",
+    )
     args = parser.parse_args()
 
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = (
+        args.ffmpeg
+        or os.environ.get("FFMPEG_PATH")
+        or shutil.which("ffmpeg")
+    )
     if not ffmpeg:
         print("ERROR: ffmpeg with libopus support is required", file=sys.stderr)
         return 2
@@ -93,7 +106,9 @@ def main() -> int:
     skipped = 0
     buckets = [args.bucket] if args.bucket else ["zh", "en"]
     for bucket in buckets:
-        for audio_hash in manifest.get(bucket, {}).values():
+        for term, audio_hash in manifest.get(bucket, {}).items():
+            if args.only_slash and "/" not in term:
+                continue
             target = OUTPUT_ROOT / bucket / f"{audio_hash}.ogg"
             if not args.force and target.is_file() and target.stat().st_size > 0:
                 skipped += 1

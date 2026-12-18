@@ -2,6 +2,7 @@
 .gitignore
 node_modules
 data
+public/vocab-audio
 backups
 coverage
 test
