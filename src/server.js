@@ -74,6 +74,8 @@ import {
   parseDateKey as parseVocabDateKey,
   toDateKey
 } from "./vocab/schedule.js";
+import { createLearningService } from "./learning/service.js";
+import { createLearningHttpHandlers } from "./learning/http.js";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(currentDir, "..");
@@ -119,6 +121,13 @@ const einkPageService = new EinkPageService({
   repository,
   attachmentStore,
   vocabStore
+});
+const learningService = createLearningService({ repository });
+const learningHttpHandlers = createLearningHttpHandlers({
+  service: learningService,
+  vocabAudioCatalog,
+  serveAudioAsset,
+  agentServiceToken: process.env.LEARNING_AGENT_SERVICE_TOKEN || ""
 });
 const internalOcrTextExtractor =
   createInternalOcrTextExtractorFromEnvironment(process.env);
@@ -1077,6 +1086,10 @@ async function handleTenantApi(request, response, url) {
       "/api-docs.html",
       API_DOCS_HEADERS
     );
+  }
+
+  if (await learningHttpHandlers.handleBrowser(request, response, url)) {
+    return;
   }
 
   if (request.method === "GET" && url.pathname === "/api/health") {
@@ -4359,6 +4372,10 @@ const server = http.createServer(async (request, response) => {
   const url = new URL(request.url || "/", `http://${request.headers.host}`);
   try {
     if (
+      url.pathname.startsWith("/internal/v1/learning/")
+    ) {
+      await learningHttpHandlers.handleInternal(request, response, url);
+    } else if (
       url.pathname.startsWith("/api/") ||
       API_DOC_REDIRECTS.has(url.pathname)
     ) {
