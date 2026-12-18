@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "app": {
-    "name": "student-study-ai-agent",
-    "namespace": "student-study-ai-agent",
-    "deployment": "student-study-ai-agent",
+    "name": "xiaoan-backend",
+    "namespace": "xiaoan-prod",
+    "deployment": "xiaoan-backend",
     "container": "app"
   },
   "ci": {
@@ -12,7 +12,7 @@
     "testCommand": "pnpm test"
   },
   "image": {
-    "name": "ghcr.io/itrice/student-study-ai-agent",
+    "name": "ghcr.io/itrice/xiaoan-backend",
     "context": ".",
     "dockerfile": "Dockerfile",
     "pullSecret": "ghcr-pull"
@@ -24,20 +24,20 @@
     "environments": {
       "dev": {
         "branch": "dev",
-        "namespace": "student-study-ai-agent-dev",
-        "deployment": "student-study-ai-agent",
+        "namespace": "xiaoan-dev",
+        "deployment": "xiaoan-backend",
         "manifestsPath": "deploy/k8s/overlays/dev"
       },
       "qa": {
         "branch": "qa",
-        "namespace": "student-study-ai-agent-qa",
-        "deployment": "student-study-ai-agent",
+        "namespace": "xiaoan-qa",
+        "deployment": "xiaoan-backend",
         "manifestsPath": "deploy/k8s/overlays/qa"
       },
       "production": {
         "branch": "main",
-        "namespace": "student-study-ai-agent",
-        "deployment": "student-study-ai-agent",
+        "namespace": "xiaoan-prod",
+        "deployment": "xiaoan-backend",
         "manifestsPath": "deploy/k8s/overlays/prod"
       }
     }
