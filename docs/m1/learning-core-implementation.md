@@ -1,6 +1,6 @@
 # M1 学习核心实现说明
 
-> 状态：功能分支实现，待跨项目联调
+> 状态：功能分支实现，页面代理已补，待跨项目联调
 > 日期：2026-12-18
 > 分支：`codex/m1-learning-core`
 > 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
@@ -27,10 +27,13 @@
 | `src/learning/policy.js` | 掌握阶段、间隔、数学/听写证据推导、错因分类 |
 | `src/learning/service.js` | 会话创建/恢复、任务编排、事件幂等、掌握/复习写入、音频授权 |
 | `src/learning/http.js` | 浏览器 API、Agent 内部协议适配、设备绑定校验 |
-| `src/migrations.js` v33 | 加法建立 `learning_*` 表和录音授权表 |
+| `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
+| `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
+| `src/migrations.js` v33/v34 | 加法建立 `learning_*`、音频授权和页面授权表 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
 | `test/learning-core-http.test.js` | 家庭会话、内部 Agent 契约、设备绑定、幂等和音频授权 |
+| `test/eink-learning-page.test.js` | 学习页面排版、帧长度、极性和超页拒绝 |
 
 旧政策测试保留在 `test/learning-policy.test.js`，没有因新增测试而删除历史回归覆盖。
 
@@ -45,6 +48,13 @@ v33 新增：
 - `learning_mastery`：按“家庭 × 孩子 × 学科 × 学习轨道”保存当前阶段和下次复习；
 - `learning_review_items`：到期复习/重测安排；
 - `learning_audio_grants`：会话签出的不透明音频授权，绑定家庭、孩子、会话、任务与过期时间。
+
+v34 新增：
+
+- `learning_page_grants`：不透明页面授权，绑定家庭、孩子、设备、会话、任务、页面类型、提示/揭示状态、布局版本、安全渲染快照和过期时间；
+- 同一会话/任务/页面类型/状态只复用一张活动授权，提示等级或查看答案状态变化时签发新页面 ID，旧页面按当前状态校验后失效；
+- 页面快照只含安全头部、正文和页脚，不含答案、解析、题目 ID、内容 ID、儿童姓名或 URL；服务端重新渲染时校验原始 48,000 字节帧；
+- 页面只对 `internal_service` 且具备有效绑定设备的调用签发，浏览器家长会话不会获得设备页面；生产用页面 ID 为 `page_<随机 UUID>`。
 
 关键约束：
 
@@ -129,6 +139,7 @@ POST /internal/v1/learning/sessions
 GET  /internal/v1/learning/sessions/{session_id}
 POST /internal/v1/learning/sessions/{session_id}/events
 GET  /internal/v1/learning/audio/{audio_id}?rate=normal|slow
+GET  /internal/v1/learning/pages/{page_id}
 ```
 
 创建：
@@ -156,7 +167,8 @@ GET  /internal/v1/learning/audio/{audio_id}?rate=normal|slow
   ],
   "presentation": {
     "audio_id": "aud_...",
-    "rate": "normal"
+    "rate": "normal",
+    "page_id": "page_..."
   },
   "speech": "先听一遍，再把听到的单词或词语写下来。"
 }
@@ -215,14 +227,38 @@ GET  /internal/v1/learning/audio/{audio_id}?rate=normal|slow
 - 当前只开放 `rate=normal` 的重听；`request_slow_audio` 不进入 `allowed_actions`，直接请求 `rate=slow` 返回 422 `LEARNING_AUDIO_RATE_UNSUPPORTED`，不能把正常音频伪装成慢速；
 - 任意 URL、跨家庭、跨孩子、过期 ID 均不可用。
 
-### 5.4 页面接口现状
+### 5.4 页面接口
 
-Agent 文档定义了 `GET /internal/v1/learning/pages/{page_id}`，但本轮后端**尚未实现该页面代理**，也没有生成或签发 `page_id`。因此：
+内部会话视图在存在可安全展示的当前页面时，在 `presentation.page_id` 签发不透明页面 ID。设备通过 Agent 读取：
 
-- 后端协议响应当前不包含 `page_id`，Agent 不会调用未实现端点；
-- 设备当前只能获得状态文本、听写音频和完成后反馈语音，不能靠新后端展示自定义题目页面；
-- 固件接入前必须补“当前任务安全页面渲染 + 不透明 page_id + ETag/304 + 48,000 字节校验”，否则不得宣称端到端完成；
-- 旧 `/api/eink/*` 继续保留给旧路径和兼容调试，不作为新 Agent 主链路。
+```http
+GET /internal/v1/learning/pages/{page_id}
+Authorization: Bearer <LEARNING_AGENT_SERVICE_TOKEN>
+X-Xiaoan-Family-Id: <family_id>
+X-Xiaoan-Child-Id: <student_id>
+X-Xiaoan-Device-Id: <devices.public_id>
+If-None-Match: "<last-etag>"   # 可选
+```
+
+响应约束：
+
+- `200`：`application/octet-stream`、恰好 48,000 字节、800×480、1bpp、MSB 在左、`0=黑/1=白`、无 `Content-Encoding`；
+- 返回 `ETag` / `X-Etag`、`X-Layout-Version: eink-learning-v1` 和 `Cache-Control: private, no-cache, no-transform`；
+- `If-None-Match` 命中同一帧时返回 `304` 且无 body；
+- 参数错误/越权不是位图：不存在或跨设备/家庭/孩子返回 `404 LEARNING_PAGE_NOT_FOUND`；设备绑定失效返回 `403 LEARNING_DEVICE_BINDING_INVALID`；会话或任务已切换/完成返回 `409 LEARNING_PAGE_STALE`；授权或会话过期返回 `410 LEARNING_PAGE_EXPIRED`；
+- 页面授权由认证后的设备绑定二次校验，不能只凭 `page_id`；改绑孩子、跨设备、吊销设备和解绑均立即失效；
+- 页面内容只来自服务器在签发时生成的安全快照，不信任客户端文本，也不把题目/内容 ID 写入 URL 或可见页面。
+
+本轮支持的页面：
+
+| `page_type` | 触发状态 | 内容 |
+|---|---|---|
+| `math_question` | 数学当前任务、无提示、未揭示答案 | 当前题面；若只有图片而无安全文字题面，不签发页面 |
+| `math_hint` | 数学当前任务已请求提示、未揭示答案 | 后端返回的当前提示文本，提示后作答不记独立掌握 |
+| `math_retry` | 数学当前任务已揭示答案 | 只显示“独立重做”引导，不在新页面重复答案解析 |
+| `dictation_prompt` | 英语/语文听写任务、未揭示答案 | 听取指令或当前安全提示；不包含单词拼写、汉字/词语答案或释义答案 |
+
+页面状态与服务端当前任务强绑定：请求提示、揭示答案、进入下一任务、暂停/恢复、结束或超时都会使旧状态页面失效；重新获取会话时只返回仍匹配当前状态的页面。旧 `/api/eink/*` 保留给旧路径和兼容调试，不作为新 Agent 主链路。
 
 ## 6. 数学与听写当前能力边界
 
@@ -239,7 +275,7 @@ Agent 文档定义了 `GET /internal/v1/learning/pages/{page_id}`，但本轮后
 
 - 知识图谱前置关系、完整变式题库与跨题迁移策略；
 - `vocab_settings.daily_limit` 上限以外的完整训练计划/新词配额算法；当前听写会话采用 12 条以内的简化快照；
-- 浏览器/Agent 新会话页面渲染与 `GET /internal/v1/learning/pages/{page_id}`；
+- 图片型数学题、答案反馈页和更多题型的自定义页面排版；当前无安全文字题面的图片题不签发页面，需后续复用照片路径补齐；本轮未开放的页面类型必须返回明确错误或省略 `page_id`；
 - 慢速音频生成与可信家长复核的独立浏览器 UI；
 - 新学习接口的 OpenAPI 描述、新策略到现有周报的统一投影；
 - 真实 Agent 进程与真实设备联调、P95 延迟和极端内存/断网测试。
@@ -254,16 +290,19 @@ Agent 文档定义了 `GET /internal/v1/learning/pages/{page_id}`，但本轮后
 
 ## 8. 验证结果
 
-本轮收尾验证：
+本轮验证：
 
 - `node --test test/learning-core.test.js test/learning-core-http.test.js test/learning-core-policy.test.js test/learning-policy.test.js`：16/16 通过；
-- `node --test`：414/414 通过（实现和测试提交前最终结果）；
+- `node --test test/eink-learning-page.test.js test/learning-core-http.test.js test/migrations.test.js`：17/17 通过；
+- `node --test`：417/417 通过（加入页面代理和 v34 迁移后最终结果）；
 - 新增测试覆盖：Agent 协议字段、Bearer 服务身份、设备绑定/撤销边界、`request_id` 幂等、事件 `Idempotency-Key` 一致性、重复事件 `duplicate=true`、数学/听写证据置信度、修复任务音频授权、家长复核与 Agent 复核隔离、跨孩子同事件 ID 隔离、暂停/重听/提交及旧策略回归。
+- 页面测试覆盖：不透明 `page_id` 同状态复用、48,000 字节/极性/无压缩、ETag 与 304、跨设备/跨家庭拒绝、提示后旧页面 `409`、完成后失效、过期 `410`、设备吊销 `403`、数学/英语/语文安全快照不含答案，以及 v33→v34 加法迁移。
 
 ## 9. 后续联调清单
 
-1. 后端补页面授权/渲染接口和不透明 `page_id`；
+1. Agent 只从会话响应的 `presentation.page_id` 获取页面，经当前设备身份代理 `GET /internal/v1/learning/pages/{page_id}`，校验 48,000 字节/未压缩/ETag，并把 304 原样透传；禁止把 URL 或旧 `/api/eink/*` 暴露给设备；
 2. Agent 修正“已绑定连接中的 `resume_session` 被重新绑定逻辑截获”的问题，确保暂停后能通过设备事件恢复；
-3. Agent 固件按本文字段实现 `submit_result` 载荷与事件 ACK；
-4. `xiaoan-web` 接入家庭会话的新学习 API，删除对旧接口的复制式掌握判断；
-5. 在临时 SQLite 备份库和模拟家庭上做跨项目 E2E，再考虑部署。
+3. Agent 固件按本文字段实现 `submit_result` 载荷与事件 ACK，页面变更后使用新 `page_id`，遇到 `409/410` 重新获取会话而不是复用旧屏幕；
+4. 补图片题/答案反馈页及慢速音频（如确需 M1 验收）；未实现前保持省略或明确拒绝；
+5. `xiaoan-web` 接入家庭会话的新学习 API，删除对旧接口的复制式掌握判断；
+6. 在临时 SQLite 备份库和模拟家庭上做真实 Agent、后端、假设备/真设备 E2E，再考虑部署切流。

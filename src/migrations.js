@@ -3578,6 +3578,48 @@ const M1_LEARNING_CORE_CHECKSUM_SOURCE = JSON.stringify({
   audioGrant: "opaque_owner_scoped"
 });
 
+const M1_LEARNING_PAGES_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS learning_page_grants (
+    page_id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    device_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    page_type TEXT NOT NULL CHECK (
+      page_type IN (
+        'math_question', 'math_hint', 'math_retry', 'dictation_prompt'
+      )
+    ),
+    state_key TEXT NOT NULL,
+    hint_level INTEGER NOT NULL CHECK (hint_level BETWEEN 0 AND 5),
+    answer_revealed INTEGER NOT NULL CHECK (answer_revealed IN (0, 1)),
+    render_layout_version TEXT NOT NULL,
+    render_payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    UNIQUE(session_id, task_id, page_type, state_key),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE,
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY(task_id) REFERENCES learning_tasks(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_page_grants_owner
+  ON learning_page_grants(family_id, student_id, device_id, session_id);
+
+  CREATE INDEX IF NOT EXISTS idx_learning_page_grants_response
+  ON learning_page_grants(family_id, student_id, device_id, expires_at)
+`;
+
+const M1_LEARNING_PAGES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_LEARNING_PAGES_SCHEMA_SQL,
+  grant: "tenant_student_device_session_task_scoped",
+  pageId: "opaque_random",
+  payload: "safe_server_snapshot"
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -4212,6 +4254,27 @@ export const SCHEMA_MIGRATIONS = [
         "family_id",
         "student_id",
         "term"
+      ]);
+    }
+  },
+  {
+    version: 34,
+    name: "m1_learning_pages",
+    checksumSource: M1_LEARNING_PAGES_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_LEARNING_PAGES_SCHEMA_SQL);
+      assertRequiredColumns(db, "learning_page_grants", [
+        "page_id",
+        "family_id",
+        "student_id",
+        "device_id",
+        "session_id",
+        "task_id",
+        "page_type",
+        "state_key",
+        "render_layout_version",
+        "render_payload_json",
+        "expires_at"
       ]);
     }
   }

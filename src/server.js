@@ -76,6 +76,7 @@ import {
 } from "./vocab/schedule.js";
 import { createLearningService } from "./learning/service.js";
 import { createLearningHttpHandlers } from "./learning/http.js";
+import { createLearningPageService } from "./learning/pages.js";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(currentDir, "..");
@@ -123,8 +124,10 @@ const einkPageService = new EinkPageService({
   vocabStore
 });
 const learningService = createLearningService({ repository });
+const learningPageService = createLearningPageService({ repository });
 const learningHttpHandlers = createLearningHttpHandlers({
   service: learningService,
+  pageService: learningPageService,
   vocabAudioCatalog,
   serveAudioAsset,
   agentServiceToken: process.env.LEARNING_AGENT_SERVICE_TOKEN || ""

@@ -12,6 +12,8 @@ const INTERNAL_EVENTS_PATH =
   /^\/internal\/v1\/learning\/sessions\/([A-Za-z0-9_-]+)\/events$/;
 const INTERNAL_AUDIO_PATH =
   /^\/internal\/v1\/learning\/audio\/([A-Za-z0-9_-]+)$/;
+const INTERNAL_PAGE_PATH =
+  /^\/internal\/v1\/learning\/pages\/([A-Za-z0-9_-]+)$/;
 
 const INTERNAL_EVENT_KINDS = Object.freeze({
   pause_session: "pause",
@@ -173,7 +175,7 @@ function protocolSpeech(domainView) {
   return "请看屏幕上的题目，先自己试一步；需要时再请求提示。";
 }
 
-function toProtocolSession(domainView) {
+function toProtocolSession(domainView, context = null, pageService = null) {
   const taskPresentation = domainView.task?.presentation || {};
   const presentation = {};
   if (taskPresentation.audioId) {
@@ -184,6 +186,10 @@ function toProtocolSession(domainView) {
   if (taskPresentation.hint) presentation.hint = taskPresentation.hint;
   if (taskPresentation.answer !== undefined) {
     presentation.answer = taskPresentation.answer;
+  }
+  if (context && pageService) {
+    const pageId = pageService.issueForSession(context, domainView);
+    if (pageId) presentation.page_id = pageId;
   }
   const status = domainView.session?.status || "expired";
   return {
@@ -200,16 +206,22 @@ function toProtocolSession(domainView) {
   };
 }
 
-function toProtocolEventResult(domainResult, duplicate) {
+function toProtocolEventResult(
+  domainResult,
+  duplicate,
+  context = null,
+  pageService = null
+) {
   return {
     accepted: true,
     duplicate: duplicate === true,
-    session: toProtocolSession(domainResult)
+    session: toProtocolSession(domainResult, context, pageService)
   };
 }
 
 export function createLearningHttpHandlers({
   service,
+  pageService = null,
   vocabAudioCatalog,
   serveAudioAsset,
   agentServiceToken = ""
@@ -369,7 +381,11 @@ export function createLearningHttpHandlers({
         requestId: body.request_id ?? body.requestId,
         studentId: body.studentId
       });
-      sendJson(response, 201, toProtocolSession(result));
+      sendJson(
+        response,
+        201,
+        toProtocolSession(result, context, pageService)
+      );
       return true;
     }
 
@@ -401,7 +417,12 @@ export function createLearningHttpHandlers({
         sendJson(
           response,
           200,
-          toProtocolEventResult(previous.result, true)
+          toProtocolEventResult(
+            previous.result,
+            true,
+            context,
+            pageService
+          )
         );
         return true;
       }
@@ -424,7 +445,7 @@ export function createLearningHttpHandlers({
       sendJson(
         response,
         200,
-        toProtocolEventResult(result, false)
+        toProtocolEventResult(result, false, context, pageService)
       );
       return true;
     }
@@ -435,8 +456,47 @@ export function createLearningHttpHandlers({
       sendJson(
         response,
         200,
-        toProtocolSession(service.getSession(context, sessionId))
+        toProtocolSession(
+          service.getSession(context, sessionId),
+          context,
+          pageService
+        )
       );
+      return true;
+    }
+
+    const pageMatch = INTERNAL_PAGE_PATH.exec(pathname);
+    if (pageMatch && request.method === "GET") {
+      if (!pageService) {
+        throw new LearningHttpError(
+          503,
+          "LEARNING_PAGE_SERVICE_UNAVAILABLE",
+          "学习页面服务尚未配置"
+        );
+      }
+      const page = await pageService.getPage(
+        context,
+        safeDecode(pageMatch[1]),
+        { ifNoneMatch: headerValue(request.headers, ["if-none-match"]) }
+      );
+      const headers = {
+        ETag: page.etag,
+        "X-Etag": page.etag,
+        "X-Layout-Version": page.layoutVersion,
+        "Cache-Control": "private, no-cache, no-transform",
+        "X-Content-Type-Options": "nosniff"
+      };
+      if (page.notModified) {
+        response.writeHead(304, headers);
+        response.end();
+        return true;
+      }
+      response.writeHead(200, {
+        ...headers,
+        "Content-Type": "application/octet-stream",
+        "Content-Length": page.frame.length
+      });
+      response.end(page.frame);
       return true;
     }
 
